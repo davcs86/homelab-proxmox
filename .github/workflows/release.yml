@@ -1,0 +1,50 @@
+---
+name: release
+
+# Tags this repository: a manual run with a version checks CI Gate is green on main's head, then tags it and publishes a
+# release whose notes are the commits since the previous tag.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, without the v (for example 0.1.0)
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  checks: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The version is well formed and new
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::the version is X.Y.Z"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "::error::v$VERSION already exists"; exit 1
+          fi
+      - name: CI Gate is green on main's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name == "CI Gate")] | map(.conclusion) | first // "missing"')"
+          [ "$state" = success ] || { echo "::error::CI Gate is $state on $sha"; exit 1; }
+      - name: Tag and publish
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
+            -f name="v$VERSION" -F generate_release_notes=true >/dev/null

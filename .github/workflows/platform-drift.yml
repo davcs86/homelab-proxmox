@@ -1,0 +1,43 @@
+---
+name: platform-drift
+
+# Weekly: opens an issue when the platform has a release newer than compat.yml's ci_platform (one open issue per release).
+on:
+  schedule:
+    - cron: "41 16 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: platform-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the newest platform release with ci_platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ github.repository_owner }}/homelab-platform
+        run: |
+          pin="$(awk '/^ci_platform:/{print $2}' compat.yml)"
+          latest="$(gh release view --repo "$PLATFORM" --json tagName --jq .tagName)"
+          for v in "$pin" "$latest"; do
+            [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a vX.Y.Z version: '$v'"; exit 1; }
+          done
+          if [ "$(printf '%s\n%s\n' "${pin#v}" "${latest#v}" | sort -V | tail -n1)" = "${pin#v}" ]; then
+            echo "ci_platform $pin is the newest platform release"; exit 0
+          fi
+          title="Platform $latest is released; CI runs $pin"
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json title \
+            --jq "map(select(.title == \"$title\")) | length")"
+          if [ "$open" != 0 ]; then echo "already open: $title"; exit 0; fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+            --body "compat.yml pins ci_platform $pin; $PLATFORM released $latest. Move ci_platform and ci_platform_sha, and widen platform: if needed."

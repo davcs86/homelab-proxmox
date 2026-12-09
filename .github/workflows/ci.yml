@@ -1,0 +1,219 @@
+---
+name: ci
+
+# Three trees as the home workflows have them: this repository in home/, the platform at compat.yml's ci_platform_sha in
+# platform/. The platform's suites run on examples/instance-home, named to them as PLATFORM_EXTERNAL_EXAMPLE.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLATFORM_REPOSITORY: ${{ github.repository_owner }}/homelab-platform
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      - name: The CI platform commit (compat.yml)
+        id: pin
+        run: |
+          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
+          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: platform
+          persist-credentials: false
+      - name: ci_platform's tag names ci_platform_sha
+        run: |
+          tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
+          git -C platform fetch --no-tags --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          [ "$(git -C platform rev-parse "$tag^{commit}")" = "${{ steps.pin.outputs.sha }}" ] \
+            || { echo "::error file=compat.yml::$tag is not ci_platform_sha"; exit 1; }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r platform/requirements.txt
+      - run: cd platform && scripts/install-collections.sh
+      - name: yamllint
+        working-directory: home
+        run: yamllint -s .
+      - name: ansible-lint
+        working-directory: home
+        env:
+          ANSIBLE_ROLES_PATH: roles:../platform/roles
+          ANSIBLE_COLLECTIONS_PATH: ../platform/collections
+        run: ansible-lint
+      - name: Syntax check every playbook, with the platform's roles and variables as the home workflows pass them
+        working-directory: platform
+        env:
+          PLATFORM_INSTANCE_DIR: ../home/examples/instance-home
+          ANSIBLE_ROLES_PATH: roles:../home/roles
+        run: |
+          . scripts/instance.sh
+          for p in ../home/playbooks/*.yml; do
+            ansible-playbook --syntax-check "$p" -e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml
+          done
+      - name: shellcheck
+        working-directory: home
+        run: shellcheck scripts/*.sh templates/app-deploy/*.sh
+      - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
+        run: python3 home/scripts/home-callers-test.py
+      - name: App-deploy template (pins, secret handling, source and report steps)
+        run: python3 home/scripts/app-deploy-template-test.py
+      - name: App deploy gate script against a fake docker
+        run: home/scripts/app-deploy-test.sh
+      - name: DB heartbeat files equal the ones the Proxmox host installed
+        run: python3 home/scripts/db-heartbeat-test.py
+
+  history-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      - name: The CI platform commit (compat.yml)
+        id: pin
+        run: |
+          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
+          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: platform
+          persist-credentials: false
+      - name: No key, recipient, ciphertext or credential in this repository's tree (the platform's scan, pinned gitleaks)
+        run: |
+          platform/scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
+          PATH="$RUNNER_TEMP/gitleaks-bin:$PATH" platform/scripts/history-scan.sh home
+
+  # The platform's suites whose subject is a home-facing feature, on this repository's example.
+  platform-home-on:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../home/examples/instance-home
+      PLATFORM_EXTERNAL_EXAMPLE: ../home/examples/instance-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      - name: The CI platform commit (compat.yml)
+        id: pin
+        working-directory: .
+        run: |
+          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
+          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
+      - name: Headscale policy with the home tags
+        run: scripts/policy-test.sh
+      - name: Suites with tests of the home peers and switches
+        env:
+          INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
+        run: |
+          for t in gatus-config portal-zones tenant-manifest secrets-keys authelia-config init-secrets verify-external; do
+            python3 "scripts/$t-test.py"
+          done
+      - name: Backup scripts with the remote copy on, as root
+        env:
+          EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
+            PLATFORM_EXTERNAL_EXAMPLE="$PLATFORM_EXTERNAL_EXAMPLE" python3 scripts/edge-backup-test.py
+      - name: SSO stack with an app group and its web client
+        env:
+          SSO_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/sso-stack-test.py
+      - name: check-instance on the home example, its secrets decrypted with the platform's committed test key
+        run: >-
+          scripts/check-instance.sh ../home/examples/instance-home --key examples/instance/secrets/test-age-key.txt
+          --require-docker --require-key
+
+  caddy:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../home/examples/instance-home
+      PLATFORM_EXTERNAL_EXAMPLE: ../home/examples/instance-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      - name: The CI platform commit (compat.yml)
+        id: pin
+        working-directory: .
+        run: |
+          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
+          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
+      - name: Build Caddy with the platform's pinned plugins
+        run: |
+          v=versions.yml
+          docker build \
+            --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_VERSION="$(grep '^caddy_version:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_GO_TOOLCHAIN="$(grep '^caddy_go_toolchain:' $v | awk '{print $2}')" \
+            --build-arg CADDY_DNS_DESEC_VERSION="$(grep '^caddy_dns_desec_version:' $v | awk '{print $2}')" \
+            --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
+            -t edge-caddy:ci roles/stack/files/caddy
+      - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams)
+        run: scripts/caddy-routing-test.sh edge-caddy:ci
+
+  # The only check the `main` ruleset should require; skipped upstream jobs count as passing.
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [lint, history-scan, platform-home-on, caddy]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate upstream results
+        run: |
+          echo "lint:         ${{ needs.lint.result }}"
+          echo "history-scan: ${{ needs.history-scan.result }}"
+          echo "home-on:      ${{ needs.platform-home-on.result }}"
+          echo "caddy:        ${{ needs.caddy.result }}"
+      - name: Fail on upstream failure or cancellation
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::One or more CI jobs failed or were cancelled"
+          exit 1

@@ -1,0 +1,51 @@
+# homelab-proxmox
+
+The home side of the homelab platform: Ansible roles and playbooks for the guests a Proxmox node runs (`db_host`, the
+database host; `app_host`, Compose app VMs), the reusable workflows a config repository calls (`home-*.yml`), the app
+deploy template (`templates/app-deploy/`), and an example instance (`examples/instance-home/`). It holds code only: no
+instance, no secret, no owner value. The shared roles (`tailnet_host`, `secrets_load`, `docker`, …), the scripts and the
+instance checks are the platform's (`<github-owner>/homelab-platform`); nothing here copies them.
+
+## Three trees
+
+Every home workflow and this repository's CI work from three checkouts side by side:
+
+| Path | What | At |
+|---|---|---|
+| `.` (the workspace) | the caller's config repository: the instance | the calling commit (`checkout: sha`, the default) or the newest `main` (`checkout: main`) |
+| `home/` | this repository | the commit the caller's `uses:` names |
+| `platform/` | the platform | `platform_ref`, the commit the caller's platform workflows pin |
+
+The playbooks import `../../platform/playbooks/instance-check.yml`; the workflows run `ansible-playbook` from `platform/`
+with `ANSIBLE_ROLES_PATH=roles:../home/roles` and pass the platform's `playbooks/group_vars/all/versions.yml` and
+`instance.yml` with `-e`. This repository's own pins are in `playbooks/group_vars/all/pins.yml`, each with its reason.
+
+## Calling a workflow
+
+```yaml
+jobs:
+  db-host:
+    uses: <github-owner>/homelab-proxmox/.github/workflows/home-db-host.yml@<full commit SHA> # vX.Y.Z
+    with:
+      platform_repository: <github-owner>/homelab-platform
+      platform_ref: <the commit your platform callers pin>
+      mode: check   # or converge
+```
+
+`home-app-host.yml` takes `host` as well. The platform's `check-instance` requires every home caller to pass
+`platform_repository` and `platform_ref` equal to the platform callers' pin. First builds: `docs/runbooks/db-host.md`,
+`docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
+
+## Versions
+
+`compat.yml` names the platform releases this repository works with (`platform:`) and the one its CI runs against
+(`ci_platform`, at the commit `ci_platform_sha`). `platform-drift` opens an issue weekly when the platform has a newer
+release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
+a `main` whose CI Gate is green and publishes the release.
+
+## Tests
+
+CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides
+yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.*`) and the platform's home-bound suites on
+`examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
+`history-scan.sh` on this tree. Locally, put a platform checkout at `../platform` and run the same commands.

@@ -1,0 +1,6 @@
+---
+# The platform releases this repository's workflows and roles work with, and the one its own CI runs against.
+platform: ">=v0.3.0 <v1.0.0"
+ci_platform: v0.3.0
+# The full commit of ci_platform's tag; CI checks the platform out at this commit only.
+ci_platform_sha: TODO(release)
