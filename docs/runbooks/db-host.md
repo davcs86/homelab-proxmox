@@ -57,8 +57,13 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
 4. **Host key.** The playbook pins it under the alias `db` in `inventory/known_hosts`. On the PVE host:
    `pct exec <id> -- cat /etc/ssh/ssh_host_ed25519_key.pub`, compare its fingerprint with
    `pct exec <id> -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, then add the line `db <that key>` to `known_hosts` in a PR.
-5. **Bootstrap** (once, from an admin machine that has the SOPS key and the SSH key you gave `lxc-create` for root; over the LAN):
-   mint a one-hour key with `--tags tag:db` (the platform's `docs/runbooks/tailnet-devices.md`), then
+5. **Bootstrap**, only for a db container made by hand outside the site file. Skip it for a db guest added with **add-guest**:
+   its first contact (`scripts/first-contact.sh`) has created the deploy user (`deploy_user`) with the deploy key and the
+   admin keys (`admin_ssh_public_keys`), and joined the tailnet as `db_tailnet_hostname` with a key minted for the inventory's
+   `tailnet_host_tag`; the admin user arrives with the first **db-host** converge, through `tailnet_host`. Skip it for an
+   adopted db guest too, which is bootstrapped already. Both go straight to step 6.
+   For a container made by hand (once, from an admin machine that has the SOPS key and the SSH key you gave the container for
+   root; over the LAN): mint a one-hour key with `--tags tag:db` (the platform's `docs/runbooks/tailnet-devices.md`), then
    from the config repository's checkout with this repository as `home/` and the platform at its pinned commit as `platform/`
    inside it (the layout the **db-host** workflow uses):
    ```sh
