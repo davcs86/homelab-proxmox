@@ -1,0 +1,79 @@
+---
+# Every value is invented. lifecycle.yml with the app entry deleted.
+site: lifecycle
+kind: standalone
+host: pve
+heartbeat:
+  endpoint: home_proxmox-heartbeat
+  pools: [rpool]
+  smart_devices: [/dev/nvme0]
+  interval: 60
+storage: []
+backup_jobs: []
+images:
+  - name: debian-13-standard_13.1-2_amd64.tar.zst
+    url: https://images.example.com/debian-13-standard_13.1-2_amd64.tar.zst
+    sha256: cf33d637273754925e11ba2dcf272d88f0ae1b324fb059d786851265c2d3fcec
+    content: vztmpl
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: db
+    kind: lxc
+    vmid: 101
+    adopted: true
+    template: debian-13-standard_13.1-2_amd64.tar.zst
+    cores: 2
+    memory: 4096
+    disks:
+      - storage: local-zfs
+        size: 32
+      - storage: local-zfs
+        size: 64
+        path: /var/lib/postgresql
+        backup: true
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: dhcp
+    features: [nesting]
+    root_only: [tun]
+  - name: old
+    kind: vm
+    vmid: 106
+    adopted: true
+    retired: true
+  - name: legacy
+    kind: vm
+    vmid: 107
+    unmanaged_reason: an invented reason
+  - name: cache
+    kind: lxc
+    vmid: 120
+    template: debian-13-standard_13.1-2_amd64.tar.zst
+    cores: 1
+    memory: 1024
+    disks:
+      - storage: local-zfs
+        size: 8
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: 192.0.2.20/24
+        gw: 192.0.2.1
+    root_only: [keyctl]
+  - name: web
+    kind: vm
+    vmid: 121
+    template: tpl-debian13
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 20
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+        ip: dhcp

@@ -59,4 +59,6 @@ Terraform creates (not adopted, retired or unmanaged) names its `template` and i
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides
 yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.*`) and the platform's home-bound suites on
 `examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
-`history-scan.sh` on this tree. Locally, put a platform checkout at `../platform` and run the same commands.
+`history-scan.sh` on this tree. In `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt
+-check -recursive`, `init -backend=false`, `validate` and `test` (a mock provider). Locally, put a platform checkout at
+`../platform` and run the same commands.

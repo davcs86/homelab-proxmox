@@ -1,0 +1,43 @@
+# The API token comes only from PROXMOX_VE_API_TOKEN; no ssh block, ticket or password.
+provider "proxmox" {
+  endpoint = "https://127.0.0.1:8006/"
+}
+
+locals {
+  site = yamldecode(file(var.site_file))
+
+  guests = {
+    for g in local.site.guests : g.name => merge(g, {
+      adopted          = try(g.adopted, false)
+      retired          = try(g.retired, false)
+      unmanaged_reason = try(g.unmanaged_reason, null)
+      template         = try(g.template, null)
+      cores            = try(g.cores, null)
+      memory           = try(g.memory, null)
+      disks            = try(g.disks, [])
+      network          = try(g.network, [])
+      features         = try(g.features, [])
+      root_only        = try(g.root_only, [])
+      tags             = try(g.tags, [])
+    })
+  }
+
+  managed = {
+    for n, g in local.guests : n => g
+    if !g.retired && g.unmanaged_reason == null && (g.adopted || contains(var.in_state, n) || n == var.target_guest)
+  }
+
+  waiting = sort([
+    for n, g in local.guests : n
+    if !g.retired && g.unmanaged_reason == null && !g.adopted && !contains(var.in_state, n) && n != var.target_guest
+  ])
+
+  node = { for n, g in local.managed : n => local.site.kind == "cluster" ? g.member : local.site.host }
+
+  imports = { for n, g in local.managed : n => "${local.node[n]}/${g.vmid}" if g.adopted && !contains(var.in_state, n) }
+
+  template_vmid = { for t in local.site.templates : t.name => t.vmid }
+
+  # Ansible (pve_host) keeps LXC templates and the cloud-init snippets on the node's `local` storage.
+  image_storage = "local"
+}

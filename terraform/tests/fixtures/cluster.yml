@@ -1,0 +1,31 @@
+---
+# Every value is invented. A cluster site whose new guest is created on member pve-a.
+site: cluster
+kind: cluster
+members:
+  - name: pve-a
+    heartbeat: {endpoint: home_pve-a-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+  - name: pve-b
+    heartbeat: {endpoint: home_pve-b-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+state_host: pve-a
+storage: []
+backup_jobs: []
+images: []
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: web
+    kind: vm
+    vmid: 121
+    member: pve-a
+    template: tpl-debian13
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 20
+        interface: scsi0
+    network:
+      - bridge: vmbr0

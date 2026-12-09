@@ -19,3 +19,13 @@ app_deploy_op_cli_version: "2.40.0"
 app_deploy_op_cli_sha256: "74277219e8da60958c00f9aee9d2023225e98fdda8bfd2156a5d9e85e0edaab3"
 # templates/app-deploy: 1password/load-secrets-action v5.0.1 (2026-08-18); its service-account mode, not the preview one.
 app_deploy_op_load_action: "70062d7a876d3eb6334754fa26efd2fbd90c32f2"
+
+# Proxmox hosts (pve_host) and CI: newest Terraform at least two weeks old on 2026-12-09 (released 2026-11-11); 1.17.3 is
+# 7 days old. Read from HashiCorp's release index; terraform/versions.tf requires exactly this version.
+terraform_version: "1.17.2"
+# The linux_amd64 zip of terraform_version, from HashiCorp's SHA256SUMS, whose signature checks against HashiCorp's key
+# C874 011F 0AB4 0511 0D02 1055 3436 5D94 72D7 468F.
+terraform_zip_sha256: "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b"
+# terraform/versions.tf and .terraform.lock.hcl: newest bpg/proxmox at least two weeks old on 2026-12-09 (published
+# 2026-11-18, Terraform registry); 0.124.0 is 13 days old. scripts/restart-notice.py's rules follow this version.
+terraform_bpg_proxmox_version: "0.123.1"
