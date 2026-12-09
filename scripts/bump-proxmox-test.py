@@ -85,6 +85,15 @@ class PickPlatform(unittest.TestCase):
             with self.subTest(releases=releases, spec=spec), self.assertRaisesRegex(bx.BumpError, "no platform release"):
                 bx.pick_platform(releases, NOW, spec, current)
 
+    def test_multi_digit_versions_compare_as_numbers(self):
+        releases = [release("v0.9.9", 40), release("v0.10.0", 20), release("v0.9.12", 30)]
+        self.assertEqual(bx.pick_platform(releases, NOW, ">=v0.10.0 <v1.0.0", "v0.9.12"), "v0.10.0")
+        self.assertEqual(bx.pick_platform(releases, NOW, ">=v0.9.0 <v0.10.0", "v0.9.9"), "v0.9.12")
+        for spec, tag, want in ((">=v0.9.0 <v0.10.0", "v0.9.12", True), (">=v0.9.0 <v0.10.0", "v0.10.0", False),
+                                (">=v0.10.0", "v0.9.99", False), (">=v0.10.0", "v0.10.0", True), ("<v0.10.0", "v0.2.0", True)):
+            with self.subTest(spec=spec, tag=tag):
+                self.assertIs(bx.cc.in_range(spec, tag), want)
+
     def test_a_malformed_range_is_an_error(self):
         with self.assertRaisesRegex(bx.BumpError, "platform:"):
             bx.pick_platform([release("v0.4.0", 20)], NOW, "v0.4.0+", "v0.3.0")
@@ -184,13 +193,14 @@ def red(tag, number=7, state="OPEN", cross=False):
 
 
 class Run(unittest.TestCase):
-    def run_bump(self, compat=IN_RANGE, home=None, platform=None, prs=None, token=TOKEN, files=None):
+    def run_bump(self, compat=IN_RANGE, home=None, platform=None, prs=None, token=TOKEN, files=None, compat_text=None):
         now = int(time.time())
         data = {"releases": {HOME: home if home is not None else [release("v0.1.0", 60, now), release("v0.2.0", 20, now),
                                                                    release("v0.3.0", 3, now)],
                              PLAT: platform if platform is not None else [release("v0.3.0", 60, now), release("v0.4.0", 20, now),
                                                                           release("v0.4.1", 5, now)]},
-                "compat": f"---\nplatform: \"{compat}\"\nci_platform: v0.4.0\n", "commits": COMMITS, "prs": prs or {}}
+                "compat": f"---\nplatform: \"{compat}\"\nci_platform: v0.4.0\n" if compat_text is None else compat_text,
+                "commits": COMMITS, "prs": prs or {}}
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         repo, bin_ = d / "repo", d / "bin"
@@ -338,6 +348,22 @@ class Run(unittest.TestCase):
         self.assertEqual(patch[3], "repos/owner/config/pulls/3")
         self.assertIn("title=Bump homelab-proxmox to v0.2.0", patch)
         self.assertEqual(self.calls("pr", "create"), [])
+
+    def test_compat_is_read_at_the_commit_the_tag_resolved_to(self):
+        r = self.run_bump()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        reads = [c for c in self.calls("api") if "/contents/compat.yml" in c[1]]
+        self.assertEqual(reads, [["api", f"repos/{HOME}/contents/compat.yml?ref={H2}"]])
+
+    def test_a_compat_that_is_not_a_mapping_proposes_nothing(self):
+        for text, said in (("just text\n", "not a mapping"), ("- platform: x\n", "not a mapping"), ("", "not a mapping"),
+                           ("{unclosed", "unreadable")):
+            with self.subTest(text=text):
+                r = self.run_bump(compat_text=text)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"compat.yml is {said}; nothing proposed", r.stdout)
+                self.assertNotIn("Traceback", r.stdout + r.stderr)
+                self.assertEqual(self.pushes.read_text(), "")
 
     def test_a_caller_problem_proposes_nothing(self):
         files = {**config_files(), "db-host.yml": home_caller("db-host").replace(HOME, "o/homelab-edge")}

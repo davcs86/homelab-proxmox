@@ -179,11 +179,14 @@ def run(workflows, now):
         _say(f"The home callers already pin {home} {tag} or a newer release.")
         return 0
     commit = _commit_of(home, tag)
-    compat = _gh_json("api", f"repos/{home}/contents/compat.yml?ref={tag}")
+    compat = _gh_json("api", f"repos/{home}/contents/compat.yml?ref={commit}")  # the commit pinned, not a movable tag
     try:
-        spec = (yaml.safe_load(base64.b64decode(compat["content"])) or {}).get("platform")
+        doc = yaml.safe_load(base64.b64decode(compat["content"]))
     except (KeyError, TypeError, binascii.Error, yaml.YAMLError):
         raise BumpError(f"{home} {tag}'s compat.yml is unreadable") from None
+    if not isinstance(doc, dict):
+        raise BumpError(f"{home} {tag}'s compat.yml is not a mapping")
+    spec = doc.get("platform")
     inside = cc.in_range(spec, ptag_now)
     if inside is None:
         raise BumpError(f"{home} {tag}'s compat.yml platform: is not a list of <op>vX.Y.Z")
