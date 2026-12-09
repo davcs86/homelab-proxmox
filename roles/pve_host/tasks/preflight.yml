@@ -1,5 +1,5 @@
 ---
-# Refusals from facts alone, before any probe: a host not of the site, a root not on ZFS, not Proxmox VE 8 or later, not Debian 13.
+# Refusals from facts alone, before any probe: a host not of the site, a root not on ZFS, not Proxmox VE 9 or later, not Debian 13.
 - name: The host is a node of the site
   ansible.builtin.assert:
     that: inventory_hostname in pve_host_members
@@ -20,10 +20,10 @@
     fail_msg: "pve-manager is not installed: not a Proxmox VE host"
     quiet: true
 
-- name: Proxmox VE 8 or later
+- name: Proxmox VE 9 or later
   ansible.builtin.assert:
-    that: (_version.split('.') | first | int) >= 8
-    fail_msg: "Proxmox VE {{ _version }} is older than 8"
+    that: (_version.split('.') | first | int) >= 9
+    fail_msg: "Proxmox VE {{ _version }} is older than 9"
     quiet: true
   vars:
     _version: "{{ ansible_facts.packages['pve-manager'][0].version }}"

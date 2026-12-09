@@ -1,8 +1,8 @@
 # Database host (`tag:db`)
 
 One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), PgBouncer and pgBackRest for every workload.
-`playbooks/db.yml` (role `db_host`) configures it; the container itself comes from `pve-setup.py lxc-create` on the Proxmox
-host. Paths below are the instance's (the config repository's) unless they say otherwise.
+`playbooks/db.yml` (role `db_host`) configures it; the container itself is a guest of the Proxmox site
+(`proxmox-nodes.md` § Guests). Paths below are the instance's (the config repository's) unless they say otherwise.
 
 | Port | Service | Reached by |
 |---|---|---|
@@ -48,15 +48,43 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    Nothing existing changes. A set that is only partly present is refused.
 2. **Edge.** Run **deploy** (tailnet). The edge now holds its client cert and the `[main]` stanza section; the backup timers stay
    off (`pgbackrest_backups_enabled: false`).
-3. **Container.** On the PVE host: `python3 pve-setup.py lxc-create`. Answers: Debian 13 template, hostname `db`, root disk
-   `8G`, 2 cores, memory `3072`, swap `0`, **no** Docker nesting, **yes** to the data volume (`64G`, mounted at
-   `/var/lib/postgresql`, tuned: `recordsize=16K`, `compression=lz4`, `atime=off`), **yes** to `/dev/net/tun`. The data volume is a
-   separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
-4. **Host key.** The playbook pins it under the alias `db` in `inventory/known_hosts`. On the PVE host:
+3. **Container.** The `db` guest of the site file (`nodes/<site>.yml`): an existing container is adopted, a new one is added with
+   **add-guest**, both as `proxmox-nodes.md` § Guests says. Its shape: `kind: lxc`, a Debian 13 `template`, `cores: 2`,
+   `memory: 3072`, `options.swap: 0`, no `nesting`, `root_only: [tun]`, and two `disks`: the root (`storage: <a zfspool
+   storage>`, `size: 8`) and the data volume (`storage: <a zfspool storage>`, `size: 64`, `path: /var/lib/postgresql`). The
+   data volume is a separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
+   **Its ZFS tuning** (`recordsize=16K`, `compression=lz4`, `atime=off`) is by hand on the PVE host; no job sets it. Find
+   the data volume's dataset from its volume ID: in `pct config <vmid>`, the `mp` line with `mp=/var/lib/postgresql`;
+   the volume ID is the first comma-separated field of its value (for example `local-zfs:subvol-<vmid>-disk-1`):
+   ```sh
+   zfs list -H -o name "$(pvesm path <volume id>)"
+   ```
+   (`pvesm path` prints the subvolume's mountpoint, and `zfs list` names the dataset mounted there.) The name it prints
+   must end in `subvol-<vmid>-disk-N`; anything else (for example `rpool/data`, when the subvolume is not mounted) means
+   stop, and run no `zfs set`. Never run the `zfs set` below on the storage's pool or parent dataset (for example
+   `rpool/data`): every guest's new data would take it. A volume on a `dir` storage has no dataset of its own: there is
+   nothing to tune.
+   - **An adopted db:** the properties were set when the container was made; check them with
+     `zfs get recordsize,compression,atime <dataset>`. If it shows other values, leave them, or set them knowing they
+     affect only new writes.
+   - **A new db from add-guest:** as soon as add-guest's apply job has created the volume,
+     `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. `recordsize` and `compression` apply only to what is
+     written afterwards: files the first **db-host** converge wrote before keep the old values until they are rewritten.
+4. **Host key**, under the alias `db`. A db guest added with **add-guest** has it read at first contact (the apply job's
+   `host_key` output) and pinned into `inventory/known_hosts_guests` by **node-admin → pin-host-key**, within that run. An
+   adopted db guest with no `db` line in `known_hosts` or `known_hosts_guests` has it in **proxmox-apply**'s summary: pin it
+   with **node-admin → pin-host-key** (`host: db`, `public_key`: that key), as `proxmox-nodes.md` § Guests says. Either way
+   the db's `ansible_ssh_common_args` read both files (`-o "UserKnownHostsFile={{ inventory_dir }}/known_hosts
+   {{ inventory_dir }}/known_hosts_guests"`). Only for a container made by hand outside the site file, on the PVE host:
    `pct exec <id> -- cat /etc/ssh/ssh_host_ed25519_key.pub`, compare its fingerprint with
    `pct exec <id> -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, then add the line `db <that key>` to `known_hosts` in a PR.
-5. **Bootstrap** (once, from an admin machine that has the SOPS key and the SSH key you gave `lxc-create` for root; over the LAN):
-   mint a one-hour key with `--tags tag:db` (the platform's `docs/runbooks/tailnet-devices.md`), then
+5. **Bootstrap**, only for a db container made by hand outside the site file. Skip it for a db guest added with **add-guest**:
+   its first contact (`scripts/first-contact.sh`) has created the deploy user (`deploy_user`) with the deploy key and the
+   admin keys (`admin_ssh_public_keys`), and joined the tailnet as `db_tailnet_hostname` with a key minted for the inventory's
+   `tailnet_host_tag`; the admin user arrives with the first **db-host** converge, through `tailnet_host`. Skip it for an
+   adopted db guest too, which is bootstrapped already. Both go straight to step 6.
+   For a container made by hand (once, from an admin machine that has the SOPS key and the SSH key you gave the container for
+   root; over the LAN): mint a one-hour key with `--tags tag:db` (the platform's `docs/runbooks/tailnet-devices.md`), then
    from the config repository's checkout with this repository as `home/` and the platform at its pinned commit as `platform/`
    inside it (the layout the **db-host** workflow uses):
    ```sh

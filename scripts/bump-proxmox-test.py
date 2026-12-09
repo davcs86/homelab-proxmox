@@ -405,7 +405,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(steps[3]["with"], {"repository": "${{ inputs.platform_repository }}", "ref": "${{ inputs.platform_ref }}",
                                             "path": "platform", "persist-credentials": False})
         self.assertEqual(steps[0]["with"], {"persist-credentials": False})
-        self.assertEqual(self.job["defaults"], {"run": {"working-directory": "platform"}})
+        self.assertEqual(self.job["defaults"], {"run": {"working-directory": "platform", "shell": "bash"}})
         self.assertEqual(self.job["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
         for s in steps:
             self.assertNotIn("${{", s.get("run", ""))
