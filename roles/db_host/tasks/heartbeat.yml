@@ -1,5 +1,5 @@
 ---
-# Same files as the installer the Proxmox host ran before (scripts/db-heartbeat-test.py holds them byte for byte).
+# The rendered files stay byte-identical to the installer's (pve-setup.py db_heartbeat_files): scripts/db-heartbeat-test.py.
 - name: Heartbeat token and edge address (curl config)
   ansible.builtin.template:
     src: db-heartbeat.curl.j2

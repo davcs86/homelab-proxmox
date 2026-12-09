@@ -6,6 +6,9 @@ deploy template (`templates/app-deploy/`), and an example instance (`examples/in
 instance, no secret, no owner value. The shared roles (`tailnet_host`, `secrets_load`, `docker`, …), the scripts and the
 instance checks are the platform's (`<github-owner>/homelab-platform`); nothing here copies them.
 
+LICENSE names the copyright holder and is the one file owner-string scans of this repository skip (owner's decision,
+2026-12-09); nothing else may carry an owner value.
+
 ## Three trees
 
 Every home workflow and this repository's CI work from three checkouts side by side:
@@ -30,6 +33,7 @@ jobs:
       platform_repository: <github-owner>/homelab-platform
       platform_ref: <the commit your platform callers pin>
       mode: check   # or converge
+    secrets: inherit
 ```
 
 `home-app-host.yml` takes `host` as well. The platform's `check-instance` requires every home caller to pass

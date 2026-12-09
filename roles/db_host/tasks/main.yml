@@ -1,5 +1,14 @@
 ---
 # Stage `bootstrap` (operator, once, as root over the LAN): users, sshd, Tailscale. Stage `full` (CI, over the tailnet): the rest.
+- name: The heartbeat's inventory values are set (full stage, before any change)
+  ansible.builtin.assert:
+    that:
+      - db_heartbeat_endpoint is defined
+      - db_heartbeat_seconds is defined
+    fail_msg: the inventory lacks db_heartbeat_endpoint or db_heartbeat_seconds (docs/runbooks/db-host.md)
+    quiet: true
+  when: db_stage != 'bootstrap'
+
 - name: Base system, users, sshd, Tailscale and (bootstrap) join
   ansible.builtin.import_role:
     name: tailnet_host

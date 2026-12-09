@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The DB heartbeat files roles/db_host writes for examples/instance-home equal, byte for byte and mode for mode, the files
-today's installer rendered for the same values (fixtures: homelab-edge fd2741b, tools/pve-setup.py db_heartbeat_files).
-Needs the platform checked out beside this repository."""
+today's installer rendered for the same values (fixtures: homelab-edge fd2741b, tools/pve-setup.py db_heartbeat_files);
+and the full stage stops before any change when the inventory lacks the heartbeat's values. Needs the platform checked out beside this repository."""
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,9 @@ FIXTURES = ROOT / "scripts/tests/fixtures/db-heartbeat"
 INVENTORY = ROOT / "examples/instance-home/inventory/hosts.yml"
 # What the play knows only at run time: the host's tailnet address and the decrypted token (a fake one here).
 RUNTIME = {"db_tailnet_ipv4": "100.64.0.20", "edge_secrets": {"gatus_heartbeat_db_token": "example-db-heartbeat-token"}}
+HEARTBEAT_VARS = ("db_heartbeat_endpoint", "db_heartbeat_seconds")
+GUARD_MSG = "the inventory lacks db_heartbeat_endpoint or db_heartbeat_seconds"
+REACHED = "past the heartbeat guard"
 ITEM = re.compile(r"\{\{\s*item\.(\w+)\s*\}\}")
 
 
@@ -65,6 +69,28 @@ def render(extra):
                 for _, dest, _, _ in files()}
 
 
+def run_role(stage, drop=()):
+    """Runs db_host for the example's host `db` at `stage`, with tailnet_host (the role's first task after the guard) a stub
+    that fails, and with the inventory lines setting `drop` removed. Returns (exit code, output)."""
+    with tempfile.TemporaryDirectory() as d:
+        inventory = Path(d, "inventory")
+        shutil.copytree(INVENTORY.parent, inventory)
+        group_vars = inventory / "group_vars/all/main.yml"
+        lines = group_vars.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if line.split(":")[0] not in drop]
+        assert len(lines) - len(kept) == len(drop), "each dropped variable is one inventory line"
+        group_vars.write_text("".join(kept))
+        roles = Path(d, "roles")
+        (roles / "tailnet_host/tasks").mkdir(parents=True)
+        (roles / "tailnet_host/tasks/main.yml").write_text(yaml.safe_dump([{"ansible.builtin.fail": {"msg": REACHED}}]))
+        (roles / "db_host").symlink_to(ROLE)
+        play = [{"hosts": "db", "connection": "local", "gather_facts": False, "vars": {"db_stage": stage}, "roles": ["db_host"]}]
+        Path(d, "play.yml").write_text(yaml.safe_dump(play))
+        r = subprocess.run(["ansible-playbook", "-i", str(inventory / "hosts.yml"), "play.yml"], cwd=d,
+                           env=child_env({"ANSIBLE_ROLES_PATH": str(roles)}), capture_output=True, text=True, check=False)
+        return r.returncode, r.stdout + r.stderr
+
+
 def fixture(case):
     modes = dict(line.split()[::-1] for line in (FIXTURES / case / "MODES").read_text().splitlines())
     return {dest: ((FIXTURES / case / dest.lstrip("/")).read_bytes(), mode) for dest, mode in modes.items()}
@@ -84,6 +110,27 @@ class Files(unittest.TestCase):
 
     def test_only_the_token_file_is_secret_and_it_is_never_logged(self):
         self.assertEqual([dest for _, dest, _, no_log in files() if no_log], ["/etc/db-heartbeat.curl"])
+
+
+class Guard(unittest.TestCase):
+    def test_without_the_heartbeat_values_the_full_stage_fails_before_any_change(self):
+        for missing in [HEARTBEAT_VARS, HEARTBEAT_VARS[:1], HEARTBEAT_VARS[1:]]:
+            with self.subTest(missing=missing):
+                code, out = run_role("full", missing)
+                self.assertNotEqual(code, 0, out[-2000:])
+                self.assertIn(GUARD_MSG, out)
+                self.assertNotIn(REACHED, out)
+
+    def test_with_them_the_guard_passes(self):
+        code, out = run_role("full")
+        self.assertNotEqual(code, 0, out[-2000:])
+        self.assertIn(REACHED, out)
+        self.assertNotIn(GUARD_MSG, out)
+
+    def test_the_bootstrap_stage_does_not_need_them(self):
+        code, out = run_role("bootstrap", HEARTBEAT_VARS)
+        self.assertIn(REACHED, out)
+        self.assertNotIn(GUARD_MSG, out)
 
 
 if __name__ == "__main__":

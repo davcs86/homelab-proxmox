@@ -87,6 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: home
+          fetch-depth: 0
           persist-credentials: false
       - name: The CI platform commit (compat.yml)
         id: pin
@@ -100,10 +101,31 @@ jobs:
           ref: ${{ steps.pin.outputs.sha }}
           path: platform
           persist-credentials: false
-      - name: No key, recipient, ciphertext or credential in this repository's tree (the platform's scan, pinned gitleaks)
+      - name: No key, recipient, ciphertext or credential in the tree of any commit pushed or proposed (the platform's scan)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
         run: |
           platform/scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
-          PATH="$RUNNER_TEMP/gitleaks-bin:$PATH" platform/scripts/history-scan.sh home
+          export PATH="$RUNNER_TEMP/gitleaks-bin:$PATH"
+          # A new branch, a force push or a dispatch has no usable range: scan every commit HEAD reaches.
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push) if git -C home cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..$AFTER"; else range=HEAD; fi ;;
+            *) range=HEAD ;;
+          esac
+          commits="$(git -C home rev-list "$range")"
+          [ -n "$commits" ] || commits="$(git -C home rev-parse HEAD)"
+          rc=0
+          for c in $commits; do
+            mkdir "$RUNNER_TEMP/tree-$c"
+            git -C home archive "$c" | tar -x -C "$RUNNER_TEMP/tree-$c"
+            platform/scripts/history-scan.sh "$RUNNER_TEMP/tree-$c" || rc=1
+          done
+          exit "$rc"
 
   # The platform's suites whose subject is a home-facing feature, on this repository's example.
   platform-home-on:
