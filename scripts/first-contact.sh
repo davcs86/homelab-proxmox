@@ -50,7 +50,7 @@ in_guest() {
   export DEBIAN_FRONTEND=noninteractive
   # shellcheck source=/dev/null
   . /etc/os-release
-  [ "${ID:-}" = debian ] && [ -n "${VERSION_CODENAME:-}" ] || { echo "first contact supports Debian guests only"; return 1; }
+  { [ "${ID:-}" = debian ] && [ -n "${VERSION_CODENAME:-}" ]; } || { echo "first contact supports Debian guests only"; return 1; }
   apt_get() { apt-get -q -o DPkg::Lock::Timeout=600 "$@"; }
   update() {
     [ -z "$updated" ] || return 0
