@@ -176,6 +176,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"

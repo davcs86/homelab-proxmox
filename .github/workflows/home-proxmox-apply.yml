@@ -170,6 +170,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -351,6 +352,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -424,6 +426,12 @@ jobs:
           tailscale: "true"
       - name: The site files are valid (the schema and compat-check's cross-references), before any secret is read
         run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
+      - name: First contact only for a guest it may reach (not adopted, not configure false), before any secret is read
+        if: inputs.first_contact
+        env:
+          SITE: ${{ inputs.site }}
+          TARGET: ${{ inputs.target_guest }}
+        run: python3 ../home/scripts/guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > /dev/null
       - name: Credentials (files only, never echoed)
         env:
           NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
@@ -433,12 +441,22 @@ jobs:
           printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
           echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
-      - name: The values this job decrypts, for the log guard (masked, never echoed), and the job's log
+      - name: The values this job decrypts (with first contact, the guest's join key too), for the log guard (masked, never echoed), and the job's log
         env:
           SITE: ${{ inputs.site }}
+          TARGET: ${{ inputs.target_guest }}
+          FIRST_CONTACT: ${{ inputs.first_contact }}
         run: |
           set -o pipefail
-          (umask 077 && sops decrypt --output-type json "$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/ci-authkey.sops.yaml" > "$RUNNER_TEMP/guard.json")
+          join="$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/join/$TARGET.sops.yaml"
+          (umask 077 && sops decrypt --output-type json "$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/ci-authkey.sops.yaml" > "$RUNNER_TEMP/ci.json")
+          if [ "$FIRST_CONTACT" = true ] && [ -f "$join" ]; then
+            (umask 077 && sops decrypt --output-type json "$join" > "$RUNNER_TEMP/join.json")
+            (umask 077 && jq -s . "$RUNNER_TEMP/ci.json" "$RUNNER_TEMP/join.json" > "$RUNNER_TEMP/guard.json")
+          else
+            mv "$RUNNER_TEMP/ci.json" "$RUNNER_TEMP/guard.json"
+          fi
+          rm -f "$RUNNER_TEMP/ci.json"
           jq -r 'recurse | strings' "$RUNNER_TEMP/guard.json" | while IFS= read -r v; do echo "::add-mask::$v"; done
           : > "$RUNNER_TEMP/job.log"
       - name: The site's hosts, and the one Terraform runs on
@@ -592,6 +610,70 @@ jobs:
               || echo "host key of $g not read"
           done 3< "$RUNNER_TEMP/where.txt"
           } >> "$RUNNER_TEMP/job.log" 2>&1
+      - name: First contact with the target guest from its node (the join key on stdin only); its host key is the job's output
+        id: first-contact
+        if: inputs.first_contact
+        env:
+          SITE: ${{ inputs.site }}
+          TARGET: ${{ inputs.target_guest }}
+          TF_HOST: ${{ steps.site.outputs.tf_host }}
+        run: |
+          {
+          set -o pipefail
+          trap 'rm -f "$RUNNER_TEMP/join.json"' EXIT
+          plain() {
+            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
+          }
+          ssh_to() {
+            local h="$1"; shift
+            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
+          }
+          dir="$RUNNER_TEMP/first-contact"
+          install -d -m 0700 "$dir"
+          python3 ../home/scripts/guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > "$dir/facts"
+          ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$dir/resources.json"
+          python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
+            --resources "$dir/resources.json" --addresses "$RUNNER_TEMP/addresses.json" "$TARGET" > "$dir/where.txt"
+          read -r g kind vmid node _ < "$dir/where.txt"
+          [ "$g" = "$TARGET" ] || { echo "where.txt does not name $TARGET"; exit 1; }
+          plain "$kind" "$vmid" "$node"
+          alias="$(sed -n 's/^alias=//p' "$dir/facts")"
+          # The public values tailnet_host would use for this host, as Ansible resolves them from the inventory.
+          args="$(python3 -c 'import json, sys; print(json.dumps({"dest": sys.argv[1], "mode": "0600", "content": sys.argv[2]}))' \
+            "$dir/inventory.json" '{{ {"deploy_user": deploy_user, "admin_keys": admin_ssh_public_keys,
+            "login_server": "https://" ~ headscale_hostname, "deploy_key": deploy_authorized_key | default(deploy_ssh_public_key),
+            "tailscale_version": tailscale_package_version} | to_json }}')"
+          ansible "${alias:-localhost}" -c local -e @playbooks/group_vars/all/versions.yml -m ansible.builtin.copy -a "$args"
+          python3 - "$dir" "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "$SITE" "$TARGET" "$kind" "$vmid" > "$dir/contact.json" <<'PY'
+          import json, sys, yaml
+          d, site_file, site, guest, kind, vmid = sys.argv[1:]
+          facts = dict(line.rstrip("\n").split("=", 1) for line in open(f"{d}/facts"))
+          c = json.load(open(f"{d}/inventory.json"))
+          if facts["environment"] != "production":
+              c["deploy_key"] = yaml.safe_load(open(site_file))["ssh_public_key"]
+          c.update(site=site, guest=guest, kind=kind, vmid=int(vmid), tailnet_name=facts["tailnet_name"])
+          json.dump(c, sys.stdout)
+          PY
+          cp ../home/scripts/first-contact.sh "$dir/"
+          tar -c -C "$dir" first-contact.sh contact.json | ssh_to "$node" "sudo rm -rf /var/lib/homelab/first-contact/run \
+            && sudo install -d -m 0700 /var/lib/homelab/first-contact/run && sudo tar -x --no-same-owner -C /var/lib/homelab/first-contact/run"
+          if [ -f "$RUNNER_TEMP/join.json" ]; then
+            jq -er .tailscale_authkey "$RUNNER_TEMP/join.json" | ssh_to "$node" "sudo bash /var/lib/homelab/first-contact/run/first-contact.sh $SITE $TARGET" \
+              | tee "$dir/out"
+          else
+            ssh_to "$node" "sudo bash /var/lib/homelab/first-contact/run/first-contact.sh $SITE $TARGET" < /dev/null | tee "$dir/out"
+          fi
+          read -r _ type blob < <(grep '^host-key ' "$dir/out" | tail -n 1)
+          [[ "$type $blob" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,3}$ ]] || { echo "first contact printed no ed25519 host key"; exit 1; }
+          echo "host_key=$type $blob" >> "$GITHUB_OUTPUT"
+          # A restart at first contact applied what root-only.sh added: nothing of the target is pending a restart.
+          if grep -qx "first contact $TARGET: restarted" "$dir/out"; then
+            sed -i "/^pending-restart $TARGET\$/d" "$RUNNER_TEMP/root-only.txt"
+            rm -f "$RUNNER_TEMP/pending/$TARGET"
+          fi
+          } >> "$RUNNER_TEMP/job.log" 2>&1
       - name: Root-access fingerprint after (even when Terraform failed); a difference is latched on the host and fails the run
         if: always() && steps.before.outcome == 'success'
         env:
@@ -608,6 +690,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"

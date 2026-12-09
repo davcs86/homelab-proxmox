@@ -15,7 +15,6 @@
   vars:
     tailnet_host_stage: "{{ db_stage }}"
     tailnet_host_hostname: "{{ db_tailnet_hostname }}"
-    tailnet_host_tag: tag:db
     tailnet_host_authkey_env: DB_TAILSCALE_AUTHKEY
     tailnet_host_workflow: db-host
 

@@ -226,6 +226,9 @@ def load_backup():
 class ConfigBackup(unittest.TestCase):
     """The backup script with its paths pointed into a temporary tree and a throwaway age key made here."""
 
+    def test_it_runs_as_root_isolated(self):
+        self.assertEqual(BACKUP.read_text().splitlines()[0], "#!/usr/bin/python3 -I")
+
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.d)

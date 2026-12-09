@@ -1,0 +1,13 @@
+---
+# Every package a pins file pins inside a guest, name: version: Tailscale's and Docker's (the platform's versions.yml) and
+# the DB host's (pins.yml; its names as db_host holds them).
+guest_pins: >-
+  {{ {'tailscale': tailscale_package_version}
+     | combine(docker_packages_debian13)
+     | combine({} if db_postgres_major is not defined else {
+         ('postgresql-' ~ db_postgres_major): db_postgresql_package_version,
+         ('postgresql-client-' ~ db_postgres_major): db_postgresql_package_version,
+         ('timescaledb-2-oss-' ~ db_timescaledb_version ~ '-postgresql-' ~ db_postgres_major): db_timescaledb_package_version,
+         ('timescaledb-2-loader-postgresql-' ~ db_postgres_major): db_timescaledb_package_version,
+         'pgbouncer': db_pgbouncer_package_version,
+         'pgbackrest': db_pgbackrest_package_version}) }}
