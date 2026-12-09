@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks the home side's reusable workflows: three trees (the caller's instance, the home repository at the commit its
 caller pins, the platform at the commit the caller's platform callers pin), the mode check before any secret, check mode
-that changes nothing, and shared roles that come from the platform. Needs the platform checked out beside this repository."""
+that changes nothing, shared roles that come from the platform, and home-check, which holds no secret and runs
+compat-check.py with the platform's tags. Needs the platform checked out beside this repository."""
 import re
 import subprocess
 import sys
@@ -20,6 +21,7 @@ isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address")}
+CHECK_WF = "home-check.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
 TREES = [{"ref": CALLER_REF, "persist-credentials": False},
@@ -81,7 +83,7 @@ def play_step(name):
 
 class Trees(unittest.TestCase):
     def test_there_are_two_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted(HOME))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, CHECK_WF]))
         for name in HOME:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -205,7 +207,7 @@ class Mode(unittest.TestCase):
 class PlatformPin(unittest.TestCase):
     def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
         sha = "a" * 40
-        for name in HOME:
+        for name in [*HOME, CHECK_WF]:
             s = step(name, PIN_STEP)
             self.assertEqual(s["env"], {"REPO": "${{ inputs.platform_repository }}", "REF": "${{ inputs.platform_ref }}"})
             cases = (("o/platform", sha, 0), ("o/platform", "c" * 64, 0), ("o/platform", "main", 1), ("o/platform", "v1.2.3", 1),
@@ -216,6 +218,38 @@ class PlatformPin(unittest.TestCase):
                     r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
                                        env=child_env({"REPO": repo, "REF": ref}), capture_output=True, text=True, check=False)
                     self.assertEqual(r.returncode, rc, r.stdout)
+
+
+class HomeCheck(unittest.TestCase):
+    def test_it_is_called_with_the_platform_pin_only_and_reads(self):
+        doc = workflow(CHECK_WF)
+        self.assertEqual(set(doc[True]), {"workflow_call"})
+        call = doc[True]["workflow_call"]
+        self.assertEqual(set(call), {"inputs"})
+        self.assertEqual({k: (v["type"], v["required"]) for k, v in call["inputs"].items()},
+                         {"platform_repository": ("string", True), "platform_ref": ("string", True)})
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertNotIn("concurrency", doc)
+        j = job(CHECK_WF)
+        self.assertNotIn("environment", j)
+        self.assertNotIn("secrets.", (WF / CHECK_WF).read_text())
+
+    def test_three_trees_the_platform_with_its_tags(self):
+        steps = job(CHECK_WF)["steps"]
+        checkouts = [steps[i] for i in (0, 1, 3)]
+        self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
+        self.assertEqual([s.get("uses") for s in steps].count(CHECKOUT), 3)
+        self.assertEqual([s["with"] for s in checkouts],
+                         [{"persist-credentials": False}, TREES[1], TREES[2] | {"fetch-depth": 0}])
+        self.assertEqual(steps[2]["name"], PIN_STEP)
+        self.assertEqual([s["uses"] for s in steps if str(s.get("uses", "")).startswith("./")], ["./platform/.github/actions/setup"])
+        self.assertEqual(job(CHECK_WF)["env"], {"PLATFORM_INSTANCE_DIR": ".."})  # the caller's tree, for the setup action
+
+    def test_it_runs_compat_check_from_the_home_tree_last(self):
+        last = job(CHECK_WF)["steps"][-1]
+        self.assertEqual(last["run"].strip(), "python3 home/scripts/compat-check.py . home/compat.yml platform")
+        self.assertNotIn("working-directory", last)
+        self.assertTrue((ROOT / "scripts/compat-check.py").is_file())
 
 
 class SharedRoles(unittest.TestCase):

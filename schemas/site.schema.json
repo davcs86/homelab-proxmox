@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "site.schema.json",
+  "title": "A site file, nodes/<site>.yml",
+  "description": "One Proxmox site of a config repository: a standalone node or a cluster, what Ansible sets up on its hosts and the guests Terraform creates or adopts. Checked by scripts/compat-check.py (home-check).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["site", "kind", "ssh_public_key", "storage", "backup_jobs", "images", "templates", "guests"],
+  "properties": {
+    "site": {
+      "description": "The site's name: nodes/<site>.yml, secrets/nodes/<site>/, environment proxmox-<site>, tags tag:<site> and tag:ci-<site>.",
+      "$ref": "#/$defs/name"
+    },
+    "kind": {"enum": ["standalone", "cluster"]},
+    "host": {
+      "description": "Standalone only: the node's tailnet machine (*.ts), the Proxmox node it is, and the host every run reaches.",
+      "$ref": "#/$defs/name"
+    },
+    "heartbeat": {"description": "Standalone only: the node's heartbeat.", "$ref": "#/$defs/heartbeat"},
+    "members": {
+      "description": "Cluster only: each member, named as Proxmox and the tailnet name it, with its own heartbeat.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "heartbeat"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "heartbeat": {"$ref": "#/$defs/heartbeat"}
+        }
+      }
+    },
+    "state_host": {
+      "description": "Cluster only: the member Terraform runs on, against the cluster API; one of members[].name.",
+      "$ref": "#/$defs/name"
+    },
+    "ssh_public_key": {
+      "description": "The node's homelab public key: deploy's authorised key on its secrets: node guests.",
+      "type": "string",
+      "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) AAAA[A-Za-z0-9+/]+={0,3}( [^\\n]*)?$"
+    },
+    "storage": {
+      "description": "Proxmox storage definitions, set by Ansible through pvesh on /storage: the storage id, its type and its other pvesh parameters.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/options", "required": ["storage", "type"]}
+    },
+    "backup_jobs": {
+      "description": "vzdump jobs, set by Ansible through pvesh on /cluster/backup: the job id and its other pvesh parameters.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/options", "required": ["id"]}
+    },
+    "images": {
+      "description": "Cloud images and LXC templates Ansible downloads and checks.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "url", "sha256", "content"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+          "url": {"type": "string", "pattern": "^https://[^\\s]+$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "content": {"enum": ["iso", "vztmpl"]}
+        }
+      }
+    },
+    "templates": {
+      "description": "VM templates: existing ones are only checked to be present; the others are built from images[].name.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "vmid", "existing"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "vmid": {"$ref": "#/$defs/vmid"},
+          "existing": {"type": "boolean"},
+          "image": {"type": "string"}
+        },
+        "if": {"properties": {"existing": {"const": false}}},
+        "then": {"required": ["image"]}
+      }
+    },
+    "guests": {"type": "array", "items": {"$ref": "#/$defs/guest"}}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "standalone"}}},
+      "then": {
+        "required": ["host", "heartbeat"],
+        "properties": {
+          "members": {"$ref": "#/$defs/cluster_only"},
+          "state_host": {"$ref": "#/$defs/cluster_only"},
+          "guests": {"items": {"properties": {"member": {"$ref": "#/$defs/cluster_only"}}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"kind": {"const": "cluster"}}},
+      "then": {
+        "required": ["members", "state_host"],
+        "properties": {
+          "host": {"$ref": "#/$defs/standalone_only"},
+          "heartbeat": {"$ref": "#/$defs/standalone_only"},
+          "guests": {"items": {"required": ["member"]}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "cluster_only": {"not": {"description": "a key of a cluster site only"}},
+    "standalone_only": {"not": {"description": "a key of a standalone site only"}},
+    "lxc_only": {"not": {"description": "a key of an LXC guest only"}},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "vmid": {"type": "integer", "minimum": 100, "maximum": 999999999},
+    "options": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
+      "additionalProperties": {"type": ["string", "integer", "boolean"]}
+    },
+    "heartbeat": {
+      "description": "The values the pve-heartbeat files hold today; its token is a secret and lives in secrets/nodes/<site>/heartbeat.sops.yaml.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpoint", "pools", "smart_devices", "interval"],
+      "properties": {
+        "endpoint": {"description": "The Gatus external endpoint key, <group>_<name>.", "type": "string", "pattern": "^[a-z0-9-]+_[a-z0-9-]+$"},
+        "pools": {
+          "description": "ZFS pools whose health and capacity it reports.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.:-]*$"}
+        },
+        "smart_devices": {
+          "description": "Devices whose SMART health it reports.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^/dev/[A-Za-z0-9/_-]+$"}
+        },
+        "interval": {"description": "Seconds between pushes.", "type": "integer", "minimum": 10, "maximum": 3600},
+        "edge_ip": {
+          "description": "The edge's tailnet IPv4, pinned while Tailscale DNS is off; absent: the status host resolves by DNS.",
+          "type": "string",
+          "pattern": "^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+        }
+      }
+    },
+    "guest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "vmid"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "kind": {"enum": ["lxc", "vm"]},
+        "vmid": {"$ref": "#/$defs/vmid"},
+        "member": {"description": "Cluster only: the member it is created on; ignored after creation.", "$ref": "#/$defs/name"},
+        "adopted": {"description": "An existing guest, brought in by import.", "type": "boolean", "default": false},
+        "configure": {"description": "false: Terraform only, in no inventory group.", "type": "boolean", "default": true},
+        "retired": {"description": "Terraform forgets it; the guest keeps running.", "type": "boolean", "default": false},
+        "secrets": {
+          "description": "shared: production's secrets and deploy key; node: its own file under secrets/nodes/<site>/guests/ and the node's key.",
+          "enum": ["shared", "node"],
+          "default": "shared"
+        },
+        "unmanaged_reason": {
+          "description": "Only with adopted: false. Why an existing guest cannot be adopted; such a guest is never managed or created.",
+          "type": "string",
+          "minLength": 1
+        },
+        "template": {
+          "description": "What Terraform creates it from: a VM's templates[].name, an LXC's images[].name of content vztmpl. Ignored after creation.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "cores": {"type": "integer", "minimum": 1},
+        "memory": {"description": "MiB.", "type": "integer", "minimum": 16},
+        "disks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/options",
+            "required": ["storage", "size"],
+            "properties": {"size": {"description": "GiB.", "type": "integer", "minimum": 1}}
+          }
+        },
+        "network": {"type": "array", "items": {"$ref": "#/$defs/options", "required": ["bridge"]}},
+        "features": {
+          "description": "LXC only: the feature flags the API token may set.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["nesting"]},
+          "default": []
+        },
+        "root_only": {
+          "description": "What only root may set, applied from the host by first contact and root-only.sh, never removed. LXC: tun, keyctl, fuse, mount:<fs>, bind:<host-path>:<guest-path> (a raw lxc.mount.entry line); VM: hostpci:<id>.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string"},
+          "default": []
+        },
+        "tags": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_][a-z0-9_+.-]*$"}, "default": []}
+      },
+      "allOf": [
+        {
+          "description": "A guest Terraform creates (not adopted, retired or unmanaged) names its template and its whole shape.",
+          "if": {
+            "not": {
+              "anyOf": [
+                {"required": ["adopted"], "properties": {"adopted": {"const": true}}},
+                {"required": ["retired"], "properties": {"retired": {"const": true}}},
+                {"required": ["unmanaged_reason"]}
+              ]
+            }
+          },
+          "then": {"required": ["template", "cores", "memory", "disks", "network"]}
+        },
+        {
+          "if": {"required": ["unmanaged_reason"]},
+          "then": {"properties": {"adopted": {"const": false}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "lxc"}}},
+          "then": {"properties": {"root_only": {"items": {"$ref": "#/$defs/root_only_lxc"}}}},
+          "else": {"properties": {"features": {"$ref": "#/$defs/lxc_only"}, "root_only": {"items": {"$ref": "#/$defs/root_only_vm"}}}}
+        }
+      ]
+    },
+    "root_only_lxc": {
+      "description": "A bind mount's paths are absolute and normalised (no empty, '.' or '..' segment, no trailing '/'); the host path is not /, /etc, /root or under them.",
+      "anyOf": [
+        {"enum": ["tun", "keyctl", "fuse"]},
+        {"type": "string", "pattern": "^mount:[a-z0-9]+$"},
+        {
+          "type": "string",
+          "pattern": "^bind:(?!/(etc|root)[/:])(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
+        }
+      ]
+    },
+    "root_only_vm": {"type": "string", "pattern": "^hostpci:([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}(\\.[0-7])?$"}
+  }
+}

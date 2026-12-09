@@ -1,0 +1,53 @@
+---
+name: home-check
+
+# From a config repository's CI: its platform pin is a release inside compat.yml's range and its site files are valid.
+on:
+  workflow_call:
+    inputs:
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLATFORM_INSTANCE_DIR: ..
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      # Full history: the tags, which name the release the pin's comment claims.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
+      - name: The platform pin is a supported release; every site file is valid
+        run: python3 home/scripts/compat-check.py . home/compat.yml platform
