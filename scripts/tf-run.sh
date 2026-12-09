@@ -39,7 +39,7 @@ names() {
 }
 
 body() {
-  [ -d "$WORK_ROOT" ] && [ -d "$STATE_ROOT" ] || fail "no $WORK_ROOT or $STATE_ROOT: converge proxmox-host first"
+  { [ -d "$WORK_ROOT" ] && [ -d "$STATE_ROOT" ]; } || fail "no $WORK_ROOT or $STATE_ROOT: converge proxmox-host first"
   install -d -m 0700 "$work" "$state"
   find "$work" -mindepth 1 -maxdepth 1 ! -name .terraform -exec rm -rf -- {} +
   cp -- "$bundle"/module/*.tf "$bundle/module/.terraform.lock.hcl" "$work/"
@@ -196,7 +196,7 @@ print('$LXC' if x['kind'] == 'lxc' else '$VM')" "$2")"
     done
     ;;
   apply)
-    [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9a-f]{64}$ ]] || usage
+    { [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9a-f]{64}$ ]]; } || usage
     remote_args=("$1")
     ;;
   state-list) [ "$#" -eq 0 ] || usage ;;

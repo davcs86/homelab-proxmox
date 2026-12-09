@@ -3,7 +3,7 @@
 # the guest lacks, never removes, never restarts. --check changes nothing and exits 1 on any difference, either way.
 # Needs compat-check.py beside it and ../schemas/site.schema.json; every input is checked before anything is written.
 set -euo pipefail
-[ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ "${3:---check}" = --check ] \
+{ [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ "${3:---check}" = --check ]; } \
   || { echo "usage: root-only.sh <site-file.json> <guest> [--check]" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 exec python3 - "$here" "$@" <<'PY'
