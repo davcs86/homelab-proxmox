@@ -251,6 +251,16 @@ class FirstContact(unittest.TestCase):
         self.assertNotIn(JOIN_KEY, log + (self.work / "argv").read_text())
         self.assertEqual((self.g / "ts-key").read_text(), JOIN_KEY)
         self.assertEqual(json.loads((self.script.parent / "contact.json").read_text())["tailnet_name"], "pg")
+        # configure: false is Terraform only: the step stops at its facts, before any ssh, pct or guest command.
+        for f in (ws / "ssh-hosts", self.work / "calls", self.work / "argv"):
+            f.unlink(missing_ok=True)
+        (tmp / "join.json").write_text(json.dumps({"tailscale_authkey": JOIN_KEY}))
+        r = bash(run, {**env, "TARGET": "backup"}, ws / "platform")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("backup is configure: false: Terraform only, no first contact", (tmp / "job.log").read_text())
+        self.assertFalse((ws / "ssh-hosts").exists() or (self.work / "argv").exists())
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((tmp / "join.json").exists())
 
     def test_contact_values_are_checked_before_anything_runs(self):
         bad = [contact(guest="other"), contact(site="x"), contact(kind="ct"), contact(vmid="101"), contact(tailnet_name="a b"),
@@ -348,6 +358,12 @@ class GuestFacts(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual(out, {**expected, "recipients": recipients})
                     self.assertEqual(len(r.stdout.splitlines()), 7)
+            # configure: false is Terraform only: no tag, join key or play, and the site-file name.
+            r, out = facts(inst, "backup")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(out, {"tag": "", "recipients": "", "alias": "", "tailnet_name": "backup", "environment": "production",
+                                   "plays": "[]", "configure": "false"})
+            self.assertEqual(len(r.stdout.splitlines()), 7)
 
     def test_guest_facts_refuses_retired(self):
         with tempfile.TemporaryDirectory() as d:
@@ -367,10 +383,6 @@ class GuestFacts(unittest.TestCase):
     def test_no_invented_tag_every_guest_names_its_own(self):
         with tempfile.TemporaryDirectory() as d:
             inst, _ = fixture_instance(d)
-            r, _ = facts(inst, "backup")  # configure: false: in no group, so nothing names its tag
-            self.assertNotEqual(r.returncode, 0)
-            self.assertEqual(r.stdout, "")
-            self.assertIn("backup has no tailnet_host_tag", r.stderr)
             hosts = yaml.safe_load((inst / "inventory/hosts.yml").read_text())
             del hosts["all"]["children"]["guests"]["hosts"]["vault"]["tailnet_host_tag"]
             (inst / "inventory/hosts.yml").write_text(yaml.safe_dump(hosts))
@@ -429,7 +441,29 @@ class GuestFacts(unittest.TestCase):
             self.assertIn("db is adopted", r.stderr)
             r, out = facts(inst, "vault", "example", "--first-contact")
             self.assertEqual((r.returncode, out.get("alias")), (0, "vault"), r.stderr)
+            r, _ = facts(inst, "backup", "example", "--first-contact")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("backup is configure: false: Terraform only, no first contact", r.stderr)
         self.assertIn('guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET"', first_contact_step()["run"])
+
+    def test_the_apply_job_refuses_first_contact_before_any_secret(self):
+        """A configure: false or adopted target stops the apply job before its join file could be decrypted."""
+        steps = yaml.safe_load((WF / "home-proxmox-apply.yml").read_text())["jobs"]["apply"]["steps"]
+        (early,) = [s for s in steps if "guest-facts.py --first-contact" in s.get("run", "") and s.get("id") != "first-contact"]
+        first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+        decrypt = next(i for i, s in enumerate(steps) if "join.json" in s.get("run", ""))
+        self.assertLess(steps.index(early), min(first_secret, decrypt))
+        self.assertEqual(early["if"], "inputs.first_contact")
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            Path(d, "platform").mkdir()
+            Path(d, "home").symlink_to(ROOT)
+            for target, rc, why in (("vault", 0, ""), ("backup", 1, "configure: false"), ("db", 1, "adopted")):
+                with self.subTest(target=target):
+                    r = bash(early["run"], {"SITE": "example", "TARGET": target, "PLATFORM_INSTANCE_DIR": str(inst)}, Path(d, "platform"))
+                    self.assertEqual(r.returncode != 0, rc == 1, r.stderr)
+                    self.assertIn(why, r.stderr)
 
     def test_the_peer_is_the_name_the_host_joined_as_and_the_environment_its_secrets(self):
         with tempfile.TemporaryDirectory() as d:

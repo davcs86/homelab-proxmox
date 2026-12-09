@@ -426,6 +426,12 @@ jobs:
           tailscale: "true"
       - name: The site files are valid (the schema and compat-check's cross-references), before any secret is read
         run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
+      - name: First contact only for a guest it may reach (not adopted, not configure false), before any secret is read
+        if: inputs.first_contact
+        env:
+          SITE: ${{ inputs.site }}
+          TARGET: ${{ inputs.target_guest }}
+        run: python3 ../home/scripts/guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > /dev/null
       - name: Credentials (files only, never echoed)
         env:
           NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}

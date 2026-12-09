@@ -2,7 +2,7 @@
 name: home-guest-facts
 
 # What add-guest needs about one guest (scripts/guest-facts.py), read from the caller's newest main: no environment, no
-# secret. Fails for a retired, unmanaged or untagged guest, or one whose inventory entry does not match its configure.
+# secret. Fails for a retired, unmanaged or untagged configured guest, or an inventory entry that does not match configure.
 on:
   workflow_call:
     inputs:

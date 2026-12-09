@@ -2,8 +2,9 @@
 """guest-facts.py [--first-contact] <instance> <site> <guest>: what add-guest needs about one guest, as key=value lines
 for $GITHUB_OUTPUT: tag, recipients (the node's key and the owner's, as .sops.yaml's rule for the guest's join file lists
 them), alias (the inventory hostname), tailnet_name, environment, plays (JSON), configure. Prints nothing and fails, with
-the reason, for a retired or unmanaged guest, one whose inventory entry does not match its configure, one with no
-tailnet_host_tag, or (--first-contact) an adopted guest.
+the reason, for a retired or unmanaged guest, one whose inventory entry does not match its configure, a configured one
+with no tailnet_host_tag, or (--first-contact) an adopted or configure: false guest. A configure: false guest is Terraform
+only: empty tag, recipients and alias, plays [], its site-file name as tailnet_name.
 
 guest-facts.py --peer <instance> <environment> <site> <host>: name=<the tailnet name the host joined as>, for the runner to
 look it up (an empty host: the database group's); fails when the environment does not match the host's secrets."""
@@ -129,9 +130,11 @@ def main():
         refuse(f"{name} is retired")
     if "unmanaged_reason" in guest:
         refuse(f"{name} is unmanaged ({guest['unmanaged_reason']!s:.80})")
+    configure = guest.get("configure", True) is not False
+    if first_contact and not configure:
+        refuse(f"{name} is configure: false: Terraform only, no first contact")
     if first_contact and guest.get("adopted"):
         refuse(f"{name} is adopted: first contact would restart a serving guest")
-    configure = guest.get("configure", True) is not False
     groups, hostvars = inventory(inst)
     in_inventory = name in groups.get("all", set())
     if configure and not in_inventory:
@@ -139,9 +142,17 @@ def main():
     if not configure and in_inventory:
         refuse(f"{name} has configure: false but is in the inventory")
 
+    secrets = guest.get("secrets", "shared")
+    environment = f"proxmox-{site_name}" if secrets == "node" else "production"
+    if not configure:  # Terraform only: no play, tag, join key or first contact
+        for key, value in (("tag", ""), ("recipients", ""), ("alias", ""), ("tailnet_name", name),
+                           ("environment", environment), ("plays", "[]"), ("configure", "false")):
+            print(f"{key}={value}")
+        return
+
     host = hostvars.get(name, {})
     member_of = {g for g, hosts in groups.items() if name in hosts and g != "all"}
-    if "tailnet_host_tag" not in host:  # a configure: false guest is in no group, so nothing names its tag
+    if "tailnet_host_tag" not in host:
         refuse(f"{name} has no tailnet_host_tag in the inventory")
     tag = plain(host["tailnet_host_tag"], "tailnet_host_tag")
     if not TAG.fullmatch(tag):
@@ -158,10 +169,9 @@ def main():
     if not (SSH_ED25519.fullmatch(node) and SSH_ED25519.fullmatch(owner)):
         refuse("the node's and the owner's recipients must be ssh-ed25519 keys")
 
-    secrets = guest.get("secrets", "shared")
-    for key, value in (("tag", tag), ("recipients", f"{node},{owner}"), ("alias", name if configure else ""),
-                       ("tailnet_name", tailnet_name(groups, hostvars, name)), ("environment", f"proxmox-{site_name}" if secrets == "node" else "production"),
-                       ("plays", json.dumps([p for g, p in PLAYS if g in member_of])), ("configure", str(configure).lower())):
+    for key, value in (("tag", tag), ("recipients", f"{node},{owner}"), ("alias", name),
+                       ("tailnet_name", tailnet_name(groups, hostvars, name)), ("environment", environment),
+                       ("plays", json.dumps([p for g, p in PLAYS if g in member_of])), ("configure", "true")):
         print(f"{key}={value}")
 
 
