@@ -94,6 +94,13 @@ jobs:
         run: python3 home/scripts/root-access-static-test.py
       - name: Restart notice for guests a plan updates in place
         run: python3 home/scripts/restart-notice-test.py
+      - name: Terraform on the node (tf-run.sh against fake ssh, sudo, zfs and terraform), the log guard, root-only settings
+        run: |
+          home/scripts/tf-run-test.sh
+          home/scripts/log-guard-test.sh
+          home/scripts/root-only-test.sh
+      - name: The Terraform jobs' summary and gate
+        run: python3 home/scripts/summary-test.py
       - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
         env:
           SHA: ${{ steps.pin.outputs.sha }}

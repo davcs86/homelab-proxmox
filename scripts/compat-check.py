@@ -6,6 +6,7 @@ checkout at the pinned commit), and their platform pin, a commit, carries a `# v
 shape bump-platform writes) that is the tag <platform-dir> gives that commit, inside compat.yml's `platform:` range.
 <platform-dir> is checked out at the pinned commit. nodes/ holds only <site>.yml files, each valid against
 schemas/site.schema.json and consistent with itself (unique names and VMIDs, members, templates, images).
+compat-check.py --sites <config-dir>: the site files only (the Terraform jobs, before any secret).
 Exit 0, or 1 naming each file and problem."""
 import json
 import os
@@ -13,8 +14,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-
-import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "schemas/site.schema.json"
@@ -72,6 +71,7 @@ def tag_problems(platform, where, repository, commit, tag):
 
 
 def range_problems(compat, where, tag):
+    import yaml
     spec = (yaml.safe_load(Path(compat).read_text()) or {}).get("platform")
     bounds = [BOUND.fullmatch(b) for b in spec.split()] if isinstance(spec, str) else []
     if not bounds or not all(bounds):
@@ -154,6 +154,7 @@ def reference_problems(doc, stem):
 
 
 def site_problems(config):
+    import yaml
     from jsonschema import Draft202012Validator
     validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
     nodes = config / "nodes"
@@ -176,6 +177,10 @@ def site_problems(config):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[0] == "--sites":
+        problems, files = site_problems(Path(argv[1]).resolve())
+        print("\n".join(problems) or f"{len(files)} site file(s) valid: {', '.join(f'nodes/{f.name}' for f in files) or 'none'}")
+        return 1 if problems else 0
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2

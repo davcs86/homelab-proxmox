@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""summary.py: the adoption and target gates on a plan's JSON, the guests whose host key is still to pin, and the job
+summary (plan and apply results, guests waiting for add-guest, retired, pending a restart, host keys to pin), never a
+setting's value."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+SUMMARY = HERE / "summary.py"
+SITE = HERE.parent / "examples/instance-home/nodes/example.yml"
+LXC, VM = "proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"
+# The example instance's throwaway key (no private half), without its comment.
+KEY = " ".join(yaml.safe_load(SITE.read_text())["ssh_public_key"].split()[:2])
+
+
+def change(name, actions, importing=False, kind=LXC):
+    c = {"actions": actions, "before": {}, "after": {}}
+    if importing:
+        c["importing"] = {"id": f"pve/{name}"}
+    return {"address": f'{kind}.guest["{name}"]', "type": kind, "name": "guest", "index": name, "change": c}
+
+
+def plan(*changes, waiting=()):
+    return {"resource_changes": list(changes), "planned_values": {"outputs": {"waiting": {"value": list(waiting)}}}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        inv = self.d / "inventory"
+        inv.mkdir()
+        (inv / "hosts.yml").write_text("all:\n  children:\n    database:\n      hosts:\n        db: {}\n    apps:\n      hosts:\n"
+                                       "        app-staging: {}\n        app: {}\n")
+        (inv / "known_hosts").write_text(f"# pinned\napp {KEY}\n")
+        (inv / "known_hosts_guests").write_text(f"app-staging {KEY}\n")
+        self.inv = inv
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, value):
+        p = self.d / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(value if isinstance(value, str) else json.dumps(value))
+        return str(p)
+
+    def run_summary(self, *args):
+        return subprocess.run([sys.executable, str(SUMMARY), *args], capture_output=True, text=True, check=False)
+
+    def render(self, *args):
+        r = self.run_summary("render", "--title", "proxmox-apply plan: example", "--site", str(SITE), "--inventory", str(self.inv), *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+
+class Gate(Base):
+    def gate(self, p, *args):
+        return self.run_summary("gate", self.write("plan.json", p), *args)
+
+    def test_adoption_gate_rejects_1_to_change(self):
+        r = self.gate(plan(change("db", ["no-op"], True), change("app", ["update"], True, VM)))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('guest["app"]', r.stderr)
+        self.assertIn("update", r.stderr)
+
+    def test_adoption_gate_rejects_another_change_beside_an_import(self):
+        r = self.gate(plan(change("db", ["no-op"], True), change("app", ["update"], kind=VM)))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('guest["app"]', r.stderr)
+
+    def test_imports_only_pass_and_name_the_imported_guests(self):
+        r = self.gate(plan(change("db", ["no-op"], True), change("app", ["no-op"], True, VM), change("app-staging", ["no-op"], kind=VM)))
+        self.assertEqual((r.returncode, r.stdout), (0, "import db\nimport app\n"), r.stderr)
+
+    def test_a_plan_without_imports_is_not_gated(self):
+        r = self.gate(plan(change("db", ["update"])))
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
+    def test_target_creates_only_that_guest(self):
+        self.assertEqual(self.gate(plan(change("new", ["create"]), change("db", ["no-op"])), "--target", "new").returncode, 0)
+        self.assertEqual(self.gate(plan(change("new", ["no-op"])), "--target", "new").returncode, 0)  # already created: resume
+        for bad in (plan(change("new", ["create"]), change("db", ["update"])), plan(change("new", ["update"])),
+                    plan(change("other", ["create"])), plan(), plan(change("new", ["create"]), change("db", ["no-op"], True))):
+            with self.subTest(bad=bad):
+                r = self.gate(bad, "--target", "new")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertTrue(r.stderr)
+
+    def test_an_unreadable_plan_fails(self):
+        r = self.run_summary("gate", self.write("bad.json", "{"))
+        self.assertNotEqual(r.returncode, 0)
+
+
+class Render(Base):
+    def test_waiting_for_add_guest(self):
+        out = self.render("--plan-json", self.write("plan.json", plan(waiting=["new-a", "new-b"])),
+                          "--plan-text", self.write("plan.txt", "Terraform will perform...\nPlan: 0 to add, 1 to change, 0 to destroy.\n"))
+        self.assertIn("Plan: 0 to add, 1 to change, 0 to destroy.", out)
+        self.assertIn("Waiting for add-guest", out)
+        self.assertIn("`new-a`", out)
+        self.assertIn("`new-b`", out)
+
+    def test_pending_restart_from_proxmox(self):
+        pending = self.d / "pending"
+        self.write("pending/db", "cur hostname: db\ncur memory: 2048\nnew memory: 4096\ndel mp1: local-zfs:subvol-101-disk-1\n")
+        self.write("pending/app", "cur cores: 4\ncur name: app\n")
+        out = self.render("--pending-dir", str(pending), "--root-only", self.write("root-only.txt", "added app-staging tun\npending-restart app-staging\n"))
+        self.assertIn("Pending a restart", out)
+        line = next(x for x in out.splitlines() if "`db`" in x)
+        self.assertIn("memory", line)
+        self.assertIn("mp1", line)
+        self.assertIn("`app-staging`", out)
+        self.assertNotIn("`app`", out)
+        for value in ("4096", "2048", "subvol-101"):
+            self.assertNotIn(value, out)
+
+    def test_missing_host_key(self):
+        r = self.run_summary("missing-keys", "--site", str(SITE), "--inventory", str(self.inv))
+        self.assertEqual((r.returncode, r.stdout), (0, "db lxc 101\n"), r.stderr)  # backup is configure: false
+        out = self.render("--host-keys-dir", str(Path(self.write("keys/db", KEY + "\n")).parent))
+        self.assertIn("Host keys to pin", out)
+        self.assertIn(f"`db`: `{KEY}`", out)
+        self.assertNotIn("`app`", out)
+        self.assertNotIn("`backup`", out)
+
+    def test_a_host_key_read_through_the_guest_agent(self):
+        (self.inv / "known_hosts").write_text("db " + KEY + "\n")
+        (self.inv / "known_hosts_guests").write_text("")
+        r = self.run_summary("missing-keys", "--site", str(SITE), "--inventory", str(self.inv))
+        self.assertEqual(r.stdout, "app-staging vm 110\napp vm 111\n")
+        keys = self.d / "keys"
+        self.write("keys/app-staging", json.dumps({"exitcode": 0, "exited": 1, "out-data": KEY + " root@app-staging\n"}))
+        out = self.render("--host-keys-dir", str(keys))
+        self.assertIn(f"`app-staging`: `{KEY} root@app-staging`", out)
+        self.assertIn("`app`: not read", out)
+
+    def test_retired_and_applied(self):
+        out = self.render("--retired", self.write("removed.txt", "removed old-a\nremoved old-b\n"),
+                          "--apply-log", self.write("apply.log", "x\nApply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.\n"))
+        self.assertIn("`old-a`", out)
+        self.assertIn("`old-b`", out)
+        self.assertIn("Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

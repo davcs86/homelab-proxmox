@@ -383,6 +383,16 @@ class CompatCheck(unittest.TestCase):
         (self.config / "nodes/second.yml").write_text("- not\n- a mapping\n")
         self.assert_result(self.run_check(), 1, "nodes/second.yml")
 
+    def test_sites_checks_only_the_site_files_and_their_cross_references(self):
+        sites = [sys.executable, str(CHECK), "--sites", str(self.config)]
+        r = subprocess.run(sites, env=child_env(), capture_output=True, text=True, check=False)
+        self.assert_result(r, 0, "nodes/example.yml")
+        doc = example()
+        doc["guests"][0]["root_only"] = ["bind:/srv/elsewhere:/srv"]
+        (self.config / "nodes/example.yml").write_text(yaml.safe_dump(doc))
+        r = subprocess.run(sites, env=child_env(), capture_output=True, text=True, check=False)
+        self.assert_result(r, 1, "nodes/example.yml", "not under one of data_roots")
+
     def test_a_malformed_range_fails(self):
         self.callers(self.commits["v0.3.0"], "v0.3.0")
         compat = self.tmp / "compat.yml"
