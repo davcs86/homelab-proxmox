@@ -49,6 +49,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r platform/requirements.txt
+      - run: pip install -r home/requirements.txt
       - run: cd platform && scripts/install-collections.sh
       - name: yamllint
         working-directory: home
@@ -82,6 +83,10 @@ jobs:
         run: python3 home/scripts/db-heartbeat-test.py
       - name: Site schema and compat-check (pin comment, tag, range, every site file)
         run: python3 home/scripts/site-schema-test.py
+      - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
+        run: python3 home/scripts/root-access-static-test.py
+      - name: Restart notice for guests a plan updates in place
+        run: python3 home/scripts/restart-notice-test.py
       - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
         env:
           SHA: ${{ steps.pin.outputs.sha }}
@@ -93,6 +98,37 @@ jobs:
           printf -- '---\njobs:\n  deploy:\n    uses: %s/.github/workflows/platform-deploy.yml@%s  # %s\n' \
             "$PLATFORM_REPOSITORY" "$SHA" "$tag" > "$cfg/.github/workflows/deploy.yml"
           python3 home/scripts/compat-check.py "$cfg" home/compat.yml platform
+
+  terraform:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: home/terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      - name: Terraform from the pinned zip, its SHA-256 checked (pins.yml)
+        run: |
+          pins=../playbooks/group_vars/all/pins.yml
+          version="$(awk -F'"' '/^terraform_version:/{print $2}' "$pins")"
+          sha="$(awk -F'"' '/^terraform_zip_sha256:/{print $2}' "$pins")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error file=playbooks/group_vars/all/pins.yml::terraform pins unreadable"; exit 1; }
+          zip="$RUNNER_TEMP/terraform.zip"
+          curl -fsSL -o "$zip" "https://releases.hashicorp.com/terraform/$version/terraform_${version}_linux_amd64.zip"
+          echo "$sha  $zip" | sha256sum -c -
+          unzip -q -o "$zip" terraform -d "$RUNNER_TEMP/tf-bin"
+          echo "$RUNNER_TEMP/tf-bin" >> "$GITHUB_PATH"
+      - run: terraform fmt -check -recursive
+      - name: Init without a backend (the provider by the lock file's hashes)
+        run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - name: Guests managed, imported, waiting, retired, unmanaged, targeted; member ignored; reboot flag unset (mock provider)
+        run: terraform test
+      - name: An adopted NIC's firewall flag is never planned (the real provider, offline, on a written state)
+        run: python3 ../scripts/nic-firewall-test.py
 
   history-scan:
     runs-on: ubuntu-24.04
@@ -239,12 +275,13 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, history-scan, platform-home-on, caddy]
+    needs: [lint, terraform, history-scan, platform-home-on, caddy]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate upstream results
         run: |
           echo "lint:         ${{ needs.lint.result }}"
+          echo "terraform:    ${{ needs.terraform.result }}"
           echo "history-scan: ${{ needs.history-scan.result }}"
           echo "home-on:      ${{ needs.platform-home-on.result }}"
           echo "caddy:        ${{ needs.caddy.result }}"

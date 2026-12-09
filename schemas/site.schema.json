@@ -112,6 +112,24 @@
     "cluster_only": {"not": {"description": "a key of a cluster site only"}},
     "standalone_only": {"not": {"description": "a key of a standalone site only"}},
     "lxc_only": {"not": {"description": "a key of an LXC guest only"}},
+    "vm_only": {"not": {"description": "a key of a VM guest only"}},
+    "unmanaged_or_retired": {
+      "anyOf": [{"required": ["retired"], "properties": {"retired": {"const": true}}}, {"required": ["unmanaged_reason"]}]
+    },
+    "created": {
+      "description": "Terraform creates it: not adopted, retired or unmanaged.",
+      "not": {
+        "anyOf": [
+          {"required": ["adopted"], "properties": {"adopted": {"const": true}}},
+          {"$ref": "#/$defs/unmanaged_or_retired"}
+        ]
+      }
+    },
+    "storage_id": {
+      "description": "A Proxmox storage ID, never a host path: pve-common's pve-storage-id format (PVE::JSONSchema::parse_id).",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$"
+    },
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "vmid": {"type": "integer", "minimum": 100, "maximum": 999999999},
     "options": {
@@ -183,7 +201,7 @@
           "items": {
             "$ref": "#/$defs/options",
             "required": ["storage", "size"],
-            "properties": {"size": {"description": "GiB.", "type": "integer", "minimum": 1}}
+            "properties": {"storage": {"$ref": "#/$defs/storage_id"}, "size": {"description": "GiB.", "type": "integer", "minimum": 1}}
           }
         },
         "network": {"type": "array", "items": {"$ref": "#/$defs/options", "required": ["bridge"]}},
@@ -201,21 +219,47 @@
           "items": {"type": "string"},
           "default": []
         },
-        "tags": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_][a-z0-9_+.-]*$"}, "default": []}
+        "tags": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_][a-z0-9_+.-]*$"}, "default": []},
+        "options": {
+          "description": "Settings the provider would otherwise default, in Proxmox config names; Terraform sets exactly these. LXC: unprivileged, swap. VM: cpu, agent, scsihw, ostype, serial0, vga.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unprivileged": {"description": "LXC: changing it replaces the container, so every managed LXC states it.", "type": "boolean"},
+            "swap": {"description": "LXC: MiB.", "type": "integer", "minimum": 0},
+            "cpu": {"description": "VM: the CPU type, e.g. host.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+            "agent": {"description": "VM: the QEMU guest agent; true on a VM Terraform creates, since first contact runs qm guest exec.", "type": "boolean"},
+            "scsihw": {"enum": ["lsi", "lsi53c810", "virtio-scsi-pci", "virtio-scsi-single", "megasas", "pvscsi"]},
+            "ostype": {"enum": ["other", "wxp", "w2k", "w2k3", "w2k8", "wvista", "win7", "win8", "win10", "win11", "l24", "l26", "solaris"]},
+            "serial0": {"description": "VM: socket or a host /dev path.", "type": "string", "pattern": "^(socket|/dev/[A-Za-z0-9/_-]+)$"},
+            "vga": {"enum": ["std", "cirrus", "vmware", "qxl", "qxl2", "qxl3", "qxl4", "serial0", "serial1", "serial2", "serial3", "virtio", "virtio-gl", "none"]}
+          }
+        }
       },
       "allOf": [
         {
           "description": "A guest Terraform creates (not adopted, retired or unmanaged) names its template and its whole shape.",
-          "if": {
-            "not": {
-              "anyOf": [
-                {"required": ["adopted"], "properties": {"adopted": {"const": true}}},
-                {"required": ["retired"], "properties": {"retired": {"const": true}}},
-                {"required": ["unmanaged_reason"]}
-              ]
+          "if": {"$ref": "#/$defs/created"},
+          "then": {"required": ["template", "cores", "memory", "disks", "network", "options"]}
+        },
+        {
+          "description": "A managed LXC (not retired or unmanaged) states unprivileged; one Terraform creates states swap too.",
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "lxc"}}, "not": {"$ref": "#/$defs/unmanaged_or_retired"}},
+          "then": {
+            "required": ["options"],
+            "properties": {"options": {"required": ["unprivileged"]}},
+            "if": {"$ref": "#/$defs/created"},
+            "then": {"properties": {"options": {"required": ["unprivileged", "swap"]}}}
+          }
+        },
+        {
+          "description": "A VM Terraform creates states every VM option, and its agent is on.",
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "vm"}}, "allOf": [{"$ref": "#/$defs/created"}]},
+          "then": {
+            "properties": {
+              "options": {"required": ["cpu", "agent", "scsihw", "ostype", "serial0", "vga"], "properties": {"agent": {"const": true}}}
             }
-          },
-          "then": {"required": ["template", "cores", "memory", "disks", "network"]}
+          }
         },
         {
           "if": {"required": ["unmanaged_reason"]},
@@ -223,8 +267,21 @@
         },
         {
           "if": {"properties": {"kind": {"const": "lxc"}}},
-          "then": {"properties": {"root_only": {"items": {"$ref": "#/$defs/root_only_lxc"}}}},
-          "else": {"properties": {"features": {"$ref": "#/$defs/lxc_only"}, "root_only": {"items": {"$ref": "#/$defs/root_only_vm"}}}}
+          "then": {
+            "properties": {
+              "root_only": {"items": {"$ref": "#/$defs/root_only_lxc"}},
+              "options": {"properties": {"cpu": {"$ref": "#/$defs/vm_only"}, "agent": {"$ref": "#/$defs/vm_only"},
+                "scsihw": {"$ref": "#/$defs/vm_only"}, "ostype": {"$ref": "#/$defs/vm_only"}, "serial0": {"$ref": "#/$defs/vm_only"},
+                "vga": {"$ref": "#/$defs/vm_only"}}}
+            }
+          },
+          "else": {
+            "properties": {
+              "features": {"$ref": "#/$defs/lxc_only"},
+              "root_only": {"items": {"$ref": "#/$defs/root_only_vm"}},
+              "options": {"properties": {"unprivileged": {"$ref": "#/$defs/lxc_only"}, "swap": {"$ref": "#/$defs/lxc_only"}}}
+            }
+          }
         }
       ]
     },

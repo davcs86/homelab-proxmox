@@ -55,6 +55,9 @@ guests:
     features: [nesting]
     root_only: [tun]
     tags: [db]
+    options:
+      unprivileged: true
+      swap: 512
   - name: backup
     kind: vm
     vmid: 105
@@ -69,6 +72,13 @@ guests:
     network:
       - bridge: vmbr0
     tags: [backup]
+    options:
+      cpu: x86-64-v2-AES
+      agent: false
+      scsihw: virtio-scsi-pci
+      ostype: l26
+      serial0: socket
+      vga: std
   - name: app-staging
     kind: vm
     vmid: 110
@@ -83,6 +93,13 @@ guests:
     network:
       - bridge: vmbr0
     tags: [app]
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0
   - name: app
     kind: vm
     vmid: 111
@@ -97,3 +114,10 @@ guests:
     network:
       - bridge: vmbr0
     tags: [app]
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0

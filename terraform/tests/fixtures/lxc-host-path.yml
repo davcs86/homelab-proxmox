@@ -1,0 +1,25 @@
+---
+# Every value is invented. A managed LXC whose mount point names a host path, not a storage ID.
+site: bare
+kind: standalone
+host: pve
+heartbeat: {endpoint: home_proxmox-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+storage: []
+backup_jobs: []
+images: []
+templates: []
+guests:
+  - name: db
+    kind: lxc
+    vmid: 101
+    adopted: true
+    cores: 2
+    memory: 4096
+    disks:
+      - storage: local-zfs
+        size: 32
+      - storage: /tank/x
+        size: 8
+        path: /mnt/x
+    options:
+      unprivileged: true
