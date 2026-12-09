@@ -4,6 +4,7 @@ validates, and the config's platform pin is a commit whose `# vX.Y.Z` comment is
 inside compat.yml's `platform:` range. The platform is a throwaway git repository whose scripts are the checkout beside
 this one, so its tags are the test's own. Needs the platform checked out beside this repository."""
 import copy
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -28,7 +29,9 @@ CHECK = ROOT / "scripts/compat-check.py"
 REPO = "o/homelab-platform"
 HOME_CALL = "o/homelab-proxmox/.github/workflows/home-check.yml@" + "e" * 40
 FLOOR = ["/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
-         "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve"]
+         "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve", "/home",
+         "/var/spool", "/var/lib/lxc", "/var/lib/systemd", "/var/lib/vz"]
+ANCESTORS = ["/var", "/var/lib"]  # a root or bind of one of these holds a floor entry
 VM_OPTIONS = {"cpu": "host", "agent": True, "scsihw": "virtio-scsi-single", "ostype": "l26", "serial0": "socket", "vga": "serial0"}
 
 
@@ -116,7 +119,8 @@ class Schema(unittest.TestCase):
                    "bind://:/srv", "bind:/.:/srv", "bind://etc:/srv", "bind:/./etc:/srv", "bind:/tank/.:/s", "bind:/tank/..:/s",
                    "bind:/tank/:/srv", "bind:/tank//media:/srv", "bind:/tank:/srv/", "bind:/tank:/srv/./x", "bind:/tank:/srv/../x",
                    "bind:/tank://srv", "bind:/tank:/", "bind:/tank:srv"]
-        bad_lxc += [f"bind:{p}{tail}:/srv" for p in FLOOR for tail in ("", "/x")]
+        bad_lxc += [f"bind:{p}{tail}:/srv" for p in FLOOR for tail in ("", "/x")] + [f"bind:{p}:/srv" for p in ANCESTORS]
+        lxc += ["bind:/var/x:/srv", "bind:/var/lib/x:/srv", "bind:/variant:/srv"]
         lxc += ["bind:/usrx:/srv", "bind:/var/lib/homelabx:/srv", "bind:/libx:/srv"]
         for items, ok in [([i], True) for i in lxc] + [([i], False) for i in bad_lxc] + [(["tun", "tun"], False)]:
             doc = example()
@@ -247,7 +251,7 @@ class Schema(unittest.TestCase):
                 self.assert_fails(doc, word)
 
     def test_a_dir_path_is_absolute_normalised_and_above_the_floor(self):
-        for bad in ["/", "srv/x", "/srv//x", "/srv/./x", "/srv/../etc", "/srv/x/", "/srv/x y"] + [p + tail for p in FLOOR for tail in ("", "/x")]:
+        for bad in ["/", "srv/x", "/srv//x", "/srv/./x", "/srv/../etc", "/srv/x/", "/srv/x y"] + [p + tail for p in FLOOR for tail in ("", "/x")] + ANCESTORS:
             doc = example()
             doc["storage"].append({"storage": "data", "type": "dir", "path": bad})
             with self.subTest(bad=bad):
@@ -274,12 +278,13 @@ class Schema(unittest.TestCase):
         self.assert_fails(doc, "'mountpoint' is not one of")
 
     def test_data_roots_are_directories_above_the_floor(self):
-        for roots in (["/tank"], ["/tank", "/mnt/data"], ["/srv/pve"], ["/usrx"], ["/var/lib/homelab-data"]):
+        for roots in (["/tank"], ["/tank", "/mnt/data"], ["/srv/pve"], ["/usrx"], ["/var/lib/homelab-data"], ["/var/tank"],
+                      ["/var/lib/data"], ["/varx"]):
             doc = example() | {"data_roots": roots}
             with self.subTest(roots=roots):
                 self.assertEqual([e.message for e in errors(doc)], [])
         bad = [["/"], [], ["tank"], ["/tank/"], ["/tank/../etc"], ["/tank//x"], ["/tank", "/tank"]]
-        bad += [[p + tail] for p in FLOOR for tail in ("", "/x")]
+        bad += [[p + tail] for p in FLOOR for tail in ("", "/x")] + [[p] for p in ANCESTORS]
         for roots in bad:
             doc = example() | {"data_roots": roots}
             with self.subTest(roots=roots):
@@ -441,6 +446,22 @@ class CompatCheck(unittest.TestCase):
         self.site(cluster)
         self.assert_result(self.run_check(), 0, "nodes/example.yml")
 
+    def test_compat_checks_own_host_path_rules_refuse_the_floor_and_its_ancestors(self):
+        spec = importlib.util.spec_from_file_location("compat_check", CHECK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for roots, extra, where in ((["/var"], {}, "data_roots/0"), (["/var/lib"], {}, "data_roots/0"),
+                                    (["/tank", "/var/lib/vz"], {}, "data_roots/1"),
+                                    (["/var"], {"bind": "bind:/var:/x"}, "guests/0/root_only/2"),
+                                    (["/var"], {"dir": "/var"}, "storage/2/path")):
+            doc = example() | {"data_roots": roots}
+            if "bind" in extra:
+                guest(doc, "db")["root_only"].append(extra["bind"])
+            if "dir" in extra:
+                doc["storage"].append({"storage": "v", "type": "dir", "path": extra["dir"]})
+            with self.subTest(roots=roots, extra=extra):
+                self.assertIn(where, [w for w, _ in module.host_path_problems(doc)])
+
     def test_host_paths_come_only_from_data_roots(self):
         def change(fn):
             doc = example()
@@ -459,6 +480,10 @@ class CompatCheck(unittest.TestCase):
             (change(lambda d: guest(d, "db")["root_only"].append("bind:/mnt/database:/m")), "guests/0/root_only/2", "data_roots"),
             (add_storage(nas | {"path": "/mnt/pve/other"}), "storage/2/path", "/mnt/pve/nas"),
             (change(lambda d: d.pop("data_roots")), "storage/1/path", "data_roots"),
+            (change(lambda d: d.update(data_roots=["/var"])), "data_roots/0", "'/var'"),
+            (change(lambda d: d.update(data_roots=["/var/lib"])), "data_roots/0", "'/var/lib'"),
+            (change(lambda d: d.update(data_roots=["/var"]) or guest(d, "db")["root_only"].append("bind:/var:/x")),
+             "guests/0/root_only/2", "bind:/var:/x"),
         ]
         self.callers(self.commits["v0.3.0"], "v0.3.0")
         for doc, path, word in cases:

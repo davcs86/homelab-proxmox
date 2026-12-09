@@ -44,6 +44,15 @@ def pve_host_grant_findings(permissions, storages, zone, allowed):
     return out
 
 
+def pve_host_floor_ancestors(floor):
+    """The directories above the floor's entries that are not floor entries themselves (names under /, in order)."""
+    out = []
+    for entry in floor:
+        parts = str(entry).split("/")
+        out += [a for a in ("/".join(parts[:i]) for i in range(1, len(parts))) if a not in floor and a not in out]
+    return out
+
+
 def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
     """data_roots each a host path; a dir storage's path and a bind mount's host path one of them or under it; an nfs
     storage's path its /mnt/pve/<id>. The same rules as compat-check, for a site value set through the inventory."""
@@ -59,7 +68,9 @@ def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
         sid, path = str(s.get("storage")), s.get("path")
         if path is None:
             continue
-        if s.get("type") == "dir" and outside(str(path)):
+        if s.get("type") == "dir" and not re.fullmatch(host_path_pattern, str(path)):
+            out.append(f"storage {sid}: path {str(path)!r} is not an absolute normalised directory above the path floor")
+        elif s.get("type") == "dir" and outside(str(path)):
             out.append(f"storage {sid}: path {str(path)!r} is not under one of data_roots")
         if s.get("type") == "nfs" and str(path) != f"/mnt/pve/{sid}":
             out.append(f"storage {sid}: path {str(path)!r} is not /mnt/pve/{sid}")
@@ -77,4 +88,5 @@ def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
 class FilterModule:
     def filters(self):
         return {"pve_host_args": pve_host_args, "pve_host_changes": pve_host_changes,
-                "pve_host_grant_findings": pve_host_grant_findings, "pve_host_host_path_findings": pve_host_host_path_findings}
+                "pve_host_grant_findings": pve_host_grant_findings, "pve_host_host_path_findings": pve_host_host_path_findings,
+                "pve_host_floor_ancestors": pve_host_floor_ancestors}

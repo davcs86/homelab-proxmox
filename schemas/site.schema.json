@@ -145,13 +145,13 @@
       "additionalProperties": {"type": ["string", "integer", "boolean"]}
     },
     "path_floor": {
-      "description": "No host path is one of these or under them; host_path's and root_only_lxc's patterns are built from this list, and roles/pve_host/vars/main.yml holds the same.",
-      "enum": ["/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run", "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve"]
+      "description": "No host path is one of these or under them, nor an ancestor of one (/var, /var/lib); host_path's and root_only_lxc's patterns are built from this list, and roles/pve_host/vars/main.yml holds the same.",
+      "enum": ["/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run", "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve", "/home", "/var/spool", "/var/lib/lxc", "/var/lib/systemd", "/var/lib/vz"]
     },
     "host_path": {
-      "description": "A host path pvesh or a bind mount hands to root: absolute, normalised, and neither / nor one of path_floor or under it.",
+      "description": "A host path pvesh or a bind mount hands to root: absolute, normalised, and neither / nor one of path_floor, under one, or an ancestor of one.",
       "type": "string",
-      "pattern": "^(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve)(/|$))(?!.*/\\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$"
+      "pattern": "^(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve|home|var/spool|var/lib/lxc|var/lib/systemd|var/lib/vz)(/|$))(?!/(var|var/lib)$)(?!.*/\\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$"
     },
     "one_line": {"type": "string", "pattern": "^[^\\r\\n]*$"},
     "prune_backups": {"type": "string", "pattern": "^keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+(,keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+)*$"},
@@ -370,7 +370,7 @@
         {"type": "string", "pattern": "^mount:[a-z0-9]+$"},
         {
           "type": "string",
-          "pattern": "^bind:(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve)[/:])(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
+          "pattern": "^bind:(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve|home|var/spool|var/lib/lxc|var/lib/systemd|var/lib/vz)[/:])(?!/(var|var/lib):)(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
         }
       ]
     },

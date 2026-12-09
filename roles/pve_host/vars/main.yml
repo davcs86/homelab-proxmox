@@ -45,9 +45,20 @@ pve_host_path_floor:
   - var/lib/apt
   - var/backups
   - etc/pve
+  - home
+  - var/spool
+  - var/lib/lxc
+  - var/lib/systemd
+  - var/lib/vz
 pve_host_storage_path_options: [path, export]
-pve_host_host_path_pattern: ^(?!/({{ pve_host_path_floor | join('|') }})(/|$))(?!.*/\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$
-pve_host_bind_pattern: ^bind:(?!/({{ pve_host_path_floor | join('|') }})[/:])(/(?!\.\.?[/:])[^/:\s]+)+:(/(?!\.\.?(/|$))[^/:\s]+)+$
+# A root or bind of an ancestor of the floor (/var, /var/lib) would hold a floor entry, so it is refused too.
+pve_host_path_floor_ancestors: "{{ pve_host_path_floor | pve_host_floor_ancestors }}"
+pve_host_host_path_pattern: >-
+  ^(?!/({{ pve_host_path_floor | join('|') }})(/|$))(?!/({{
+  pve_host_path_floor_ancestors | join('|') }})$)(?!.*/\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$
+pve_host_bind_pattern: >-
+  ^bind:(?!/({{ pve_host_path_floor | join('|') }})[/:])(?!/({{
+  pve_host_path_floor_ancestors | join('|') }}):)(/(?!\.\.?[/:])[^/:\s]+)+:(/(?!\.\.?(/|$))[^/:\s]+)+$
 
 # The options a backup job may set; from Proxmox VE's API schema of POST /cluster/backup.
 pve_host_backup_job_options:

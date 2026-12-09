@@ -2,6 +2,7 @@
 """pve_host's preflight under --check against fixture facts: it refuses a host without a ZFS root, older than Proxmox VE 8,
 not Proxmox at all, not Debian 13 (the package pins' release) or not named in the site file, each with its reason and
 before any probe runs; a ZFS root on Proxmox VE 9 passes. Needs the platform checked out beside this repository."""
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -153,6 +154,8 @@ class SiteValuesReachingRoot(unittest.TestCase):
                      "guest db: bind host path '/srv/media' is not under one of data_roots")
         self.refused(lambda d: d["guests"][0]["root_only"].append("bind:/usr/sbin:/x"), "guest db: 'bind:/usr/sbin:/x'")
         self.refused(lambda d: d["guests"][0]["root_only"].append("bind:/tank/../etc:/x"), "guest db: 'bind:/tank/../etc:/x'")
+        self.refused(lambda d: d.update(data_roots=["/var"]) or d["guests"][0]["root_only"].append("bind:/var:/x"),
+                     "guest db: 'bind:/var:/x'")
 
     def test_an_nfs_path_is_its_mnt_pve_directory(self):
         nas = {"storage": "nas", "type": "nfs", "server": "192.0.2.10", "export": "/export/pve"}
@@ -161,7 +164,7 @@ class SiteValuesReachingRoot(unittest.TestCase):
         self.refused(lambda d: d["storage"].append(nas | {"options": "vers=4.2 x"}), "storage nas in nodes/example.yml")
 
     def test_a_data_root_is_above_the_floor(self):
-        for root in ("/usr", "/var/lib/pve-cluster", "/boot/efi", "/etc/pve", "/tank/"):
+        for root in ("/usr", "/var/lib/pve-cluster", "/boot/efi", "/etc/pve", "/tank/", "/var", "/var/lib", "/home/x", "/var/lib/vz"):
             with self.subTest(root=root):
                 self.refused(lambda d, r=root: d.update(data_roots=[r]), f"data_roots: '{root}'")
 
@@ -236,14 +239,25 @@ class Allowlists(unittest.TestCase):
         self.assertEqual(self.defs["path_floor"]["enum"], floor)
         for p in floor:
             self.assertRegex(p, r"^(/[a-z0-9-]+)+$")
-        alternation = "|".join(p[1:] for p in floor)
-        host = rf"^(?!/({alternation})(/|$))(?!.*/\.{{1,2}}(/|$))(/[A-Za-z0-9._-]+)+$"
+        ancestors = []
+        for p in floor:
+            parts = p.split("/")[1:]
+            ancestors += [a for a in ("/" + "/".join(parts[:i]) for i in range(1, len(parts))) if a not in floor + ancestors]
+        self.assertEqual(ancestors, ["/var", "/var/lib"])
+        spec = importlib.util.spec_from_file_location("pve_host_filters", ROOT / "roles/pve_host/filter_plugins/pve_host.py")
+        filters = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(filters)
+        self.assertEqual(filters.pve_host_floor_ancestors(self.vars["pve_host_path_floor"]), [a[1:] for a in ancestors])
+        self.assertEqual(self.vars["pve_host_path_floor_ancestors"], "{{ pve_host_path_floor | pve_host_floor_ancestors }}")
+        alternation, above = "|".join(p[1:] for p in floor), "|".join(a[1:] for a in ancestors)
+        host = rf"^(?!/({alternation})(/|$))(?!/({above})$)(?!.*/\.{{1,2}}(/|$))(/[A-Za-z0-9._-]+)+$"
         rendered = {k: self.vars[k].replace("{{ pve_host_path_floor | join('|') }}", alternation)
+                    .replace("{{ pve_host_path_floor_ancestors | join('|') }}", above)
                     for k in ("pve_host_host_path_pattern", "pve_host_bind_pattern")}
         self.assertEqual(rendered["pve_host_host_path_pattern"], host)
         self.assertEqual(self.defs["host_path"]["pattern"], host)
         bind = next(c["pattern"] for c in self.defs["root_only_lxc"]["anyOf"] if c.get("pattern", "").startswith("^bind:"))
-        self.assertEqual(bind, rf"^bind:(?!/({alternation})[/:])(/(?!\.\.?[/:])[^/:\s]+)+:(/(?!\.\.?(/|$))[^/:\s]+)+$")
+        self.assertEqual(bind, rf"^bind:(?!/({alternation})[/:])(?!/({above}):)(/(?!\.\.?[/:])[^/:\s]+)+:(/(?!\.\.?(/|$))[^/:\s]+)+$")
         self.assertEqual(rendered["pve_host_bind_pattern"], bind)
         self.assertEqual(self.defs["storage_definition"]["properties"]["options"]["pattern"], self.vars["pve_host_nfs_options_pattern"])
 
