@@ -101,6 +101,8 @@ jobs:
           home/scripts/root-only-test.sh
       - name: The Terraform jobs' summary and gate
         run: python3 home/scripts/summary-test.py
+      - name: Adding a guest (first contact against fake pct, qm and guest tools; guest-facts; the guest workflows; update holds pins)
+        run: python3 home/scripts/add-guest-test.py
       - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
         env:
           SHA: ${{ steps.pin.outputs.sha }}

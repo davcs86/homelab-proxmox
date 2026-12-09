@@ -20,10 +20,12 @@ from child_env import caller_path, child_env, isolate  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows"
-HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address")}
+HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
+        "home-guest.yml": ("guest", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 CHECK_WF = "home-check.yml"
+FACTS_WF = "home-guest-facts.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
 TREES = [{"ref": CALLER_REF, "persist-credentials": False},
@@ -32,9 +34,11 @@ TREES = [{"ref": CALLER_REF, "persist-credentials": False},
          {"repository": "${{ inputs.platform_repository }}", "ref": "${{ inputs.platform_ref }}", "path": "platform",
           "persist-credentials": False}]
 MODE_STEP = "The mode is check or converge"
+GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
-HOME_ROLES = {"db_host", "app_host", "pve_host"}
-HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml"]
+HOME_ROLES = {"db_host", "app_host", "pve_host", "guest"}
+HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
+              "playbooks/guest-update.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -147,7 +151,7 @@ class Fingerprint(unittest.TestCase):
 
 class Trees(unittest.TestCase):
     def test_there_are_three_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, CHECK_WF]))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, CHECK_WF, FACTS_WF]))
         for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -174,6 +178,11 @@ class Trees(unittest.TestCase):
                 self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
                 self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
                 self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
+                if name in HOME:  # a proxmox-<site> run queues with the site's jobs; a production run with nothing
+                    title = name.removesuffix(".yml")
+                    self.assertEqual(j["concurrency"], {"group": "${{ inputs.environment == 'production' && format('" + title +
+                                                        "-{0}-{1}', github.run_id, github.run_attempt) || inputs.environment }}",
+                                                        "cancel-in-progress": False})
                 local = [s["uses"] for s in j["steps"] if str(s.get("uses", "")).startswith("./")]
                 self.assertEqual(local, ["./platform/.github/actions/setup"])
                 guard = j["steps"][2]
@@ -188,8 +197,12 @@ class Trees(unittest.TestCase):
     def test_the_play_is_the_home_trees(self):
         for name, (play, address) in HOME.items():
             with self.subTest(name=name):
-                self.assertIn(f"ansible-playbook ../home/playbooks/{play}.yml ", play_step(name)["run"])
+                self.assertIn(f"play=../home/playbooks/{play}.yml ", play_step(name)["run"])
+                self.assertIn("play=../home/playbooks/guest-update.yml", play_step(name)["run"])
+                self.assertIn('ansible-playbook "$play" ', play_step(name)["run"])
                 self.assertIn(f"-e \"{address}=", play_step(name)["run"])
+        for play in ("db", "app", "guest", "guest-update"):
+            with self.subTest(play=play):
                 first = yaml.safe_load((ROOT / f"playbooks/{play}.yml").read_text())[0]
                 self.assertEqual(first["ansible.builtin.import_playbook"], INSTANCE_CHECK)
                 self.assertTrue((ROOT / "playbooks" / INSTANCE_CHECK).is_file())
@@ -209,15 +222,17 @@ class Mode(unittest.TestCase):
             titles = [s.get("name", s.get("uses")) for s in steps]
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
             with self.subTest(name=name):
-                self.assertLess(titles.index(MODE_STEP), first_secret)
-                mode = step(name, MODE_STEP)
+                title, modes = (GUEST_MODE_STEP, "check, converge or update") if name in HOME else (MODE_STEP, "check or converge")
+                self.assertLess(titles.index(title), first_secret)
+                mode = step(name, title)
                 self.assertEqual(mode["env"], {"MODE": "${{ inputs.mode }}"})
                 self.assertNotIn("if", mode)
                 with tempfile.TemporaryDirectory() as d:
-                    for given, rc in (("check", 0), ("converge", 0), ("", 1), ("Check", 1), ("plan", 1), ("check\nconverge", 1)):
+                    for given, rc in (("check", 0), ("converge", 0), ("update", 0 if name in HOME else 1), ("", 1), ("Check", 1),
+                                      ("plan", 1), ("check\nconverge", 1)):
                         r = self.run_script(mode["run"], {"MODE": given}, d)
                         self.assertEqual(r.returncode, rc, given)
-                        self.assertEqual(r.stdout, "" if rc == 0 else "::error::mode is not check or converge; nothing ran.\n", given)
+                        self.assertEqual(r.stdout, "" if rc == 0 else f"::error::mode is not {modes}; nothing ran.\n", given)
 
     def test_check_runs_the_play_with_check_and_converge_without(self):
         """A stand-in ansible-playbook records its arguments; --diff never: it would print the rendered secrets."""
@@ -230,7 +245,8 @@ class Mode(unittest.TestCase):
                     fake = bin_dir / "ansible-playbook"
                     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
                     fake.chmod(0o755)
-                    env = {**{k: "100.64.0.9" for k in ("DB_IP", "VM_IP")}, "MODE": mode, "HOST": "vm-1",
+                    env = {**{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}, "MODE": mode, "HOST": "vm-1",
+                           "ENVIRONMENT": "production",
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}"}
                     r = self.run_script(s["run"], env, d)
                     self.assertEqual(r.returncode, 0, r.stderr)
@@ -240,7 +256,7 @@ class Mode(unittest.TestCase):
                     self.assertNotIn("--diff", args)
                     self.assertIn(f"{address}=100.64.0.9", args)
                     self.assertIn(PLATFORM_VARS, " ".join(args))
-                    self.assertEqual("--limit" in args, play == "app")
+                    self.assertEqual(args[args.index("--limit") + 1], "vm-1")
 
     def test_only_reviewed_read_only_probes_run_in_check_mode(self):
         """Check mode changes nothing while the only tasks that run for real are the reviewed probes, word for word."""
@@ -386,7 +402,7 @@ class PlanApply(unittest.TestCase):
         self.assertEqual(fingerprint_problems(jobs["apply"]["steps"], f'{TF_RUN} "$SITE" apply'), [])
         steps = jobs["apply"]["steps"]
         compare = runs(steps, "bash -s compare < ")[0]
-        for needle in ("root-only.sh /var/lib/homelab/root-only/site.json", "pct pending", "guest-host-key.sh"):
+        for needle in ("root-only.sh /var/lib/homelab/root-only/site.json", "pct pending", "guest-host-key.sh", "first-contact.sh"):
             self.assertTrue(runs(steps, needle) and max(runs(steps, needle)) < compare, needle)
         for name, j, steps in terraform_jobs():
             if (name, j) in ((APPLY_WF, "retire"), (APPLY_WF, "apply")):
@@ -410,7 +426,7 @@ class PlanApply(unittest.TestCase):
                 for i, s in enumerate(steps):
                     if i != summaries[0]:
                         self.assertNotIn("GITHUB_STEP_SUMMARY", s.get("run", ""))
-                for needle in (TF_RUN, "root-only.sh", "pct pending", "guest-host-key.sh", "summary.py gate"):
+                for needle in (TF_RUN, "root-only.sh", "pct pending", "guest-host-key.sh", "first-contact.sh", "summary.py gate"):
                     for i in runs(steps, needle):
                         self.assertLess(i, guard[0], needle)
                         for line in steps[i]["run"].splitlines():
@@ -458,6 +474,114 @@ class PlanApply(unittest.TestCase):
         self.assertTrue(root_only and min(root_only) > apply_ > steps.index(same))
         self.assertNotIn("--check", steps[root_only[0]]["run"])
         self.assertEqual(workflow(APPLY_WF)["jobs"]["apply"]["outputs"], {"host_key": "${{ steps.first-contact.outputs.host_key }}"})
+
+    def test_first_contact_after_the_host_keys_before_the_compare_with_the_join_key_on_stdin_only(self):
+        steps = workflow(APPLY_WF)["jobs"]["apply"]["steps"]
+        (at,) = [i for i, s in enumerate(steps) if s.get("id") == "first-contact"]
+        fc = steps[at]
+        self.assertEqual(fc["if"], "inputs.first_contact")
+        self.assertEqual(fc["env"]["TARGET"], "${{ inputs.target_guest }}")
+        self.assertTrue(max(runs(steps, "guest-host-key.sh")) < at < runs(steps, "bash -s compare < ")[0])
+        self.assertEqual(fingerprint_problems(steps, "first-contact.sh"), [])
+        self.assertEqual(fc["run"].strip().splitlines()[-1], "} " + JOB_LOG)
+        self.assertIn('echo "host_key=$type $blob" >> "$GITHUB_OUTPUT"', fc["run"])
+        trap = "trap 'rm -f \"$RUNNER_TEMP/join.json\"' EXIT"
+        self.assertNotIn("auth-key", yaml.safe_dump(steps))
+        # The join key leaves join.json only through jq into ssh's stdin; it is decrypted only for the guard.
+        uses = [line.strip() for s in steps for line in s.get("run", "").splitlines() if "join.json" in line]
+        self.assertEqual(uses, ['(umask 077 && sops decrypt --output-type json "$join" > "$RUNNER_TEMP/join.json")',
+                                '(umask 077 && jq -s . "$RUNNER_TEMP/ci.json" "$RUNNER_TEMP/join.json" > "$RUNNER_TEMP/guard.json")',
+                                trap, 'if [ -f "$RUNNER_TEMP/join.json" ]; then',
+                                'jq -er .tailscale_authkey "$RUNNER_TEMP/join.json" | ssh_to "$node" "sudo bash '
+                                '/var/lib/homelab/first-contact/run/first-contact.sh $SITE $TARGET" \\'])
+        guard = next(s for s in steps if "guard.json" in s.get("run", "") and "sops decrypt" in s.get("run", ""))
+        self.assertLess(steps.index(guard), at)
+        self.assertEqual(guard["env"]["FIRST_CONTACT"], "${{ inputs.first_contact }}")
+
+
+class HomeJobs(unittest.TestCase):
+    """home-db-host.yml, home-app-host.yml, home-guest.yml: production (deploy key, tag:ci) or a node's environment."""
+
+    def test_inputs_and_secrets(self):
+        for name in HOME:
+            call = workflow(name)[True]["workflow_call"]
+            with self.subTest(name=name):
+                self.assertNotIn("secrets", call)
+                self.assertEqual((call["inputs"]["environment"]["default"], call["inputs"]["site"]["default"]), ("production", ""))
+                self.assertEqual(call["inputs"]["host"].get("required", False), name != "home-db-host.yml")
+                self.assertEqual(workflow(name)["permissions"], {"contents": "read"})
+                text = yaml.safe_dump(job(name)["steps"])
+                self.assertEqual(sorted(set(re.findall(r"secrets\.(\w+)", text))),
+                                 ["DEPLOY_SSH_KEY", "NODE_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"])
+                self.assertNotIn("GITHUB_TOKEN", text)
+                self.assertIn("SSH_KEY: ${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}",
+                              (WF / name).read_text())
+
+    def test_the_inputs_and_the_site_files_are_checked_before_any_secret(self):
+        title = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+        for name in HOME:
+            steps = job(name)["steps"]
+            titles = [s.get("name") for s in steps]
+            first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+            setup = next(i for i, s in enumerate(steps) if s.get("uses") == "./platform/.github/actions/setup")
+            (valid,) = runs(steps, SITES_CHECK)
+            with self.subTest(name=name):
+                self.assertTrue(titles.index(title) < setup < valid < first_secret)
+                self.assertEqual(steps[valid]["if"], "inputs.environment != 'production'")
+            s = steps[titles.index(title)]
+            optional = name == "home-db-host.yml"
+            cases = (("production", "", "db", 0), ("production", "", "", 0 if optional else 1), ("proxmox-example", "example", "vault", 0),
+                     ("proxmox-example", "example", "", 1), ("proxmox-other", "example", "vault", 1), ("proxmox-nosite", "nosite", "x", 1),
+                     ("proxmox-", "", "x", 1), ("staging", "", "db", 1), ("production", "", "db;x", 1), ("production", "", "-db", 1))
+            for env_, site, host, rc in cases:
+                with self.subTest(name=name, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
+                    Path(d, "inst/nodes").mkdir(parents=True)
+                    Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
+                                       env=child_env({"ENVIRONMENT": env_, "SITE": site, "HOST": host,
+                                                      "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}),
+                                       capture_output=True, text=True, check=False)
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+
+    def test_no_job_reaches_a_proxmox_host(self):
+        # Guests only: nothing here runs on a node as root, so there is no root-access fingerprint to wrap.
+        for name in HOME:
+            with self.subTest(name=name):
+                self.assertEqual([n for n in ("pct ", "qm ", "pvesh", FINGERPRINT) if n in (WF / name).read_text()], [])
+                self.assertEqual(job(name)["steps"][-1]["if"], "always()")
+                self.assertIn("runner-tailnet.sh down", job(name)["steps"][-1]["run"])
+
+
+class GuestFacts(unittest.TestCase):
+    """home-guest-facts.yml: add-guest's facts about one guest, from the caller's newest main; no environment, no secret."""
+
+    def test_inputs_outputs_and_no_secret(self):
+        doc = workflow(FACTS_WF)
+        self.assertEqual(set(doc[True]), {"workflow_call"})
+        call = doc[True]["workflow_call"]
+        self.assertEqual(set(call), {"inputs", "outputs"})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
+                         {"instance_path": ("string", False, "."), "site": ("string", True, None), "guest": ("string", True, None),
+                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None)})
+        keys = ["tag", "recipients", "alias", "tailnet_name", "environment", "plays", "configure"]
+        self.assertEqual({k: v["value"] for k, v in call["outputs"].items()}, {k: f"${{{{ jobs.facts.outputs.{k} }}}}" for k in keys})
+        self.assertEqual(job(FACTS_WF)["outputs"], {k: f"${{{{ steps.facts.outputs.{k} }}}}" for k in keys})
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertNotIn("environment", job(FACTS_WF))
+        self.assertNotIn("concurrency", job(FACTS_WF))
+        self.assertNotIn("secrets.", (WF / FACTS_WF).read_text())
+
+    def test_three_trees_the_caller_at_main_then_compat_check_then_the_facts(self):
+        steps = job(FACTS_WF)["steps"]
+        self.assertEqual([steps[i]["uses"] for i in (0, 1, 3)], [CHECKOUT] * 3)
+        self.assertEqual([steps[i]["with"] for i in (0, 1, 3)], [{"ref": "main", "persist-credentials": False}, *TREES[1:]])
+        self.assertEqual(steps[2]["name"], PIN_STEP)
+        self.assertEqual(steps[4]["uses"], "./platform/.github/actions/setup")
+        self.assertEqual(steps[5]["run"].strip(), SITES_CHECK)
+        self.assertEqual(steps[6]["id"], "facts")
+        self.assertEqual(steps[6]["run"].strip(),
+                         'python3 ../home/scripts/guest-facts.py "$PLATFORM_INSTANCE_DIR" "$SITE" "$GUEST" >> "$GITHUB_OUTPUT"')
+        self.assertEqual(len(steps), 7)
 
 
 class HomeCheck(unittest.TestCase):

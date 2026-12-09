@@ -1,0 +1,157 @@
+---
+name: home-guest
+
+# Configures one guest (group guests: users, sshd, pinned Tailscale) over the tailnet, from a config repository's caller:
+# in production as an ephemeral tag:ci node, or in proxmox-<site> (a secrets: node guest) as the site's tag:ci-<site>
+# node with the node's key. mode check runs the play with --check, converge applies it, update upgrades packages (pins
+# held, no reboot). The guest exists after add-guest's first contact.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: production (DEPLOY_SSH_KEY, tag:ci) or proxmox-<site> for a secrets-node guest (NODE_SSH_KEY, tag:ci-<site>)
+        type: string
+        default: production
+      site:
+        description: The guest's site (nodes/<site>.yml), with environment proxmox-<site>
+        type: string
+        default: ""
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+      mode:
+        description: check, converge or update
+        type: string
+        default: check
+      checkout:
+        description: The caller's tree at the commit that called (sha) or at the newest main (main)
+        type: string
+        default: sha
+      host:
+        description: The guest (inventory host in group guests)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    # proxmox-<site> queues with the site's other jobs; production does not queue.
+    concurrency:
+      group: ${{ inputs.environment == 'production' && format('home-guest-{0}-{1}', github.run_id, github.run_attempt) || inputs.environment }}
+      cancel-in-progress: false
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      ANSIBLE_FORCE_COLOR: "1"
+      ANSIBLE_ROLES_PATH: roles:../home/roles
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      SITE: ${{ inputs.site }}
+      HOST: ${{ inputs.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        working-directory: .
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+        run: |
+          case "$ENVIRONMENT" in
+            production) ;;
+            "proxmox-$SITE")
+              [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
+              test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
+              [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
+            *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
+          esac
+          [ -n "$HOST" ] || { echo "::error::host is required: one guest per run; nothing ran."; exit 1; }
+          [ -z "$HOST" ] || [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::host is not an inventory host name; nothing ran."; exit 1; }
+      - name: The mode is check, converge or update
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in check|converge|update) ;; *) echo "::error::mode is not check, converge or update; nothing ran."; exit 1 ;; esac
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+      - name: The site files are valid (proxmox-<site>, whose site file gives the guest's deploy key)
+        if: inputs.environment != 'production'
+        run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
+      - name: Credentials (files only, never echoed); production's deploy key or the node's key, never both
+        env:
+          SSH_KEY: ${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - name: Join the tailnet as an ephemeral tag:ci node (production) or the site's tag:ci-<site> node (proxmox-<site>)
+        id: ts
+        run: |
+          . scripts/instance.sh
+          if [ "$ENVIRONMENT" = production ]; then
+            test -s "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml" || { echo "::error::no tag:ci key: run node-admin -> mint-ci-key first (24 h)"; exit 1; }
+            scripts/runner-tailnet.sh up ci "$HOST"
+          else
+            test -s "$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/ci-authkey.sops.yaml" \
+              || { echo "::error::no tag:ci-$SITE key: run node-admin -> mint-key for it"; exit 1; }
+            scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "$HOST"
+          fi
+      - name: Check, converge or update the guest
+        env:
+          MODE: ${{ inputs.mode }}
+          GUEST_IP: ${{ steps.ts.outputs.peer_ip }}
+        run: |
+          play=../home/playbooks/guest.yml limit=(--limit "$HOST")
+          [ "$MODE" != update ] || play=../home/playbooks/guest-update.yml
+          check=(); [ "$MODE" = check ] && check=(--check)
+          node=()
+          if [ "$ENVIRONMENT" != production ]; then
+            python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "$SITE" "$HOST" > "$RUNNER_TEMP/node-vars.json" <<'PY'
+          import json, sys, yaml
+          site = yaml.safe_load(open(sys.argv[1]))
+          json.dump({"secrets_load_files": [f"nodes/{sys.argv[2]}/guests/{sys.argv[3]}.sops.yaml"],
+                     "deploy_authorized_key": site["ssh_public_key"]}, sys.stdout)
+          PY
+            node=(-e "@$RUNNER_TEMP/node-vars.json")
+          fi
+          ansible-playbook "$play" "${check[@]}" -e @playbooks/group_vars/all/versions.yml \
+            -e @playbooks/group_vars/all/instance.yml "${limit[@]}" "${node[@]}" -e "ansible_host=$GUEST_IP"
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down

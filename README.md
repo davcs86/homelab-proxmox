@@ -32,11 +32,16 @@ jobs:
     with:
       platform_repository: <github-owner>/homelab-platform
       platform_ref: <the commit your platform callers pin>
-      mode: check   # or converge
+      mode: check   # or converge, or update (packages upgraded, pins held, no reboot)
     secrets: inherit
 ```
 
-`home-app-host.yml` takes `host` as well. The platform's `check-instance` requires every home caller to pass
+`home-app-host.yml` and `home-guest.yml` (any guest of group `guests`: users, sshd, pinned Tailscale) take `host` as
+well. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
+node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `home-guest-facts.yml` (no secret) for what
+it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
+into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
+The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin. First builds: `docs/runbooks/db-host.md`,
 `docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
 

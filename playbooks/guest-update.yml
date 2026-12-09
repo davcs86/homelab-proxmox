@@ -1,0 +1,20 @@
+---
+# Mode update of the guest, db-host and app-host workflows (each limits it to its hosts): apt full-upgrade, pins held.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Upgrade packages inside the guests
+  hosts: guests:database:apps
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Python for Ansible (a fresh guest may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+  tasks:
+    - name: Upgrade, every pinned package held
+      ansible.builtin.import_role:
+        name: guest
+        tasks_from: update
