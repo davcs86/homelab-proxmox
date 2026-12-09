@@ -57,6 +57,7 @@ Terraform creates (not adopted, retired or unmanaged) names its `template` and i
 LXC states `unprivileged` (changing it replaces the container), a created one also `swap`; a created VM states `cpu`,
 `agent` (`true`: first contact runs `qm guest exec`), `scsihw`, `ostype`, `serial0` and `vga`. An adopted guest may omit
 the rest; Terraform then leaves them unset, and any whose live value is not the provider's default shows as a diff.
+Every disk's `storage` is a Proxmox storage ID (the `pve-storage-id` format), never a host path.
 
 ## Tests
 

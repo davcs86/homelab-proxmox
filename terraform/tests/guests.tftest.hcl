@@ -360,3 +360,17 @@ run "lxc_without_unprivileged_refused" {
 
   expect_failures = [proxmox_virtual_environment_container.guest]
 }
+
+run "lxc_host_path_volume_refused" {
+  command = plan
+
+  variables {
+    site_file = "tests/fixtures/lxc-host-path.yml"
+  }
+
+  override_resource {
+    target = proxmox_virtual_environment_container.guest
+  }
+
+  expect_failures = [proxmox_virtual_environment_container.guest]
+}

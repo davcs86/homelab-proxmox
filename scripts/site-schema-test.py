@@ -192,6 +192,15 @@ class Schema(unittest.TestCase):
         guest(doc, "app")["options"]["scsihw"] = "virtio"
         self.assert_fails(doc, "scsihw")
 
+    def test_a_disk_storage_is_a_storage_id_never_a_path(self):
+        for bad in ("/tank/x", "../x", "local-zfs/sub", "x", "-x", "x."):
+            doc = example()
+            guest(doc, "db")["disks"][0]["storage"] = bad
+            self.assert_fails(doc, "storage")
+        doc = example()
+        guest(doc, "db")["disks"][0]["storage"] = "Tank_1.ssd-2"
+        self.assertEqual([e.message for e in errors(doc)], [])
+
     def test_features_are_what_a_token_may_set_and_lxc_only(self):
         doc = example()
         guest(doc, "db")["features"] = ["keyctl"]

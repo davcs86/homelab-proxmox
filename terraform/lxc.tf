@@ -102,6 +102,11 @@ resource "proxmox_virtual_environment_container" "guest" {
     }
 
     precondition {
+      condition     = alltrue([for d in each.value.disks : !startswith(d.storage, "/")])
+      error_message = "${each.key}: a disk's storage is a storage ID; a host path would be a bind mount."
+    }
+
+    precondition {
       condition     = can(tobool(each.value.options.unprivileged))
       error_message = "${each.key}: options.unprivileged is required; changing it replaces the container."
     }

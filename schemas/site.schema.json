@@ -125,6 +125,11 @@
         ]
       }
     },
+    "storage_id": {
+      "description": "A Proxmox storage ID, never a host path: pve-common's pve-storage-id format (PVE::JSONSchema::parse_id).",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$"
+    },
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "vmid": {"type": "integer", "minimum": 100, "maximum": 999999999},
     "options": {
@@ -196,7 +201,7 @@
           "items": {
             "$ref": "#/$defs/options",
             "required": ["storage", "size"],
-            "properties": {"size": {"description": "GiB.", "type": "integer", "minimum": 1}}
+            "properties": {"storage": {"$ref": "#/$defs/storage_id"}, "size": {"description": "GiB.", "type": "integer", "minimum": 1}}
           }
         },
         "network": {"type": "array", "items": {"$ref": "#/$defs/options", "required": ["bridge"]}},
