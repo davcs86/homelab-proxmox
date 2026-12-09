@@ -29,3 +29,10 @@ guests:
         interface: scsi0
     network:
       - bridge: vmbr0
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0

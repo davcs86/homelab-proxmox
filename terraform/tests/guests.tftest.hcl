@@ -248,6 +248,8 @@ run "target_creates_lxc" {
 }
 
 run "cluster_member_create" {
+  state_key = "cluster"
+
   variables {
     site_file    = "tests/fixtures/cluster.yml"
     target_guest = "web"
@@ -260,7 +262,8 @@ run "cluster_member_create" {
 }
 
 run "cluster_member_ignored" {
-  command = plan
+  command   = plan
+  state_key = "cluster"
 
   variables {
     site_file = "tests/fixtures/cluster-moved.yml"
@@ -292,4 +295,68 @@ run "reboot_flag_default" {
     condition     = alltrue([for g in proxmox_virtual_environment_vm.guest : g.reboot_after_update == null])
     error_message = "reboot_after_update is set; the provider's default (true) must apply"
   }
+}
+
+run "options_reach_the_resources" {
+  command = plan
+
+  variables {
+    target_guest = "web"
+    in_state     = ["cache"]
+  }
+
+  override_resource {
+    target = proxmox_virtual_environment_container.guest["db"]
+  }
+
+  override_resource {
+    target = proxmox_virtual_environment_vm.guest["app"]
+  }
+
+  assert {
+    condition = (
+      proxmox_virtual_environment_vm.guest["web"].agent[0].enabled == true &&
+      proxmox_virtual_environment_vm.guest["web"].cpu[0].type == "host" &&
+      proxmox_virtual_environment_vm.guest["web"].scsi_hardware == "virtio-scsi-single" &&
+      proxmox_virtual_environment_vm.guest["web"].operating_system[0].type == "l26" &&
+      proxmox_virtual_environment_vm.guest["web"].serial_device[0].device == "socket" &&
+      proxmox_virtual_environment_vm.guest["web"].vga[0].type == "serial0"
+    )
+    error_message = "web's options do not reach the VM"
+  }
+
+  assert {
+    condition = (
+      proxmox_virtual_environment_container.guest["cache"].unprivileged == true &&
+      proxmox_virtual_environment_container.guest["cache"].memory[0].swap == 256 &&
+      proxmox_virtual_environment_container.guest["db"].unprivileged == true &&
+      proxmox_virtual_environment_container.guest["db"].memory[0].swap == 512
+    )
+    error_message = "the LXCs' options do not reach the containers"
+  }
+
+  assert {
+    condition = (
+      proxmox_virtual_environment_vm.guest["app"].scsi_hardware == null &&
+      length(proxmox_virtual_environment_vm.guest["app"].agent) == 0 &&
+      length(proxmox_virtual_environment_vm.guest["app"].operating_system) == 0 &&
+      length(proxmox_virtual_environment_vm.guest["app"].serial_device) == 0 &&
+      proxmox_virtual_environment_vm.guest["app"].cpu[0].type == null
+    )
+    error_message = "an option the site file leaves out is set on app"
+  }
+}
+
+run "lxc_without_unprivileged_refused" {
+  command = plan
+
+  variables {
+    site_file = "tests/fixtures/lxc-no-unprivileged.yml"
+  }
+
+  override_resource {
+    target = proxmox_virtual_environment_container.guest
+  }
+
+  expect_failures = [proxmox_virtual_environment_container.guest]
 }

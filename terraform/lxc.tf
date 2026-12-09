@@ -1,9 +1,10 @@
 resource "proxmox_virtual_environment_container" "guest" {
   for_each = { for n, g in local.managed : n => g if g.kind == "lxc" }
 
-  node_name = local.node[each.key]
-  vm_id     = each.value.vmid
-  tags      = sort(each.value.tags)
+  node_name    = local.node[each.key]
+  vm_id        = each.value.vmid
+  tags         = sort(each.value.tags)
+  unprivileged = try(each.value.options.unprivileged, null)
 
   dynamic "operating_system" {
     for_each = each.value.template == null ? [] : [each.value.template]
@@ -20,9 +21,10 @@ resource "proxmox_virtual_environment_container" "guest" {
   }
 
   dynamic "memory" {
-    for_each = each.value.memory == null ? [] : [each.value.memory]
+    for_each = each.value.memory == null && !can(each.value.options.swap) ? [] : [1]
     content {
-      dedicated = memory.value
+      dedicated = each.value.memory
+      swap      = try(each.value.options.swap, null)
     }
   }
 
@@ -87,6 +89,11 @@ resource "proxmox_virtual_environment_container" "guest" {
         [for i, d in each.value.disks : (i == 0) != can(d.path)],
       ))
       error_message = "${each.key}: an LXC disk takes storage, size, backup; the first is the rootfs, each later one a mount point with a path."
+    }
+
+    precondition {
+      condition     = can(tobool(each.value.options.unprivileged))
+      error_message = "${each.key}: options.unprivileged is required; changing it replaces the container."
     }
 
     precondition {

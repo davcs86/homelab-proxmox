@@ -19,6 +19,7 @@ locals {
       features         = try(g.features, [])
       root_only        = try(g.root_only, [])
       tags             = try(g.tags, [])
+      options          = try(g.options, {})
     })
   }
 

@@ -1,10 +1,11 @@
 resource "proxmox_virtual_environment_vm" "guest" {
   for_each = { for n, g in local.managed : n => g if g.kind == "vm" }
 
-  node_name = local.node[each.key]
-  vm_id     = each.value.vmid
-  name      = each.key
-  tags      = sort(each.value.tags)
+  node_name     = local.node[each.key]
+  vm_id         = each.value.vmid
+  name          = each.key
+  tags          = sort(each.value.tags)
+  scsi_hardware = try(each.value.options.scsihw, null)
 
   dynamic "clone" {
     for_each = each.value.template == null ? [] : [local.template_vmid[each.value.template]]
@@ -15,9 +16,38 @@ resource "proxmox_virtual_environment_vm" "guest" {
   }
 
   dynamic "cpu" {
-    for_each = each.value.cores == null ? [] : [each.value.cores]
+    for_each = each.value.cores == null && !can(each.value.options.cpu) ? [] : [1]
     content {
-      cores = cpu.value
+      cores = each.value.cores
+      type  = try(each.value.options.cpu, null)
+    }
+  }
+
+  dynamic "agent" {
+    for_each = can(each.value.options.agent) ? [each.value.options.agent] : []
+    content {
+      enabled = agent.value
+    }
+  }
+
+  dynamic "operating_system" {
+    for_each = can(each.value.options.ostype) ? [each.value.options.ostype] : []
+    content {
+      type = operating_system.value
+    }
+  }
+
+  dynamic "serial_device" {
+    for_each = can(each.value.options.serial0) ? [each.value.options.serial0] : []
+    content {
+      device = serial_device.value
+    }
+  }
+
+  dynamic "vga" {
+    for_each = can(each.value.options.vga) ? [each.value.options.vga] : []
+    content {
+      type = vga.value
     }
   }
 

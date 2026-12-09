@@ -27,6 +27,7 @@ COMPAT = ROOT / "compat.yml"
 CHECK = ROOT / "scripts/compat-check.py"
 REPO = "o/homelab-platform"
 HOME_CALL = "o/homelab-proxmox/.github/workflows/home-check.yml@" + "e" * 40
+VM_OPTIONS = {"cpu": "host", "agent": True, "scsihw": "virtio-scsi-single", "ostype": "l26", "serial0": "socket", "vga": "serial0"}
 
 
 def example():
@@ -126,11 +127,11 @@ class Schema(unittest.TestCase):
 
     def test_a_guest_terraform_creates_names_its_template_and_shape(self):
         new = {"name": "new", "kind": "vm", "vmid": 120, "template": "tpl-debian13", "cores": 1, "memory": 1024,
-               "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"bridge": "vmbr0"}]}
+               "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"bridge": "vmbr0"}], "options": VM_OPTIONS}
         doc = example()
         doc["guests"].append(new)
         self.assertEqual(errors(doc), [])
-        for key in ("template", "cores", "memory", "disks", "network"):
+        for key in ("template", "cores", "memory", "disks", "network", "options"):
             for extra in ({}, {"adopted": False}, {"retired": False}):
                 doc = example()
                 doc["guests"].append({k: v for k, v in new.items() if k != key} | extra)
@@ -141,6 +142,55 @@ class Schema(unittest.TestCase):
             doc["guests"].append({"name": "new", "kind": "vm", "vmid": 120} | extra)
             with self.subTest(extra=extra):
                 self.assertEqual(errors(doc), [])
+
+    def test_a_managed_lxc_states_unprivileged(self):
+        doc = example()
+        del guest(doc, "db")["options"]["unprivileged"]
+        self.assert_fails(doc, "'unprivileged' is a required property")
+        doc = example()
+        del guest(doc, "db")["options"]
+        self.assert_fails(doc, "'options' is a required property")
+        for extra in ({"retired": True}, {"adopted": False, "unmanaged_reason": "kept by hand"}):
+            doc = example()
+            doc["guests"].append({"name": "old", "kind": "lxc", "vmid": 130} | extra)
+            with self.subTest(extra=extra):
+                self.assertEqual(errors(doc), [])
+
+    def test_a_created_lxc_states_swap(self):
+        new = {"name": "new", "kind": "lxc", "vmid": 120, "template": "debian-13-standard_13.1-2_amd64.tar.zst", "cores": 1,
+               "memory": 512, "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"name": "eth0", "bridge": "vmbr0"}],
+               "options": {"unprivileged": True, "swap": 0}}
+        doc = example()
+        doc["guests"].append(new)
+        self.assertEqual(errors(doc), [])
+        doc["guests"][-1] = new | {"options": {"unprivileged": True}}
+        self.assert_fails(doc, "'swap' is a required property")
+
+    def test_a_created_vm_states_every_option_and_runs_the_agent(self):
+        new = {"name": "new", "kind": "vm", "vmid": 120, "template": "tpl-debian13", "cores": 1, "memory": 1024,
+               "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"bridge": "vmbr0"}], "options": VM_OPTIONS}
+        doc = example()
+        doc["guests"].append(new | {"options": VM_OPTIONS | {"agent": False}})
+        self.assert_fails(doc, "True was expected")
+        for key in VM_OPTIONS:
+            doc = example()
+            doc["guests"].append(new | {"options": {k: v for k, v in VM_OPTIONS.items() if k != key}})
+            with self.subTest(missing=key):
+                self.assert_fails(doc, f"'{key}' is a required property")
+        doc = example()
+        del guest(doc, "app")["options"]
+        self.assertEqual(errors(doc), [], "an adopted VM's options are optional")
+
+    def test_option_keys_follow_the_kind(self):
+        doc = example()
+        guest(doc, "db")["options"]["cpu"] = "host"
+        self.assert_fails(doc, "cpu")
+        doc = example()
+        guest(doc, "app")["options"]["unprivileged"] = True
+        self.assert_fails(doc, "unprivileged")
+        doc = example()
+        guest(doc, "app")["options"]["scsihw"] = "virtio"
+        self.assert_fails(doc, "scsihw")
 
     def test_features_are_what_a_token_may_set_and_lxc_only(self):
         doc = example()

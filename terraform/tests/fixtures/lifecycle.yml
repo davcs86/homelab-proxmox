@@ -41,6 +41,9 @@ guests:
         ip: dhcp
     features: [nesting]
     root_only: [tun]
+    options:
+      unprivileged: true
+      swap: 512
   - name: app
     kind: vm
     vmid: 111
@@ -80,6 +83,9 @@ guests:
         ip: 192.0.2.20/24
         gw: 192.0.2.1
     root_only: [keyctl]
+    options:
+      unprivileged: true
+      swap: 256
   - name: web
     kind: vm
     vmid: 121
@@ -93,3 +99,10 @@ guests:
     network:
       - bridge: vmbr0
         ip: dhcp
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0
