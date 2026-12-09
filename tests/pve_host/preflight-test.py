@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pve_host's preflight under --check against fixture facts: it refuses a host without a ZFS root, older than Proxmox VE 8,
+"""pve_host's preflight under --check against fixture facts: it refuses a host without a ZFS root, older than Proxmox VE 9,
 not Proxmox at all, not Debian 13 (the package pins' release) or not named in the site file, each with its reason and
 before any probe runs; a ZFS root on Proxmox VE 9 passes. Needs the platform checked out beside this repository."""
 import importlib.util
@@ -105,15 +105,20 @@ class Refusals(unittest.TestCase):
     def test_proxmox_ve_7(self):
         self.refused({**GOOD, "distribution_major_version": "11",
                       "packages": {"pve-manager": [{"name": "pve-manager", "version": "7.4-17", "source": "apt"}]}},
-                     "Proxmox VE 7.4-17 is older than 8")
+                     "Proxmox VE 7.4-17 is older than 9")
 
     def test_not_proxmox(self):
         self.refused({**GOOD, "packages": {}}, "pve-manager is not installed: not a Proxmox VE host")
 
-    def test_proxmox_ve_8_on_debian_12(self):
-        self.refused({**GOOD, "distribution_major_version": "12",
-                      "packages": {"pve-manager": [{"name": "pve-manager", "version": "8.4.1", "source": "apt"}]}},
-                     "the host package pins (smartmontools, age) are Debian 13 builds")
+    def test_proxmox_ve_8(self):
+        for release in ("12", "13"):
+            with self.subTest(debian=release):
+                self.refused({**GOOD, "distribution_major_version": release,
+                              "packages": {"pve-manager": [{"name": "pve-manager", "version": "8.4.1", "source": "apt"}]}},
+                             "Proxmox VE 8.4.1 is older than 9")
+
+    def test_proxmox_ve_9_on_debian_12(self):
+        self.refused({**GOOD, "distribution_major_version": "12"}, "the host package pins (smartmontools, age) are Debian 13 builds")
 
     def test_a_host_the_site_file_does_not_name(self):
         self.refused(GOOD, "other is not a host of nodes/example.yml", host="other")
@@ -274,10 +279,13 @@ class Allowlists(unittest.TestCase):
 
 class Passes(unittest.TestCase):
     def test_a_zfs_root_on_proxmox_ve_9(self):
-        code, out, probes = preflight(GOOD)
-        self.assertEqual(code, 0, out[-3000:])
-        self.assertIn(REACHED, out)
-        self.assertIn("get /storage", probes)
+        for version in ("9.1.2", "9.10.0"):
+            with self.subTest(version=version):
+                code, out, probes = preflight({**GOOD, "packages": {"pve-manager": [{"name": "pve-manager", "version": version,
+                                                                                     "source": "apt"}]}})
+                self.assertEqual(code, 0, out[-3000:])
+                self.assertIn(REACHED, out)
+                self.assertIn("get /storage", probes)
 
 
 if __name__ == "__main__":
