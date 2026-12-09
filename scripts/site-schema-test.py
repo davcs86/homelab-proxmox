@@ -107,9 +107,12 @@ class Schema(unittest.TestCase):
                 (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
 
     def test_root_only_items(self):
-        lxc = ["tun", "keyctl", "fuse", "mount:nfs", "bind:/tank/media:/srv/media"]
+        lxc = ["tun", "keyctl", "fuse", "mount:nfs", "bind:/tank/media:/srv/media", "bind:/etcetera:/srv", "bind:/tank/.media:/m"]
         bad_lxc = ["hostpci:0000:01:00.0", "nesting", "TUN", "mount:", "bind:/tank", "bind:relative:/srv", "bind:/root/x:/srv",
-                   "bind:/etc/pve:/srv", "bind:/:/srv", "bind:/tank/../root:/srv"]
+                   "bind:/etc/pve:/srv", "bind:/:/srv", "bind:/tank/../root:/srv", "bind:/etc:/srv", "bind:/root:/srv",
+                   "bind://:/srv", "bind:/.:/srv", "bind://etc:/srv", "bind:/./etc:/srv", "bind:/tank/.:/s", "bind:/tank/..:/s",
+                   "bind:/tank/:/srv", "bind:/tank//media:/srv", "bind:/tank:/srv/", "bind:/tank:/srv/./x", "bind:/tank:/srv/../x",
+                   "bind:/tank://srv", "bind:/tank:/", "bind:/tank:srv"]
         for items, ok in [([i], True) for i in lxc] + [([i], False) for i in bad_lxc] + [(["tun", "tun"], False)]:
             doc = example()
             guest(doc, "db")["root_only"] = items
@@ -120,6 +123,24 @@ class Schema(unittest.TestCase):
             guest(doc, "backup")["root_only"] = [item]
             with self.subTest(kind="vm", item=item):
                 (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+
+    def test_a_guest_terraform_creates_names_its_template_and_shape(self):
+        new = {"name": "new", "kind": "vm", "vmid": 120, "template": "tpl-debian13", "cores": 1, "memory": 1024,
+               "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"bridge": "vmbr0"}]}
+        doc = example()
+        doc["guests"].append(new)
+        self.assertEqual(errors(doc), [])
+        for key in ("template", "cores", "memory", "disks", "network"):
+            for extra in ({}, {"adopted": False}, {"retired": False}):
+                doc = example()
+                doc["guests"].append({k: v for k, v in new.items() if k != key} | extra)
+                with self.subTest(missing=key, extra=extra):
+                    self.assert_fails(doc, f"'{key}' is a required property")
+        for extra in ({"adopted": True}, {"retired": True}, {"unmanaged_reason": "kept by hand"}):
+            doc = example()
+            doc["guests"].append({"name": "new", "kind": "vm", "vmid": 120} | extra)
+            with self.subTest(extra=extra):
+                self.assertEqual(errors(doc), [])
 
     def test_features_are_what_a_token_may_set_and_lxc_only(self):
         doc = example()
@@ -159,7 +180,7 @@ class CompatCheck(unittest.TestCase):
         (self.platform / "scripts").symlink_to(PLATFORM / "scripts")
         git(self.platform, "init", "-q")
         self.commits = {}
-        for tag in ("v0.2.9", "v0.3.0", "v0.3.1", "v1.0.0"):
+        for tag in ("v0.2.9", "v0.3.0", "v0.3.1", "v0.9.0", "v0.10.0", "v1.0.0"):
             (self.platform / "release").write_text(tag)
             git(self.platform, "add", "-A")
             git(self.platform, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", tag)
@@ -168,7 +189,8 @@ class CompatCheck(unittest.TestCase):
         self.config = self.tmp / "config"
         shutil.copytree(EXAMPLE, self.config)
 
-    def callers(self, commit, comment, ref=None):
+    def callers(self, commit, comment, ref=None, head=None):
+        git(self.platform, "checkout", "-q", head or commit)
         wf = self.config / ".github/workflows"
         wf.mkdir(parents=True, exist_ok=True)
         tail = f"  # {comment}" if comment else ""
@@ -235,6 +257,71 @@ class CompatCheck(unittest.TestCase):
             with self.subTest(spec=spec):
                 compat.write_text(yaml.safe_dump({"platform": spec}))
                 self.assert_result(self.run_check(compat), 1, "platform:")
+
+
+    def test_versions_compare_as_numbers(self):
+        compat = self.tmp / "compat.yml"
+        for spec, tag, rc in ((">=v0.9.0 <v1.0.0", "v0.10.0", 0), (">=v0.10.0", "v0.9.0", 1), ("<v0.10.0", "v0.9.0", 0)):
+            with self.subTest(spec=spec, tag=tag):
+                self.callers(self.commits[tag], tag)
+                compat.write_text(yaml.safe_dump({"platform": spec}))
+                self.assert_result(self.run_check(compat), rc, tag)
+
+    def test_the_platform_checkout_is_at_the_pinned_commit(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0", head=self.commits["v0.3.1"])
+        self.assert_result(self.run_check(), 1, "platform checkout", self.commits["v0.3.1"], self.commits["v0.3.0"])
+
+    def site(self, doc, name="example.yml"):
+        (self.config / "nodes" / name).write_text(yaml.safe_dump(doc))
+
+    def test_cross_references_fail_naming_file_and_key(self):
+        cluster = example()
+        hb = cluster.pop("heartbeat")
+        cluster.pop("host")
+        cluster |= {"kind": "cluster", "state_host": "pve-a",
+                    "members": [{"name": "pve-a", "heartbeat": hb}, {"name": "pve-b", "heartbeat": hb}]}
+        for g in cluster["guests"]:
+            g["member"] = "pve-a"
+
+        def change(doc, fn):
+            doc = copy.deepcopy(doc)
+            fn(doc)
+            return doc
+
+        cases = [
+            (change(example(), lambda d: guest(d, "app").update(name="db")), "guests/3/name", "'db'"),
+            (change(example(), lambda d: guest(d, "app").update(vmid=101)), "guests/3/vmid", "101"),
+            (change(example(), lambda d: d["templates"][0].update(vmid=105)), "guests/1/vmid", "105"),
+            (change(cluster, lambda d: d["members"][1].update(name="pve-a")), "members/1/name", "'pve-a'"),
+            (change(cluster, lambda d: d.update(state_host="pve-c")), "state_host", "'pve-c'"),
+            (change(cluster, lambda d: d["guests"][2].update(member="pve-c")), "guests/2/member", "'pve-c'"),
+            (change(example(), lambda d: d["templates"].append({"name": "tpl-x", "vmid": 9001, "existing": False,
+                                                                 "image": "nope.img"})), "templates/1/image", "'nope.img'"),
+            (change(example(), lambda d: d["templates"].append(
+                {"name": "tpl-x", "vmid": 9001, "existing": False, "image": d["images"][1]["name"]})), "templates/1/image", "iso"),
+            (change(example(), lambda d: guest(d, "app").update(template="tpl-none")), "guests/3/template", "'tpl-none'"),
+            (change(example(), lambda d: guest(d, "app").update(template=d["images"][1]["name"])), "guests/3/template", "templates"),
+            (change(example(), lambda d: guest(d, "db").update(template="tpl-debian13")), "guests/0/template", "vztmpl"),
+            (change(example(), lambda d: guest(d, "db").update(template=d["images"][0]["name"])), "guests/0/template", "vztmpl"),
+            (change(example(), lambda d: d.update(site="other")), "site", "'other'"),
+        ]
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        for doc, path, word in cases:
+            with self.subTest(path=path, word=word):
+                self.site(doc)
+                self.assert_result(self.run_check(), 1, f"nodes/example.yml: {path}: ", word)
+        self.site(cluster)
+        self.assert_result(self.run_check(), 0, "nodes/example.yml")
+
+    def test_nodes_holds_site_files_only(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        for name, make in (("example.yaml", lambda p: p.write_text("site: example\n")), (".keep", lambda p: p.write_text("")),
+                           ("extra", lambda p: p.mkdir())):
+            with self.subTest(name=name):
+                make(self.config / "nodes" / name)
+                self.assert_result(self.run_check(), 1, f"nodes/{name}")
+                (self.config / "nodes" / name).rmdir() if name == "extra" else (self.config / "nodes" / name).unlink()
+        self.assert_result(self.run_check(), 0)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,9 @@
 The config's caller workflows pass the platform's check_instance caller rule (imported from <platform-dir>, the
 checkout at the pinned commit), and their platform pin, a commit, carries a `# vX.Y.Z` comment on its `uses:` line (the
 shape bump-platform writes) that is the tag <platform-dir> gives that commit, inside compat.yml's `platform:` range.
-Every nodes/*.yml validates against schemas/site.schema.json. Exit 0, or 1 naming each file and problem."""
+<platform-dir> is checked out at the pinned commit. nodes/ holds only <site>.yml files, each valid against
+schemas/site.schema.json and consistent with itself (unique names and VMIDs, members, templates, images).
+Exit 0, or 1 naming each file and problem."""
 import json
 import os
 import re
@@ -50,6 +52,15 @@ def platform_pin(check_instance, workflows):
     return problems, (None if problems else (lines[0][0], lines[0][1], lines[0][2], tags[0]))
 
 
+def head_problems(platform, where, repository, commit):
+    r = subprocess.run(["git", "-C", str(platform), "rev-parse", "--verify", "--quiet", "HEAD"],
+                       capture_output=True, text=True, check=False)
+    head = r.stdout.strip() if r.returncode == 0 else "no commit"
+    if head != commit:
+        return [f"{where}: the platform checkout is at {head}, not at the pinned {repository}@{commit}"]
+    return []
+
+
 def tag_problems(platform, where, repository, commit, tag):
     r = subprocess.run(["git", "-C", str(platform), "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
                        capture_output=True, text=True, check=False)
@@ -70,11 +81,57 @@ def range_problems(compat, where, tag):
     return []
 
 
+def duplicates(items, key):
+    """(index, value) of each item whose key repeats an earlier item's."""
+    seen, out = set(), []
+    for i, item in enumerate(items):
+        if item[key] in seen:
+            out.append((i, item[key]))
+        seen.add(item[key])
+    return out
+
+
+def reference_problems(doc, stem):
+    """Key paths and problems the schema cannot express, for a schema-valid site file."""
+    problems = []
+    if doc["site"] != stem:
+        problems.append(("site", f"{doc['site']!r} is not the file's name, {stem}"))
+    guests, templates, images = doc["guests"], doc["templates"], {i["name"]: i for i in doc["images"]}
+    problems += [(f"guests/{i}/name", f"{v!r} names an earlier guest too") for i, v in duplicates(guests, "name")]
+    ids = [("templates", i, t["vmid"]) for i, t in enumerate(templates)] + [("guests", i, g["vmid"]) for i, g in enumerate(guests)]
+    taken = {}
+    for where, i, vmid in ids:
+        if vmid in taken:
+            problems.append((f"{where}/{i}/vmid", f"{vmid} is also {taken[vmid]}'s VMID"))
+        taken.setdefault(vmid, f"{where}/{i}")
+    if doc["kind"] == "cluster":
+        members = {m["name"] for m in doc["members"]}
+        problems += [(f"members/{i}/name", f"{v!r} names an earlier member too") for i, v in duplicates(doc["members"], "name")]
+        if doc["state_host"] not in members:
+            problems.append(("state_host", f"{doc['state_host']!r} is not one of members[].name"))
+        problems += [(f"guests/{i}/member", f"{g['member']!r} is not one of members[].name")
+                     for i, g in enumerate(guests) if g["member"] not in members]
+    for i, t in enumerate(templates):
+        if "image" in t and images.get(t["image"], {}).get("content") != "iso":
+            problems.append((f"templates/{i}/image", f"{t['image']!r} is not an images[].name of content iso"))
+    names = {t["name"] for t in templates}
+    for i, g in enumerate(guests):
+        if "template" not in g:
+            continue
+        if g["kind"] == "vm" and g["template"] not in names:
+            problems.append((f"guests/{i}/template", f"{g['template']!r} is not one of templates[].name"))
+        if g["kind"] == "lxc" and images.get(g["template"], {}).get("content") != "vztmpl":
+            problems.append((f"guests/{i}/template", f"{g['template']!r} is not an images[].name of content vztmpl"))
+    return problems
+
+
 def site_problems(config):
     from jsonschema import Draft202012Validator
     validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
-    files = sorted((config / "nodes").glob("*.yml"))
-    problems = []
+    nodes = config / "nodes"
+    entries = sorted(nodes.iterdir()) if nodes.is_dir() else []
+    files = [f for f in entries if f.is_file() and f.suffix == ".yml" and not f.name.startswith(".")]
+    problems = [f"nodes/{f.name}: nodes/ holds only <site>.yml files" for f in entries if f not in files]
     for f in files:
         name = f"nodes/{f.name}"
         try:
@@ -82,8 +139,11 @@ def site_problems(config):
         except yaml.YAMLError as e:
             problems.append(f"{name}: not YAML ({e.__class__.__name__})")
             continue
-        for e in sorted(validator.iter_errors(doc), key=lambda e: [str(p) for p in e.absolute_path]):
+        found = sorted(validator.iter_errors(doc), key=lambda e: [str(p) for p in e.absolute_path])
+        for e in found:
             problems.append(f"{name}: {'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}")
+        if not found:
+            problems += [f"{name}: {path}: {why}" for path, why in reference_problems(doc, f.stem)]
     return problems, files
 
 
@@ -98,6 +158,7 @@ def main(argv):
 
     problems, pin = platform_pin(check_instance, config / ".github" / "workflows")
     if pin:
+        problems += head_problems(platform, *pin[:3])
         found = tag_problems(platform, *pin)
         problems += found or range_problems(compat, pin[0], pin[3])
     found, files = site_problems(config)

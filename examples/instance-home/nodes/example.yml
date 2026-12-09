@@ -42,6 +42,7 @@ guests:
     kind: lxc
     vmid: 101
     adopted: true
+    template: debian-13-standard_13.1-2_amd64.tar.zst
     cores: 2
     memory: 4096
     disks:
@@ -72,6 +73,7 @@ guests:
     kind: vm
     vmid: 110
     adopted: true
+    template: tpl-debian13
     cores: 2
     memory: 4096
     disks:
@@ -85,6 +87,7 @@ guests:
     kind: vm
     vmid: 111
     adopted: true
+    template: tpl-debian13
     cores: 4
     memory: 8192
     disks:

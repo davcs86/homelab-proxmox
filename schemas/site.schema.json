@@ -170,6 +170,11 @@
           "type": "string",
           "minLength": 1
         },
+        "template": {
+          "description": "What Terraform creates it from: a VM's templates[].name, an LXC's images[].name of content vztmpl. Ignored after creation.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
         "cores": {"type": "integer", "minimum": 1},
         "memory": {"description": "MiB.", "type": "integer", "minimum": 16},
         "disks": {
@@ -200,6 +205,19 @@
       },
       "allOf": [
         {
+          "description": "A guest Terraform creates (not adopted, retired or unmanaged) names its template and its whole shape.",
+          "if": {
+            "not": {
+              "anyOf": [
+                {"required": ["adopted"], "properties": {"adopted": {"const": true}}},
+                {"required": ["retired"], "properties": {"retired": {"const": true}}},
+                {"required": ["unmanaged_reason"]}
+              ]
+            }
+          },
+          "then": {"required": ["template", "cores", "memory", "disks", "network"]}
+        },
+        {
           "if": {"required": ["unmanaged_reason"]},
           "then": {"properties": {"adopted": {"const": false}}}
         },
@@ -211,14 +229,13 @@
       ]
     },
     "root_only_lxc": {
-      "description": "A bind mount's host path is absolute, has no '..' and is not /, /etc or /root or under them.",
+      "description": "A bind mount's paths are absolute and normalised (no empty, '.' or '..' segment, no trailing '/'); the host path is not /, /etc, /root or under them.",
       "anyOf": [
         {"enum": ["tun", "keyctl", "fuse"]},
         {"type": "string", "pattern": "^mount:[a-z0-9]+$"},
         {
           "type": "string",
-          "pattern": "^bind:/[^:\\s]+:/[^:\\s]*$",
-          "not": {"pattern": "^bind:(/(etc|root)(/[^:]*)?|[^:]*/\\.\\.(/[^:]*)?):"}
+          "pattern": "^bind:(?!/(etc|root)[/:])(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
         }
       ]
     },
