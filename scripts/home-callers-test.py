@@ -62,6 +62,9 @@ PROBES = {
     (P("token"), "Users and their tokens"): ("pvesh get /access/users --full 1 --output-format json", None),
     (P("token"), "Roles"): ("pvesh get /access/roles --output-format json", None),
     (P("token"), "ACL entries"): ("pvesh get /access/acl --output-format json", None),
+    (P("token"), "What the user may do"): ("pvesh get /access/permissions --userid terraform@pve --output-format json", None),
+    (P("token"), "What its token may do"):
+        ("pvesh get /access/permissions --userid terraform@pve!homelab --output-format json", None),
     (P("packages"), "Tailscale's version and selection"): ("dpkg-query -W -f='${Version} ${db:Status-Want}' tailscale", None),
     (P("packages"), "Tailscale's state"): ("tailscale status --json", None),
     (P("storage"), "Backup jobs"): ("pvesh get /cluster/backup --output-format json", None),
@@ -91,6 +94,52 @@ def step(name, title):
 
 def play_step(name):
     return next(s for s in job(name)["steps"] if "ansible-playbook" in s.get("run", ""))
+
+
+FINGERPRINT = "../home/scripts/root-fingerprint.sh"
+COMPARE_IF = "always() && steps.before.outcome == 'success'"
+
+
+def fingerprint_problems(steps, wrapped):
+    """What is missing for the root-access fingerprint to wrap the first step whose run contains `wrapped` (a play or a
+    terraform command): a `before` save ahead of it, and a compare after it that runs even when it failed."""
+    runs = [s.get("run", "") for s in steps]
+    at = next((i for i, r in enumerate(runs) if wrapped in r), None)
+    if at is None:
+        return [f"no step runs {wrapped!r}"]
+    saves = [i for i, r in enumerate(runs) if f"bash -s save < {FINGERPRINT}" in r]
+    compares = [i for i, r in enumerate(runs) if f"bash -s compare < {FINGERPRINT}" in r]
+    out = []
+    if not any(i < at and steps[i].get("id") == "before" for i in saves):
+        out.append("no step with id before saves the fingerprint ahead of it")
+    if not any(i > at and steps[i].get("if") == COMPARE_IF for i in compares):
+        out.append(f"no step after it compares the fingerprint with if: {COMPARE_IF}")
+    return out
+
+
+class Fingerprint(unittest.TestCase):
+    """Every job that touches a Proxmox host as root is wrapped (Tasks 9-12 reuse fingerprint_problems)."""
+
+    def test_the_proxmox_host_play_is_wrapped(self):
+        self.assertEqual(fingerprint_problems(job(PROXMOX)["steps"], "ansible-playbook ../home/playbooks/proxmox-host.yml"), [])
+
+    def test_a_missing_or_misplaced_step_is_found(self):
+        steps = job(PROXMOX)["steps"]
+        before = next(i for i, s in enumerate(steps) if s.get("id") == "before")
+        play = next(i for i, s in enumerate(steps) if "ansible-playbook" in s.get("run", ""))
+        compare = next(i for i, s in enumerate(steps) if "bash -s compare" in s.get("run", ""))
+        unguarded = [dict(s, **{"if": "always()"}) if i == compare else s for i, s in enumerate(steps)]
+        unnamed = [{k: v for k, v in s.items() if k != "id"} if i == before else s for i, s in enumerate(steps)]
+        late = [s for i, s in enumerate(steps) if i != before]
+        late.insert(play, steps[before])
+        early = [s for i, s in enumerate(steps) if i != compare]
+        early.insert(play, steps[compare])
+        wrapped = "ansible-playbook"
+        self.assertEqual(fingerprint_problems(unguarded, wrapped), [f"no step after it compares the fingerprint with if: {COMPARE_IF}"])
+        self.assertEqual(fingerprint_problems(unnamed, wrapped), ["no step with id before saves the fingerprint ahead of it"])
+        self.assertEqual(fingerprint_problems(late, wrapped), ["no step with id before saves the fingerprint ahead of it"])
+        self.assertEqual(fingerprint_problems(early, wrapped), [f"no step after it compares the fingerprint with if: {COMPARE_IF}"])
+        self.assertEqual(fingerprint_problems(steps, "terraform apply"), ["no step runs 'terraform apply'"])
 
 
 class Trees(unittest.TestCase):

@@ -41,14 +41,14 @@
       "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) AAAA[A-Za-z0-9+/]+={0,3}( [^\\n]*)?$"
     },
     "storage": {
-      "description": "Proxmox storage definitions, set by Ansible through pvesh on /storage: the storage id, its type and its other pvesh parameters.",
+      "description": "Proxmox storage definitions, set by Ansible through pvesh on /storage as root: the storage id, an allowed type and that type's allowed options.",
       "type": "array",
-      "items": {"$ref": "#/$defs/options", "required": ["storage", "type"]}
+      "items": {"$ref": "#/$defs/storage_definition"}
     },
     "backup_jobs": {
-      "description": "vzdump jobs, set by Ansible through pvesh on /cluster/backup: the job id and its other pvesh parameters.",
+      "description": "vzdump jobs, set by Ansible through pvesh on /cluster/backup as root: the job id and its allowed options (never script, dumpdir or tmpdir).",
       "type": "array",
-      "items": {"$ref": "#/$defs/options", "required": ["id"]}
+      "items": {"$ref": "#/$defs/backup_job"}
     },
     "images": {
       "description": "Cloud images and LXC templates Ansible downloads and checks.",
@@ -136,6 +136,74 @@
       "type": "object",
       "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
       "additionalProperties": {"type": ["string", "integer", "boolean"]}
+    },
+    "host_path": {
+      "description": "A host path pvesh hands to root: absolute, normalised, and neither / nor under /etc or root's home.",
+      "type": "string",
+      "pattern": "^(?!/(root|etc)(/|$))(?!.*/\\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$"
+    },
+    "one_line": {"type": "string", "pattern": "^[^\\r\\n]*$"},
+    "prune_backups": {"type": "string", "pattern": "^keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+(,keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+)*$"},
+    "storage_definition": {
+      "description": "The types and per-type options of Proxmox VE's POST /storage that a site needs; roles/pve_host/vars/main.yml holds the same lists.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["storage", "type"],
+      "properties": {
+        "storage": {"$ref": "#/$defs/storage_id"},
+        "type": {"enum": ["dir", "nfs", "zfspool"]},
+        "content": {"type": "string", "pattern": "^(images|rootdir|vztmpl|iso|backup|snippets|import)(,(images|rootdir|vztmpl|iso|backup|snippets|import))*$"},
+        "nodes": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*$"},
+        "disable": {"type": "boolean"},
+        "path": {"$ref": "#/$defs/host_path"},
+        "export": {"$ref": "#/$defs/host_path"},
+        "mountpoint": {"$ref": "#/$defs/host_path"},
+        "shared": {"type": "boolean"},
+        "sparse": {"type": "boolean"},
+        "prune-backups": {"$ref": "#/$defs/prune_backups"},
+        "max-protected-backups": {"type": "integer", "minimum": -1},
+        "preallocation": {"enum": ["off", "metadata", "falloc", "full"]},
+        "format": {"enum": ["raw", "qcow2", "subvol", "vmdk"]},
+        "server": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.:-]*$"},
+        "options": {"type": "string", "pattern": "^[A-Za-z0-9=.,_-]+$"},
+        "pool": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9_.:-]+)*$"},
+        "blocksize": {"type": "string", "pattern": "^[0-9]+[kKmM]?$"}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "dir"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "path", "shared", "prune-backups", "max-protected-backups", "preallocation", "format"]}}},
+        {"if": {"properties": {"type": {"const": "nfs"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "server", "export", "path", "options", "prune-backups", "max-protected-backups", "preallocation", "format"]}}},
+        {"if": {"properties": {"type": {"const": "zfspool"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "pool", "sparse", "blocksize", "mountpoint"]}}}
+      ]
+    },
+    "backup_job": {
+      "description": "The options of Proxmox VE's POST /cluster/backup that a site needs; roles/pve_host/vars/main.yml holds the same list.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+        "schedule": {"type": "string", "pattern": "^[A-Za-z0-9 :,./*~-]+$"},
+        "enabled": {"type": "boolean"},
+        "comment": {"$ref": "#/$defs/one_line"},
+        "all": {"type": "boolean"},
+        "vmid": {"type": ["string", "integer"], "pattern": "^[0-9]+(,[0-9]+)*$"},
+        "exclude": {"type": ["string", "integer"], "pattern": "^[0-9]+(,[0-9]+)*$"},
+        "pool": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+        "node": {"$ref": "#/$defs/name"},
+        "storage": {"$ref": "#/$defs/storage_id"},
+        "mode": {"enum": ["snapshot", "suspend", "stop"]},
+        "compress": {"enum": ["0", "1", "gzip", "lzo", "zstd"]},
+        "zstd": {"type": "integer", "minimum": 0},
+        "bwlimit": {"type": "integer", "minimum": 0},
+        "ionice": {"type": "integer", "minimum": 0, "maximum": 8},
+        "mailto": {"type": "string", "pattern": "^[^\\s,@]+@[^\\s,@]+(,[^\\s,@]+@[^\\s,@]+)*$"},
+        "mailnotification": {"enum": ["always", "failure"]},
+        "notification-mode": {"enum": ["auto", "legacy-sendmail", "notification-system"]},
+        "notes-template": {"$ref": "#/$defs/one_line"},
+        "prune-backups": {"$ref": "#/$defs/prune_backups"},
+        "protected": {"type": "boolean"},
+        "repeat-missed": {"type": "boolean"}
+      }
     },
     "heartbeat": {
       "description": "The values the pve-heartbeat files hold today; its token is a secret and lives in secrets/nodes/<site>/heartbeat.sops.yaml.",

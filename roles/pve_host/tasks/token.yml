@@ -1,5 +1,11 @@
 ---
 # terraform@pve: no group, a privilege-separated token, grants on /vms, the guest storages and the bridges' SDN zone only.
+- name: The privileges the defaults give the role are within the role's literal allowlist
+  ansible.builtin.assert:
+    that: pve_host_terraform_privileges | difference(pve_host_allowed_privileges) | length == 0
+    fail_msg: "pve_host_terraform_privileges holds {{ pve_host_terraform_privileges | difference(pve_host_allowed_privileges) | join(', ') }}"
+    quiet: true
+
 - name: Users and their tokens
   ansible.builtin.command: pvesh get /access/users --full 1 --output-format json
   register: _pve_users
@@ -74,7 +80,7 @@
     owner: root
     group: root
     mode: "0600"
-  when: _tf_token is not skipped
+  when: _tf_token is changed and not ansible_check_mode
   no_log: true
 
 - name: ACL entries
@@ -101,14 +107,14 @@
 
 - name: The guest storages, for the user
   ansible.builtin.command:
-    cmd: pvesh set /access/acl --path /storage/{{ item }} --roles TerraformGuests --users terraform@pve
+    cmd: pvesh set /access/acl --path /storage/{{ item | quote }} --roles TerraformGuests --users terraform@pve
   loop: "{{ pve_host_guest_storages }}"
   when: _tf_grants | selectattr('path', 'equalto', '/storage/%s' % item) | selectattr('ugid', 'equalto', 'terraform@pve') | list | length == 0
   changed_when: true
 
 - name: The guest storages, for its token
   ansible.builtin.command:
-    cmd: pvesh set /access/acl --path /storage/{{ item }} --roles TerraformGuests --tokens terraform@pve!homelab
+    cmd: pvesh set /access/acl --path /storage/{{ item | quote }} --roles TerraformGuests --tokens terraform@pve!homelab
   loop: "{{ pve_host_guest_storages }}"
   when: _tf_grants | selectattr('path', 'equalto', '/storage/%s' % item) | selectattr('ugid', 'equalto', 'terraform@pve!homelab') | list | length == 0
   changed_when: true
@@ -124,3 +130,34 @@
     cmd: pvesh set /access/acl --path /sdn/zones/localnetwork --roles TerraformGuests --tokens terraform@pve!homelab
   when: _tf_grants | selectattr('path', 'equalto', '/sdn/zones/localnetwork') | selectattr('ugid', 'equalto', 'terraform@pve!homelab') | list | length == 0
   changed_when: true
+
+- name: What the user may do
+  ansible.builtin.command: pvesh get /access/permissions --userid terraform@pve --output-format json
+  register: _tf_user_permissions
+  when: _tf_user | length > 0 or not ansible_check_mode
+  check_mode: false
+  changed_when: false
+
+- name: What its token may do
+  ansible.builtin.command: pvesh get /access/permissions --userid terraform@pve!homelab --output-format json
+  register: _tf_token_permissions
+  when: _tf_token_exists or not ansible_check_mode
+  check_mode: false
+  changed_when: false
+
+# Read back from the node, so it also catches older grants, group-inherited ones and storages no guest uses any more.
+- name: The user and its token hold only the allowed privileges, on /vms, the guest storages and the bridges' zone
+  ansible.builtin.assert:
+    that: _findings | length == 0
+    fail_msg: "{{ item.label }} holds grants outside its allowlist: {{ _findings | join('; ') }}"
+    quiet: true
+  vars:
+    _findings: >-
+      {{ (item.probe.stdout | ansible.builtin.from_json)
+         | pve_host_grant_findings(pve_host_guest_storages, 'localnetwork', pve_host_allowed_privileges) }}
+  loop:
+    - {label: terraform@pve, probe: "{{ _tf_user_permissions }}"}
+    - {label: terraform@pve!homelab, probe: "{{ _tf_token_permissions }}"}
+  loop_control:
+    label: "{{ item.label }}"
+  when: item.probe is not skipped

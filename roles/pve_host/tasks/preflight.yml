@@ -44,16 +44,44 @@
     fail_msg: the inventory lacks pve_host_zfs_reserve_gib or pve_host_zfs_arc_max_gib for {{ inventory_hostname }}
     quiet: true
 
-- name: Storage and job ids are plain names (they become pvesh paths)
+- name: Storage the site file defines is of an allowed type, with its allowed options and safe host paths
   ansible.builtin.assert:
     that:
-      - _storages | reject('match', '^[a-z][a-z0-9_-]*$') | list | length == 0
-      - _jobs | reject('match', '^[A-Za-z][A-Za-z0-9_-]*$') | list | length == 0
-    fail_msg: "a storage or backup job id in nodes/{{ pve_site }}.yml is not a plain name: {{ _storages + _jobs }}"
+      - item.storage | string is match(pve_host_storage_id_pattern)
+      - item.type | default('') in pve_host_storage_options
+      - item | list | difference(pve_host_storage_options[item.type] | default([])) | length == 0
+      - _paths | reject('match', pve_host_host_path_pattern) | list | length == 0
+      - item.values() | map('string') | select('search', '[\r\n]') | list | length == 0
+    fail_msg: >-
+      storage {{ item.storage }} in nodes/{{ pve_site }}.yml: its type must be one of {{ pve_host_storage_options | list | join(', ') }},
+      its options among {{ pve_host_storage_options[item.type] | default([]) | join(', ') }}, its
+      {{ pve_host_storage_path_options | join(', ') }} absolute and normalised, neither / nor under root's home or /etc
     quiet: true
   vars:
-    _storages: "{{ pve_host_site.storage | default([]) | map(attribute='storage') | map('string') | list }}"
-    _jobs: "{{ pve_host_site.backup_jobs | default([]) | map(attribute='id') | map('string') | list }}"
+    _paths: "{{ pve_host_storage_path_options | select('in', item) | map('extract', item) | map('string') | list }}"
+  loop: "{{ pve_host_site.storage | default([]) }}"
+  loop_control:
+    label: "{{ item.storage }}"
+
+- name: Backup jobs the site file defines set only the allowed options
+  ansible.builtin.assert:
+    that:
+      - item.id | string is match(pve_host_job_id_pattern)
+      - item | list | difference(pve_host_backup_job_options) | length == 0
+      - item.values() | map('string') | select('search', '[\r\n]') | list | length == 0
+    fail_msg: >-
+      backup job {{ item.id }} in nodes/{{ pve_site }}.yml: {{ item | list | difference(pve_host_backup_job_options) | join(', ') }}
+      not among {{ pve_host_backup_job_options | join(', ') }}, or a value spans lines
+    quiet: true
+  loop: "{{ pve_host_site.backup_jobs | default([]) }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+- name: The guests' storages are storage ids (they become ACL paths)
+  ansible.builtin.assert:
+    that: pve_host_guest_storages | map('string') | reject('match', pve_host_storage_id_pattern) | list | length == 0
+    fail_msg: "a guest disk storage in nodes/{{ pve_site }}.yml is not a storage id: {{ pve_host_guest_storages | join(', ') }}"
+    quiet: true
 
 - name: A local storage the site file defines keeps the content new guests need
   ansible.builtin.assert:

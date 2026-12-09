@@ -44,11 +44,17 @@ else:
 """
 
 
-def preflight(facts, host="pve"):
-    """Runs pve_host's preflight under --check for `host` with `facts`; returns (exit code, output, the probes that ran)."""
+def preflight(facts, host="pve", site_edit=None):
+    """Runs pve_host's preflight under --check for `host` with `facts`, the example's site file changed by `site_edit`;
+    returns (exit code, output, the probes that ran)."""
     with tempfile.TemporaryDirectory() as d:
         instance = Path(d, "instance")
         shutil.copytree(INSTANCE, instance, ignore=shutil.ignore_patterns("secrets"))
+        if site_edit:
+            site = instance / "nodes/example.yml"
+            doc = yaml.safe_load(site.read_text())
+            site_edit(doc)
+            site.write_text(yaml.safe_dump(doc))
         Path(d, "library").mkdir()
         Path(d, "library/fixture_facts.py").write_text(FIXTURE_MODULE)
         bins, log = Path(d, "bin"), Path(d, "probes.log")
@@ -77,8 +83,8 @@ def with_root(fstype, device):
 
 
 class Refusals(unittest.TestCase):
-    def refused(self, facts, reason, host="pve"):
-        code, out, probes = preflight(facts, host)
+    def refused(self, facts, reason, host="pve", site_edit=None):
+        code, out, probes = preflight(facts, host, site_edit)
         self.assertNotEqual(code, 0, out[-2000:])
         self.assertIn(reason, out)
         self.assertNotIn(REACHED, out)
@@ -105,6 +111,62 @@ class Refusals(unittest.TestCase):
 
     def test_the_zfs_check_comes_first(self):
         self.refused({**with_root("ext4", "/dev/sda1"), "packages": {}}, "not ZFS")
+
+
+class SiteValuesReachingRoot(unittest.TestCase):
+    """The role refuses what the schema refuses, so a site value set through the inventory cannot pass either."""
+
+    def refused(self, edit, reason):
+        Refusals.refused(self, GOOD, reason, site_edit=edit)
+
+    def test_a_backup_job_never_runs_a_script_or_writes_outside_its_storage(self):
+        for key in ("script", "dumpdir", "tmpdir"):
+            with self.subTest(key=key):
+                self.refused(lambda d, k=key: d["backup_jobs"][0].update({k: "/usr/local/bin/x"}), "backup job pve-setup-guests")
+
+    def test_storage_types_and_options_are_allowlisted(self):
+        self.refused(lambda d: d["storage"][0].update(type="cifs"), "storage local-zfs")
+        self.refused(lambda d: d["storage"][0].update(path="/srv"), "storage local-zfs")
+
+    def test_storage_paths_stay_away_from_etc_and_roots_home(self):
+        for bad in ("/", "/etc/pve", "/root/x", "/srv/../etc", "srv"):
+            with self.subTest(bad=bad):
+                self.refused(lambda d, b=bad: d["storage"].append({"storage": "data", "type": "dir", "path": b}), "storage data")
+
+    def test_a_guest_storage_is_a_storage_id(self):
+        def edit(d):
+            d["guests"][0]["disks"][0]["storage"] = "../x"
+            d["storage"][0]["storage"] = "local-zfs"
+        self.refused(edit, "is not a storage id")
+
+
+class Allowlists(unittest.TestCase):
+    """roles/pve_host/vars/main.yml (which no inventory value outranks) and the site schema list the same options."""
+
+    def setUp(self):
+        self.vars = yaml.safe_load((ROOT / "roles/pve_host/vars/main.yml").read_text())
+        self.defs = json.loads((ROOT / "schemas/site.schema.json").read_text())["$defs"]
+
+    def test_storage_types_and_options(self):
+        storage = self.defs["storage_definition"]
+        self.assertEqual(storage["properties"]["type"]["enum"], list(self.vars["pve_host_storage_options"]))
+        by_type = {c["if"]["properties"]["type"]["const"]: c["then"]["propertyNames"]["enum"] for c in storage["allOf"]}
+        self.assertEqual(by_type, self.vars["pve_host_storage_options"])
+        self.assertEqual(set(storage["properties"]), {k for v in by_type.values() for k in v})
+        for key in self.vars["pve_host_storage_path_options"]:
+            self.assertEqual(storage["properties"][key], {"$ref": "#/$defs/host_path"})
+        self.assertEqual(self.defs["host_path"]["pattern"], self.vars["pve_host_host_path_pattern"])
+        self.assertEqual(self.defs["storage_id"]["pattern"], self.vars["pve_host_storage_id_pattern"])
+
+    def test_backup_job_options(self):
+        job = self.defs["backup_job"]
+        self.assertEqual(list(job["properties"]), self.vars["pve_host_backup_job_options"])
+        self.assertEqual(job["properties"]["id"]["pattern"], self.vars["pve_host_job_id_pattern"])
+        self.assertFalse({"script", "dumpdir", "tmpdir"} & set(job["properties"]))
+
+    def test_the_defaults_privileges_are_within_the_literal_allowlist(self):
+        defaults = yaml.safe_load((ROOT / "roles/pve_host/defaults/main.yml").read_text())
+        self.assertLessEqual(set(defaults["pve_host_terraform_privileges"]), set(self.vars["pve_host_allowed_privileges"]))
 
 
 class Passes(unittest.TestCase):

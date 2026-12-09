@@ -63,3 +63,38 @@
     enabled: true
     state: started
   when: not (ansible_check_mode and _backup_units is changed)
+
+# Its mtime is when this role first installed the timer; never rewritten.
+- name: When the backup timer was first installed
+  ansible.builtin.copy:
+    dest: /var/lib/homelab/config-backup-since
+    content: "The homelab-config-backup timer exists since this file's modification time.\n"
+    force: false
+    mode: "0644"
+
+- name: Since when the timer exists
+  ansible.builtin.stat:
+    path: /var/lib/homelab/config-backup-since
+  register: _backup_since
+
+- name: This node's config backups
+  ansible.builtin.find:
+    paths: /var/backups/pve-config
+    patterns: pve-config-{{ ansible_facts.nodename }}-*.tar.gz.age
+  register: _backups
+  when: ansible_check_mode and _backup_since.stat.exists and _since_days | float >= 8
+  vars:
+    _since_days: "{{ (ansible_facts.date_time.epoch | int - _backup_since.stat.mtime) / 86400 }}"
+
+- name: The newest is at most 8 days old (once the timer has existed for 8 days)
+  ansible.builtin.assert:
+    that: _age_days | float <= 8
+    fail_msg: >-
+      the newest config backup of {{ ansible_facts.nodename }} in /var/backups/pve-config is
+      {{ 'missing' if not _backups.files else '%d days old' % (_age_days | float) }}: see homelab-config-backup.service's journal
+    quiet: true
+  vars:
+    _age_days: >-
+      {{ ((ansible_facts.date_time.epoch | int - (_backups.files | map(attribute='mtime') | max)) / 86400)
+         if _backups.files else 9999 }}
+  when: _backups is not skipped

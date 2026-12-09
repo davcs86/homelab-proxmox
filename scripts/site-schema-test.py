@@ -216,6 +216,48 @@ class Schema(unittest.TestCase):
         doc["templates"][-1]["image"] = doc["images"][0]["name"]
         self.assertEqual(errors(doc), [])
 
+    def test_backup_jobs_set_only_allowed_options(self):
+        for key, value in (("script", "/usr/local/bin/x"), ("dumpdir", "/srv"), ("tmpdir", "/srv"), ("exclude-path", "/x"),
+                           ("performance", "max-workers=2")):
+            doc = example()
+            doc["backup_jobs"][0][key] = value
+            with self.subTest(key=key):
+                self.assert_fails(doc, f"'{key}' was unexpected")
+        for key, value in (("notes-template", "a\nb"), ("id", "../x"), ("prune-backups", "keep-daily=7;x"), ("mode", "kill")):
+            doc = example()
+            doc["backup_jobs"][0][key] = value
+            with self.subTest(key=key):
+                self.assert_fails(doc, key)
+        doc = example()
+        doc["backup_jobs"][0] |= {"vmid": "101,105", "exclude": 110, "notes-template": "{{guestname}}", "enabled": True}
+        del doc["backup_jobs"][0]["all"]
+        self.assertEqual([e.message for e in errors(doc)], [])
+
+    def test_storage_is_an_allowed_type_with_its_options(self):
+        for change, word in (({"type": "cifs"}, "'cifs' is not one of"), ({"type": "pbs"}, "'pbs' is not one of"),
+                             ({"path": "/srv/x"}, "'path' is not one of"), ({"script": "x"}, "'script' was unexpected"),
+                             ({"is_mountpoint": "/x"}, "'is_mountpoint' was unexpected")):
+            doc = example()
+            doc["storage"][0] |= change
+            with self.subTest(change=change):
+                self.assert_fails(doc, word)
+
+    def test_storage_paths_are_absolute_normalised_and_away_from_etc_and_roots_home(self):
+        for bad in ("/", "/etc", "/etc/pve", "/etc/pve/priv", "/root", "/root/x", "srv/x", "/srv//x", "/srv/./x", "/srv/../etc",
+                    "/srv/x/", "/srv/x y"):
+            for key in ("path", "export"):
+                doc = example()
+                doc["storage"].append({"storage": "nas", "type": "nfs", "server": "nas.example.com", "export": "/export/pve",
+                                       "path": "/mnt/pve/nas", key: bad})
+                with self.subTest(key=key, bad=bad):
+                    self.assert_fails(doc, key)
+        doc = example()
+        doc["storage"] += [{"storage": "nas", "type": "nfs", "server": "192.0.2.10", "export": "/export/pve", "path": "/mnt/pve/nas",
+                            "options": "vers=4.2", "content": "backup"},
+                           {"storage": "data", "type": "dir", "path": "/rootless/data", "content": "backup,iso"}]
+        doc["storage"][0]["mountpoint"] = "/rpool/data"
+        self.assertEqual([e.message for e in errors(doc)], [])
+
     def test_heartbeat_holds_todays_values(self):
         for change, ok in (({}, True), ({"edge_ip": "10.0.0.1"}, False), ({"interval": 5}, False), ({"pools": []}, False),
                            ({"smart_devices": ["nvme0"]}, False), ({"endpoint": "no-group"}, False)):

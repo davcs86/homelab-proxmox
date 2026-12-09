@@ -11,7 +11,7 @@
 
 - name: Storage whose options differ from the site file's
   ansible.builtin.command:
-    cmd: pvesh set /storage/{{ item.storage }} {{ _changes | pve_host_args }}
+    cmd: pvesh set /storage/{{ item.storage | quote }} {{ _changes | pve_host_args }}
   loop: "{{ pve_host_site.storage | default([]) }}"
   loop_control:
     label: "{{ item.storage }}"
@@ -22,7 +22,7 @@
 
 - name: The local storage also holds images, snippets and LXC templates, its other content kept
   ansible.builtin.command:
-    cmd: pvesh set /storage/local --content {{ _want | join(',') }}
+    cmd: pvesh set /storage/local --content {{ _want | join(',') | quote }}
   vars:
     _have: "{{ _pve_local.content | default('') | split(',') | reject('equalto', '') | list }}"
     _want: "{{ _have | union(['iso', 'snippets', 'vztmpl']) | sort }}"
@@ -48,7 +48,7 @@
 
 - name: Backup jobs whose options differ from the site file's
   ansible.builtin.command:
-    cmd: pvesh set /cluster/backup/{{ item.id }} {{ _changes | pve_host_args }}
+    cmd: pvesh set /cluster/backup/{{ item.id | quote }} {{ _changes | pve_host_args }}
   loop: "{{ pve_host_site.backup_jobs | default([]) }}"
   loop_control:
     label: "{{ item.id }}"

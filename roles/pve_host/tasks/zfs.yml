@@ -7,7 +7,7 @@
 
 - name: Autotrim on
   ansible.builtin.command:
-    cmd: zpool set autotrim=on {{ _pve_root_pool }}
+    cmd: zpool set autotrim=on {{ _pve_root_pool | quote }}
   when: ansible_facts.zfs_pools[0].autotrim != 'on'
   changed_when: true
 
@@ -31,15 +31,37 @@
     state: started
   when: not _scrub_cron.stat.exists
 
-- name: The ARC cap at boot
+- name: The modprobe options for ZFS
+  ansible.builtin.stat:
+    path: /etc/modprobe.d/zfs.conf
+  register: _zfs_conf
+
+- name: Their text
+  ansible.builtin.slurp:
+    src: /etc/modprobe.d/zfs.conf
+  register: _zfs_conf_text
+  when: _zfs_conf.stat.exists
+
+# The other options on that line stay.
+- name: The ARC cap at boot, where an options zfs line sets one
+  ansible.builtin.replace:
+    path: /etc/modprobe.d/zfs.conf
+    regexp: ^(\s*options\s+zfs\s(?:.*\s)?zfs_arc_max=)\S+
+    replace: \g<1>{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}
+  when: _zfs_conf.stat.exists and _arc_set
+  vars:
+    _arc_set: "{{ _zfs_conf_text.content | b64decode is search('(?m)^\\s*options\\s+zfs\\s(.*\\s)?zfs_arc_max=') }}"
+  notify: Rebuild the initramfs
+
+- name: The ARC cap at boot, where nothing sets one yet
   ansible.builtin.lineinfile:
     path: /etc/modprobe.d/zfs.conf
-    regexp: ^options zfs zfs_arc_max=
-    line: options zfs zfs_arc_max={{ _arc_bytes }}
+    line: options zfs zfs_arc_max={{ pve_host_zfs_arc_max_gib | int * 1073741824 }}
     create: true
     mode: "0644"
+  when: not (_zfs_conf.stat.exists and _arc_set)
   vars:
-    _arc_bytes: "{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}"
+    _arc_set: "{{ _zfs_conf_text.content | default('') | b64decode is search('(?m)^\\s*options\\s+zfs\\s(.*\\s)?zfs_arc_max=') }}"
   notify: Rebuild the initramfs
 
 - name: The ARC cap now
@@ -64,7 +86,8 @@
 - name: The running kernel is the pinned one
   ansible.builtin.assert:
     that: _pinned == ansible_facts.kernel
-    fail_msg: "pinned kernel {{ _pinned or 'none' }}, running {{ ansible_facts.kernel }}: pin by hand (proxmox-boot-tool kernel pin)"
+    fail_msg: "running kernel is the pinned one: pinned {{ _pinned or 'None' }}, running {{ ansible_facts.kernel }}"
     quiet: true
   vars:
-    _pinned: "{{ (_kernels.stdout | regex_search('(?i)pinned kernel:?\\s*\\n\\s*(\\S+)', '\\1') or ['']) | first }}"
+    _listed: "{{ (_kernels.stdout | regex_search('(?i)pinned kernel:?[ \\t]*\\n\\s*(\\S+)', '\\1') or ['']) | first }}"
+    _pinned: "{{ '' if _listed is match('(?i)none') else _listed }}"

@@ -21,15 +21,15 @@
       {{ pve_host_site.storage | default([]) | selectattr('content', 'defined') | selectattr('content', 'search', 'images')
          | map(attribute='storage') | list }}
 
-- name: A new template has a free vmid, a cloud image and a storage for its disk
+- name: A new template's vmid is free or already that template, its image a cloud image, and a storage holds disks
   ansible.builtin.assert:
     that:
-      - _vm | length == 0 or _vm[0].name | default('') == item.name
+      - _vm | length == 0 or (_vm[0].name | default('') == item.name and _vm[0].template | default(0) | int == 1)
       - item.image in (pve_host_site.images | default([]) | selectattr('content', 'equalto', 'iso') | map(attribute='name'))
       - _disk_storages | length > 0
     fail_msg: >-
-      template {{ item.name }}: vmid {{ item.vmid }} is taken, {{ item.image }} is not an iso image of the site file,
-      or no site storage holds images
+      template {{ item.name }}: vmid {{ item.vmid }} holds something other than this template, {{ item.image }} is not
+      an iso image of the site file, or no site storage holds images
     quiet: true
   vars:
     _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list }}"
@@ -40,22 +40,21 @@
 - name: New templates' VMs, their disk imported from the image
   ansible.builtin.command:
     cmd: >-
-      qm create {{ item.vmid }} --name {{ item.name }} --scsihw virtio-scsi-single
-      --scsi0 {{ _disk_storages | first }}:0,import-from=local:iso/{{ item.image }}
-      --ide2 {{ _disk_storages | first }}:cloudinit --boot order=scsi0
+      qm create {{ item.vmid | int }} --name {{ item.name | quote }} --scsihw virtio-scsi-single
+      --scsi0 {{ _disk_storages | first | quote }}:0,import-from=local:iso/{{ item.image | quote }}
+      --ide2 {{ _disk_storages | first | quote }}:cloudinit --boot order=scsi0
   loop: "{{ _new }}"
   loop_control:
     label: "{{ item.name }}"
   when: _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list | length == 0
+  register: _created
   changed_when: true
 
+# Only a VM made just now: an existing VM that is not a template was refused above.
 - name: Made templates
   ansible.builtin.command:
-    cmd: qm template {{ item.vmid }}
-  loop: "{{ _new }}"
+    cmd: qm template {{ item.item.vmid | int }}
+  loop: "{{ _created.results | selectattr('changed') | list }}"
   loop_control:
-    label: "{{ item.name }}"
-  when: _vm | length == 0 or _vm[0].template | default(0) | int != 1
+    label: "{{ item.item.name }}"
   changed_when: true
-  vars:
-    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list }}"

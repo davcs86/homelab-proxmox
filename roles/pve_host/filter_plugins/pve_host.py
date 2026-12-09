@@ -26,6 +26,21 @@ def pve_host_changes(wanted, current, id_key):
             if k not in (id_key, "type") and (k not in have or _norm(k, v) != _norm(k, have[k]))}
 
 
+def pve_host_grant_findings(permissions, storages, zone, allowed):
+    """Each granted path outside /vms, /storage/<storages> and /sdn/zones/<zone> (children included), and each privilege
+    outside allowed: what pvesh get /access/permissions reports that the token must not hold."""
+    roots = ["/vms"] + [f"/storage/{s}" for s in storages] + [f"/sdn/zones/{zone}"]
+    out = []
+    for path, privs in sorted((permissions or {}).items()):
+        if not privs:
+            continue
+        if not any(path == r or path.startswith(r + "/") for r in roots):
+            out.append(f"{path} ({', '.join(sorted(privs))})")
+        out += [f"{path}: {p}" for p in sorted(privs) if p not in allowed]
+    return out
+
+
 class FilterModule:
     def filters(self):
-        return {"pve_host_args": pve_host_args, "pve_host_changes": pve_host_changes}
+        return {"pve_host_args": pve_host_args, "pve_host_changes": pve_host_changes,
+                "pve_host_grant_findings": pve_host_grant_findings}

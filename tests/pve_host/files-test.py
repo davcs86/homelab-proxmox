@@ -334,5 +334,79 @@ class PveshOptions(unittest.TestCase):
         self.assertEqual(self.f["pve_host_changes"]({"id": "j", "schedule": "03:15"}, [], "id"), {"schedule": "03:15"})
 
 
+class GrantFindings(unittest.TestCase):
+    """What the role's runtime check reports from `pvesh get /access/permissions` for terraform@pve and its token."""
+
+    def setUp(self):
+        self.find = load_filters()["pve_host_grant_findings"]
+        self.allowed = yaml.safe_load((ROLE / "vars/main.yml").read_text())["pve_host_allowed_privileges"]
+
+    def findings(self, permissions):
+        return self.find(permissions, ["local-zfs"], "localnetwork", self.allowed)
+
+    def test_the_granted_paths_and_their_children_pass(self):
+        self.assertEqual(self.findings({
+            "/vms": {"VM.Allocate": 1}, "/vms/101": {"VM.Audit": 1}, "/storage/local-zfs": {"Datastore.AllocateSpace": 1},
+            "/sdn/zones/localnetwork": {"SDN.Use": 1}, "/sdn/zones/localnetwork/vmbr0": {"SDN.Use": 1}}), [])
+
+    def test_a_path_with_no_privileges_is_ignored(self):
+        self.assertEqual(self.findings({"/": {}, "/nodes": {}}), [])
+
+    def test_any_other_path_is_named_with_its_privileges(self):
+        self.assertEqual(self.findings({"/storage/old": {"Datastore.Audit": 1}, "/nodes/pve": {"VM.Audit": 1},
+                                        "/vmsx": {"VM.Audit": 1}, "/storage/local-zfs-2": {"Datastore.Audit": 1}}),
+                         ["/nodes/pve (VM.Audit)", "/storage/local-zfs-2 (Datastore.Audit)",
+                          "/storage/old (Datastore.Audit)", "/vmsx (VM.Audit)"])
+
+    def test_a_privilege_outside_the_allowlist_is_named(self):
+        self.assertEqual(self.findings({"/vms": {"VM.Audit": 1, "VM.Monitor": 1}}), ["/vms: VM.Monitor"])
+
+
+def zfs_task(name):
+    return next(t for t in yaml.safe_load((ROLE / "tasks/zfs.yml").read_text()) if t["name"] == name)
+
+
+class ArcCap(unittest.TestCase):
+    """The replace task's regexp and replacement (Python re, multiline, as ansible.builtin.replace applies them)."""
+
+    def replaced(self, text):
+        args = zfs_task("The ARC cap at boot, where an options zfs line sets one")["ansible.builtin.replace"]
+        return re.sub(args["regexp"], args["replace"].replace("{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}", "42"),
+                      text, flags=re.MULTILINE)
+
+    def test_other_options_on_the_line_stay(self):
+        self.assertEqual(self.replaced("options zfs zfs_prefetch_disable=1 zfs_arc_max=8589934592 zfs_txg_timeout=10\n"),
+                         "options zfs zfs_prefetch_disable=1 zfs_arc_max=42 zfs_txg_timeout=10\n")
+
+    def test_other_lines_stay(self):
+        text = "# zfs_arc_max=1\noptions zfs zfs_arc_max=8589934592\noptions spl spl_kmem_cache_max_size=1\n"
+        self.assertEqual(self.replaced(text), "# zfs_arc_max=1\noptions zfs zfs_arc_max=42\noptions spl spl_kmem_cache_max_size=1\n")
+
+
+class KernelPin(unittest.TestCase):
+    """The pin the role reads from `proxmox-boot-tool kernel list`, rendered by Ansible with the task's own vars."""
+
+    def pinned(self, stdout):
+        task = zfs_task("The running kernel is the pinned one")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+                {"ansible.builtin.debug": {"msg": "<<{{ _pinned }}>>"}, "vars": task["vars"]}]}]))
+            Path(d, "extra.json").write_text(json.dumps({"_kernels": {"stdout": stdout}}))
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "play.yml", "-e", "@extra.json"],
+                               cwd=d, env=child_env({}), capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+            return re.search(r"<<(.*)>>", r.stdout)[1]
+
+    def test_a_pinned_kernel(self):
+        self.assertEqual(self.pinned("Manually selected kernels:\nNone.\n\nAutomatically selected kernels:\n6.8.12-4-pve\n\n"
+                                     "Pinned kernel:\n6.8.12-4-pve\n"), "6.8.12-4-pve")
+
+    def test_none_is_no_pin(self):
+        self.assertEqual(self.pinned("Automatically selected kernels:\n6.8.12-4-pve\n\nPinned kernel:\nNone.\n"), "")
+
+    def test_no_pinned_section_is_no_pin(self):
+        self.assertEqual(self.pinned("Automatically selected kernels:\n6.8.12-4-pve\n"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
