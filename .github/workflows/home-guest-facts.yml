@@ -59,6 +59,7 @@ jobs:
     defaults:
       run:
         working-directory: platform
+        shell: bash
     env:
       PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     outputs:

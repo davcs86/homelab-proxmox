@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # first-contact.sh <site> <guest>, as root on the guest's node, contact.json beside it; the join key, if any, on stdin only.
-# Each step guarded; restarts the guest unless /var/lib/homelab/first-contact/<guest>.done exists. Last line: host-key <key>.
+# Each step guarded; restarts the guest unless /var/lib/homelab/first-contact/<guest>.<vmid>.done exists. Last line: host-key <key>.
 set -euo pipefail
 DONE_DIR=/var/lib/homelab/first-contact
 [ "$#" -eq 2 ] || { echo "usage: first-contact.sh <site> <guest>" >&2; exit 2; }
@@ -151,7 +151,7 @@ ready() {
   return 1
 }
 
-if [ -e "$DONE_DIR/$guest.done" ]; then
+if [ -e "$DONE_DIR/$guest.$vmid.done" ]; then
   log "made before: no restart"
 else
   # The guest serves nothing yet: a restart applies what root-only.sh added, on a resumed run too.
@@ -175,6 +175,6 @@ host_key="$(sed -n 's/^host-key //p' <<< "$out")"
 grep -v '^host-key ' <<< "$out" || true
 [[ "$host_key" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,3}(\ .*)?$ ]] || { log "no ed25519 host key read"; exit 1; }
 install -d -m 0700 "$DONE_DIR"
-: > "$DONE_DIR/$guest.done"
+: > "$DONE_DIR/$guest.$vmid.done"
 read -r type blob _ <<< "$host_key"
 echo "host-key $type $blob"

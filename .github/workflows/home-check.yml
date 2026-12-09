@@ -21,6 +21,9 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     env:
       PLATFORM_INSTANCE_DIR: ..
     steps:

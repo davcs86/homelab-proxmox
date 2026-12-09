@@ -131,8 +131,8 @@ class FirstContact(unittest.TestCase):
         self.env = {"PATH": f"{bin_dir}:{caller_path()}", "G": str(self.g), "CALLS": str(self.work / "calls"),
                     "ARGV_LOG": str(self.work / "argv")}
 
-    def done(self, guest="db"):
-        return self.root / f"var/lib/homelab/first-contact/{guest}.done"
+    def done(self, guest="db", vmid=101):
+        return self.root / f"var/lib/homelab/first-contact/{guest}.{vmid}.done"
 
     def run_fc(self, c=None, key=JOIN_KEY, args=("example", "db")):
         (self.script.parent / "contact.json").write_text(json.dumps(c or contact()))
@@ -180,6 +180,13 @@ class FirstContact(unittest.TestCase):
         before = sorted(p.name for p in (self.g / "pkg").iterdir())
         r = self.run_fc(key="")
         self.assertEqual((r.returncode, self.calls(), sorted(p.name for p in (self.g / "pkg").iterdir())), (0, [], before))
+
+    def test_a_retired_guests_marker_does_not_skip_the_restart_of_a_new_guest_with_its_name(self):
+        r = self.run_fc(contact(vmid=100))
+        self.assertEqual((r.returncode, self.calls()), (0, ["pct reboot 100"]), r.stdout + r.stderr)
+        r = self.run_fc()
+        self.assertEqual((r.returncode, self.calls()), (0, ["pct reboot 100", "pct reboot 101"]), r.stdout + r.stderr)
+        self.assertTrue(self.done(vmid=100).exists() and self.done().exists())
 
     def test_a_guest_off_the_tailnet_without_its_join_file_fails_with_the_reason(self):
         r = self.run_fc(key="")
