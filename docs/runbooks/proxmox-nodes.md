@@ -46,7 +46,8 @@ gh secret set NODE_SSH_KEY --env proxmox-<site> < homelab-<site>
 gh secret set SOPS_AGE_SSH_PRIVATE_KEY --env proxmox-<site> < sops-<site>
 ```
 
-Keep `homelab-<site>` until the preflight (step 5) has passed; nothing else needs either private half.
+Keep `homelab-<site>` and `sops-<site>` until the hardening checks of step 6 pass (they re-run the preflight); nothing
+else needs either private half.
 
 ### 2. On the host
 
@@ -91,7 +92,7 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
   `templates`, `guests` (empty until you adopt or add one).
 - **Inventory** (`inventory/hosts.yml`): the host in group `proxmox_hosts` (the group `playbooks/proxmox-host.yml` runs on),
   with `pve_host_zfs_reserve_gib` and `pve_host_zfs_arc_max_gib`. The workflows pass the hosts' tailnet addresses as
-  `proxmox_host_addresses` and reach them as `homelab`, with the host's name as `HostKeyAlias` in `inventory/known_hosts`:
+  `proxmox_host_addresses` and reach them as `homelab`, through sudo, with the host's name as `HostKeyAlias` in `inventory/known_hosts`:
 
   ```yaml
   proxmox_hosts:
@@ -121,7 +122,9 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
   backup is encrypted to it too.
 - **Policy** (`policy/policy.hujson`): `tag:<site>` and `tag:ci-<site>` in `tagOwners`; a grant from `tag:ci-<site>` to
   `tag:<site>` on `tcp:22` only (`tag:ci` never reaches a host); one from `tag:<site>` to `tag:edge` on `tcp:443` (the
-  heartbeat); `tests` that `tag:ci-<site>` reaches `tag:<site>:22` and `tag:ci` does not.
+  heartbeat); one from `tag:edge` to `tag:<site>` on `tcp:8006`, for the edge's Gatus to probe the web UI port (an
+  `edge_monitors` entry like the example's `proxmox-host`: `url: tcp://<host>.ts.example.com:8006`, `client: tailnet`,
+  `[CONNECTED] == true`); `tests` that `tag:ci-<site>` reaches `tag:<site>:22` and `tag:ci` does not.
 - **The heartbeat**: an `edge_monitors` entry like the example's `proxmox-heartbeat`, with `site: <site>` and
   `key: gatus_heartbeat_<host>_token` (the key `pve_host` reads); its Gatus endpoint (`<group>_<name>`) is the site
   file's `heartbeat.endpoint`.
@@ -148,8 +151,7 @@ ssh -i homelab-<site> -o IdentitiesOnly=yes homelab@<host>.ts.example.com sudo -
 ```
 
 `ok` is the pass. A refusal is fixed by hand on the host: the firewall must admit tailnet `tcp/22`, and sshd must admit
-`homelab` (`AllowUsers`, `AllowGroups`, a `Match` block: the check in step 2). Then delete `homelab-<site>` and
-`sops-<site>`.
+`homelab` (`AllowUsers`, `AllowGroups`, a `Match` block: the check in step 2).
 
 ### 6. Manual hardening
 
@@ -166,8 +168,9 @@ command -v at || apt-get install -y at
 1. Your public key for root, compared with `ssh-keygen -lf <key>.pub` on your machine:
    `printf '%s\n' '<your public key>' >> /root/.ssh/authorized_keys && ssh-keygen -lf /root/.ssh/authorized_keys`.
 2. In a **second** terminal, keeping the first one and the console open:
-   `ssh -o IdentitiesOnly=yes -i <key>.pub root@<LAN address>` logs in without a password (with an agent holding many
-   keys, `IdentitiesOnly` keeps sshd from stopping after about six tries).
+   `ssh -o IdentitiesOnly=yes -i <key> root@<LAN address>` logs in without a password (`<key>`: the key's file, or its
+   `.pub` when an agent holds it; with an agent holding many keys, `IdentitiesOnly` keeps sshd from stopping after about
+   six tries).
 3. Arm the revert, then change:
 
    ```sh
@@ -213,6 +216,9 @@ over the LAN, and the preflight. Then `atq` and `atrm <job>`. Guest traffic on t
 **Web UI two-factor.** Datacenter → Permissions → Two Factor → Add → TOTP, for `root@pam`, plus Recovery Keys kept
 offline. `pveum user tfa list root@pam` lists them; log in once from a fresh browser to prove it.
 
+Once the SSH and firewall checks above have passed, delete `homelab-<site>` and `sops-<site>` from your machine: CI holds
+both private halves.
+
 ### 7. The first host runs
 
 **proxmox-host** (`home-proxmox-host.yml`: `site`, `mode`) with `mode: check`, then `converge`, then `converge` again:
@@ -227,6 +233,9 @@ or while the running kernel is not the pinned one.
 - **Every configured guest, the db host included, has an explicit `tailnet_host_tag`** in the inventory, and its
   inventory name is its site-file name. Breaking for an existing db: set `tailnet_host_tag: tag:db` on the db host
   before running **db-host** at this version, or `tailnet_host`'s argument check fails the play.
+- **Each configured guest's inventory entry** reads both host-key files: its `ansible_ssh_common_args` hold
+  `-o HostKeyAlias=<guest> -o StrictHostKeyChecking=yes` and `-o "UserKnownHostsFile={{ inventory_dir }}/known_hosts
+  {{ inventory_dir }}/known_hosts_guests"`, since **pin-host-key** writes only `known_hosts_guests`.
 - **`configure: false`** (as the example's `backup`): Terraform only. No inventory entry, no `known_hosts` line, no first
   contact, no play. add-guest creates it and skips the join key, first contact, the host-key pin and the plays.
 - **Adopting an existing guest:** `adopted: true`, with `options`, `root_only` and the rest as the guest has them (fill
@@ -266,7 +275,7 @@ change in `.sops.yaml`: `sops updatekeys -y <file>` for every file under `secret
 ## Host upgrade
 
 **proxmox-upgrade** (`home-proxmox-upgrade.yml`: `site`, and `kernel`, empty or the typed `upgrade kernel`) runs
-`scripts/host-upgrade.sh` on each host in turn, as root over SSH, and stops at the first refusal or failure. It holds
+`scripts/host-upgrade.sh` on each host in turn, as `homelab`, through sudo, and stops at the first refusal or failure. It holds
 `/var/log/homelab/upgrade.lock`, then:
 
 ```sh
