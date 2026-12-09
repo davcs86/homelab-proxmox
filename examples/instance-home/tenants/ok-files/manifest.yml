@@ -1,0 +1,57 @@
+---
+schema: 1
+name: ok-files
+images:
+  api: {repository: ghcr.io/example/ok-files}
+secrets:
+  smtp_tls: {source: generated, kind: tls_set, server_name: smtp.ok-files.invalid}
+  app_key_a: {source: generated, kind: token, length: 36}
+  senders:
+    source: owner
+    type: object
+    schema:
+      type: object
+      additionalProperties:
+        type: object
+        required: [senders]
+        properties:
+          senders: {type: array, items: {type: string}}
+          default_sender: {type: string}
+settings:
+  config:
+    type: object
+    schema:
+      type: object
+      required: [apps]
+      properties:
+        apps: {type: array}
+routes:
+  enqueue: {service: api, port: 9200, body_limit: 262144}
+provides:
+  smtp: {service: api, port: 9203}
+services:
+  api:
+    image: api
+    env:
+      CONFIG: {json: "${setting.config}"}
+      ENQUEUE_ADDR: "${service.api.address.default}:9200"
+      SMTP_ADDR: "${service.api.address.smtp}:9203"
+      SMTP_TLS_CERT_FILE: /smtp-tls/server.crt
+    files:
+      - {path: /smtp-tls/server.crt, secret: smtp_tls.server_crt, uid: 10001, mode: "0444"}
+      - {path: /smtp-tls/server.key, secret: smtp_tls.server_key, uid: 10001, mode: "0400"}
+    volumes: {data: /data}
+    addresses: {default: 172.16.201.42}
+    mem_limit: 96m
+    stop_grace_period: 30s
+  admin:
+    image: api
+    profile: admin
+    volumes: {data: /data}
+    mem_limit: 96m
+probes:
+  - {name: backlog, route: enqueue, path: /healthz/backlog, status: 200}
+  - {name: api-private, route: enqueue, path: /healthz, status: 200}
+  - {name: smtp, kind: starttls, service: api, network: smtp, port: 9203, certificate: 720h}
+backup:
+  - {volume: data, sqlite: ok-files.db, uid: 10001}

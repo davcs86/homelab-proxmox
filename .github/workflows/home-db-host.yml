@@ -1,0 +1,107 @@
+---
+name: home-db-host
+
+# Configures the database host over the tailnet as an ephemeral tag:ci node, from a config repository's caller.
+# mode check runs the play with --check (changes nothing); converge applies it. First time: docs/runbooks/db-host.md.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment holding DEPLOY_SSH_KEY and SOPS_AGE_SSH_PRIVATE_KEY
+        type: string
+        default: production
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+      mode:
+        description: check or converge
+        type: string
+        default: check
+      checkout:
+        description: The caller's tree at the commit that called (sha) or at the newest main (main)
+        type: string
+        default: sha
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      ANSIBLE_FORCE_COLOR: "1"
+      ANSIBLE_ROLES_PATH: roles:../home/roles
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        working-directory: .
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The mode is check or converge
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in check|converge) ;; *) echo "::error::mode is not check or converge; nothing ran."; exit 1 ;; esac
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+      - name: Credentials (files only, never echoed)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - name: Join tailnet as ephemeral tag:ci
+        id: ts
+        run: |
+          . scripts/instance.sh
+          test -s "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml" || { echo "::error::no tag:ci key: run node-admin -> mint-ci-key first (24 h)"; exit 1; }
+          scripts/runner-tailnet.sh up ci
+      - name: Check or converge the database host
+        env:
+          MODE: ${{ inputs.mode }}
+          DB_IP: ${{ steps.ts.outputs.db_ip }}
+        run: |
+          check=(); [ "$MODE" = check ] && check=(--check)
+          ansible-playbook ../home/playbooks/db.yml "${check[@]}" -e @playbooks/group_vars/all/versions.yml \
+            -e @playbooks/group_vars/all/instance.yml -e "db_tailnet_address=$DB_IP"
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down

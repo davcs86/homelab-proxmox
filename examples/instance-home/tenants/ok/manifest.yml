@@ -1,0 +1,55 @@
+---
+schema: 1
+name: ok
+roles: [admin, member]
+images:
+  api: {repository: ghcr.io/example/ok-api}
+  ui: {repository: ghcr.io/example/ok-ui}
+secrets:
+  admin_username: {source: owner, pattern: '^[a-z0-9._-]{3,32}$'}
+  internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+  vapid_private_key: {source: generated, kind: p256_scalar}
+settings:
+  npi_search: {type: boolean, default: false}
+  auth_mode: {type: string, enum: [local, oidc, both]}
+routes:
+  ui:
+    service: ui
+    port: 9212
+    strip_sso_cookie: true
+    rate_limits:
+      - {name: login, methods: [POST], paths: [/login, /account]}
+      - {name: login_hourly, methods: [POST], paths: [/login, /account]}
+oidc:
+  - {client: web, route: ui, redirect_path: /auth/callback, groups: true}
+services:
+  api:
+    image: api
+    env:
+      ADMIN_USERNAME: "${secret.admin_username}"
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      PUBLIC_ORIGIN: "${route.ui.origin}"
+      NPI_SEARCH: {value: "1", when: settings.npi_search}
+      AUTH_MODE: "${setting.auth_mode}"
+      VAPID_PRIVATE_KEY: "${secret.vapid_private_key}"
+    volumes: {data: /data}
+    mem_limit: 96m
+    stop_grace_period: 30s
+  ui:
+    image: ui
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      API_BASE_URL: "http://${service.api.host}:9210"
+      ORIGIN: "${route.ui.origin}"
+      OIDC_ISSUER: "${platform.sso_issuer}"
+      OIDC_CLIENT_ID: "${oidc.web.id}"
+      OIDC_CLIENT_SECRET: "${oidc.web.secret}"
+    depends_on: [api]
+    needs_sso_issuer: true
+    mem_limit: 192m
+    healthcheck: {http: {port: 9212, path: /healthz, runtime: node}}
+probes:
+  - {name: ui-public, route: ui, path: /healthz, status: 200, certificate: true}
+  - {name: api-public, route: ui, path: /healthz/api, status: 200}
+backup:
+  - {volume: data, sqlite: ok.db, uid: 10001}

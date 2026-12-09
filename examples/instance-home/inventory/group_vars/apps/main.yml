@@ -1,0 +1,6 @@
+---
+docker_packages: "{{ docker_packages_debian13 }}"
+app_project: app
+app_dir: "/opt/{{ app_project }}"
+app_gate_user: app
+app_wait_seconds: 300

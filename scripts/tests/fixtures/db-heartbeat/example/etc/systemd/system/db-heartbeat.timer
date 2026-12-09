@@ -1,0 +1,10 @@
+[Unit]
+Description=DB host heartbeat every 300s
+
+[Timer]
+OnBootSec=300
+OnUnitActiveSec=300
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

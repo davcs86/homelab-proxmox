@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Pushes DB host health to Gatus; written by pve-setup.
+set -u
+. /etc/db-heartbeat.env
+ok=true
+why=""
+pg_isready -q -h "$CHECK_HOST" -p "$PG_PORT" || { ok=false; why="postgres"; }
+pg_isready -q -h "$CHECK_HOST" -p "$PGB_PORT" || { ok=false; why="$why pgbouncer"; }
+# shellcheck disable=SC2016  # the single-quoted bash -c script takes its host and port as $0 and $1
+timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$CHECK_HOST" "$BR_PORT" 2>/dev/null || { ok=false; why="$why pgbackrest"; }
+used=$(df --output=pcent "$DATA_DIR" 2>/dev/null | tail -n1 | tr -dc 0-9)
+if [ -z "$used" ]; then ok=false; why="$why disk-unreadable"; elif [ "$used" -ge 85 ]; then ok=false; why="$why disk-full"; fi
+args=(--url-query "success=$ok")
+[ "$ok" = true ] || args+=(--url-query "error=${why# }")
+exec curl -fsS --max-time 15 -X POST -K /etc/db-heartbeat.curl "${args[@]}" "https://$STATUS_HOST/api/v1/endpoints/$ENDPOINT/external" >/dev/null

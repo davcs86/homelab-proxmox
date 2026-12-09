@@ -1,0 +1,2 @@
+header = "Authorization: Bearer example-db-heartbeat-token"
+resolve = "status.private.example.com:443:100.64.0.1"

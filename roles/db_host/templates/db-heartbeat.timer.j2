@@ -1,0 +1,10 @@
+[Unit]
+Description=DB host heartbeat every {{ db_heartbeat_seconds }}s
+
+[Timer]
+OnBootSec={{ db_heartbeat_seconds }}
+OnUnitActiveSec={{ db_heartbeat_seconds }}
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

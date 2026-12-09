@@ -1,0 +1,21 @@
+---
+# This repository's pins, each with its reason; the platform's come from its versions.yml (-e, home-*.yml).
+
+# DB host (Debian 13 LXC): newest 18 in PGDG's trixie index on 2026-10-25, released 2026-08-13 (older than two weeks).
+db_postgresql_package_version: "18.6-1.pgdg13+2"
+# DB host: 1.26.1 was 11 days old on 2026-10-25; max_prepared_statements needs 1.21 or newer.
+db_pgbouncer_package_version: "1.26.0-4.pgdg13+1"
+# DB host: the edge's upstream pgBackRest (pgbackrest_package_version); repo-host mode needs both sides equal.
+db_pgbackrest_package_version: "2.59.2-1.pgdg13+1"
+# DB host: 2.31.0 was five days old on 2026-10-25; 2.30.2 (2026-09-29) needs PostgreSQL 18.6 or newer, and a restore
+# needs the source's version. Apache build ("oss"): compression needs the community build.
+db_timescaledb_version: "2.30.2"
+# DB host: the Debian 13 build of db_timescaledb_version.
+db_timescaledb_package_version: "2.30.2~debian13-1806"
+
+# templates/app-deploy: released 2026-10-02, 2.41.x under two weeks; op.sig verified against 1Password's signing key.
+app_deploy_op_cli_version: "2.40.0"
+# templates/app-deploy: the linux_amd64 zip of app_deploy_op_cli_version.
+app_deploy_op_cli_sha256: "74277219e8da60958c00f9aee9d2023225e98fdda8bfd2156a5d9e85e0edaab3"
+# templates/app-deploy: 1password/load-secrets-action v5.0.1 (2026-08-18); its service-account mode, not the preview one.
+app_deploy_op_load_action: "70062d7a876d3eb6334754fa26efd2fbd90c32f2"

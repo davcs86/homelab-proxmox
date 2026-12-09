@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Checks the home side's reusable workflows: three trees (the caller's instance, the home repository at the commit its
+caller pins, the platform at the commit the caller's platform callers pin), the mode check before any secret, check mode
+that changes nothing, and shared roles that come from the platform. Needs the platform checked out beside this repository."""
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+PLATFORM = ROOT.parent / "platform"  # the platform checkout beside this one (three-tree layout)
+sys.path.insert(0, str(PLATFORM / "scripts"))
+from child_env import caller_path, child_env, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+WF = ROOT / ".github/workflows"
+HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address")}
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
+TREES = [{"ref": CALLER_REF, "persist-credentials": False},
+         {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-home-commit' }}",
+          "path": "home", "persist-credentials": False},
+         {"repository": "${{ inputs.platform_repository }}", "ref": "${{ inputs.platform_ref }}", "path": "platform",
+          "persist-credentials": False}]
+MODE_STEP = "The mode is check or converge"
+PIN_STEP = "The platform is named by repository and full commit SHA"
+HOME_ROLES = {"db_host", "app_host"}
+HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml"]
+INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
+PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
+TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
+MODULE_KEYS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.raw", "ansible.builtin.script", "command",
+               "shell", "raw", "script", "action", "local_action"}
+D = "roles/db_host/tasks/{}.yml".format
+VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
+             "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
+# The only tasks check mode runs for real: each reviewed read-only; later tasks and templates read their results.
+PROBES = {
+    (D("main"), "Tailnet address of this host"): ("tailscale ip -4", None),
+    (D("archive"), "What the repository on the edge says about the stanza"):
+        ("pgbackrest --stanza={{ pgbackrest_stanza }} --output=json info", None),
+    (D("postgres"), "Resolve the app and admin devices on the tailnet"): ("tailscale ip -4 {{ item }}", None),
+    (D("workloads"), "Can each role log in with its password"):
+        ("psql -X -tA -h 127.0.0.1 -U {{ item.role | quote }} -d {{ item.database | quote }} -c 'SELECT 1'", None),
+    (D("workloads"), "SCRAM verifiers of the pooled roles"): ("psql -X -tA -F ' ' -d postgres -f -", VERIFIERS),
+    (D("verify"), "Settings that matter, as the server sees them"):
+        ("psql -X -tA -d postgres -c \"SELECT current_setting('ssl'), current_setting('max_locks_per_transaction'), "
+         "current_setting('server_encoding'), (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)\"", None),
+    ("roles/app_host/tasks/verify.yml", "Compose version"): ("docker compose version --short", None),
+}
+
+
+def walk(tasks):
+    for t in tasks:
+        yield t
+        for k in ("block", "rescue", "always"):
+            yield from walk(t.get(k) or [])
+
+
+def workflow(name):
+    return yaml.safe_load((WF / name).read_text())
+
+
+def job(name):
+    (only,) = workflow(name)["jobs"].values()
+    return only
+
+
+def step(name, title):
+    return next(s for s in job(name)["steps"] if s.get("name") == title)
+
+
+def play_step(name):
+    return next(s for s in job(name)["steps"] if "ansible-playbook" in s.get("run", ""))
+
+
+class Trees(unittest.TestCase):
+    def test_there_are_two_and_they_are_called_only(self):
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted(HOME))
+        for name in HOME:
+            doc = workflow(name)
+            with self.subTest(name=name):
+                self.assertEqual(set(doc[True]), {"workflow_call"})
+                self.assertNotIn("secrets", doc[True]["workflow_call"])
+                inputs = doc[True]["workflow_call"]["inputs"]
+                for given in ("platform_repository", "platform_ref"):
+                    self.assertEqual((inputs[given]["type"], inputs[given]["required"]), ("string", True))
+                self.assertNotIn("home_ref", inputs)
+                self.assertEqual((inputs["instance_path"]["default"], inputs["mode"]["default"]), (".", "check"))
+                self.assertEqual((inputs["checkout"]["type"], inputs["checkout"]["default"]), ("string", "sha"))
+                self.assertEqual(doc["permissions"], {"contents": "read"})
+                self.assertNotIn("concurrency", doc)  # the caller's
+
+    def test_three_trees_and_the_platform_first_on_the_roles_path(self):
+        for name in HOME:
+            j = job(name)
+            with self.subTest(name=name):
+                checkouts = [j["steps"][i] for i in (0, 1, 3)]
+                self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
+                self.assertEqual([s["with"] for s in checkouts], TREES)
+                self.assertEqual([s.get("uses") for s in j["steps"]].count(CHECKOUT), 3)
+                self.assertEqual(j["defaults"], {"run": {"working-directory": "platform"}})
+                self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
+                self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
+                self.assertEqual(j["environment"], "${{ inputs.environment }}")
+                local = [s["uses"] for s in j["steps"] if str(s.get("uses", "")).startswith("./")]
+                self.assertEqual(local, ["./platform/.github/actions/setup"])
+                guard = j["steps"][2]
+                self.assertEqual((guard["name"], guard["working-directory"]), (PIN_STEP, "."))  # platform/ does not exist yet
+                for s in j["steps"]:
+                    if s is not guard:
+                        self.assertNotIn("working-directory", s)
+                text = (WF / name).read_text()
+                for banned in ("GITHUB_WORKSPACE", "github.workspace", "github.workflow_sha", "inputs.home_ref"):
+                    self.assertNotIn(banned, text)
+
+    def test_the_play_is_the_home_trees(self):
+        for name, (play, address) in HOME.items():
+            with self.subTest(name=name):
+                self.assertIn(f"ansible-playbook ../home/playbooks/{play}.yml ", play_step(name)["run"])
+                self.assertIn(f"-e \"{address}=", play_step(name)["run"])
+                first = yaml.safe_load((ROOT / f"playbooks/{play}.yml").read_text())[0]
+                self.assertEqual(first["ansible.builtin.import_playbook"], INSTANCE_CHECK)
+                self.assertTrue((ROOT / "playbooks" / INSTANCE_CHECK).is_file())
+
+
+class Mode(unittest.TestCase):
+    def run_script(self, script, env, cwd):
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=cwd,
+                              env=child_env(env), capture_output=True, text=True, check=False)
+
+    def test_the_mode_is_checked_before_any_secret(self):
+        for name in HOME:
+            steps = job(name)["steps"]
+            titles = [s.get("name", s.get("uses")) for s in steps]
+            first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+            with self.subTest(name=name):
+                self.assertLess(titles.index(MODE_STEP), first_secret)
+                mode = step(name, MODE_STEP)
+                self.assertEqual(mode["env"], {"MODE": "${{ inputs.mode }}"})
+                self.assertNotIn("if", mode)
+                with tempfile.TemporaryDirectory() as d:
+                    for given, rc in (("check", 0), ("converge", 0), ("", 1), ("Check", 1), ("plan", 1), ("check\nconverge", 1)):
+                        r = self.run_script(mode["run"], {"MODE": given}, d)
+                        self.assertEqual(r.returncode, rc, given)
+                        self.assertEqual(r.stdout, "" if rc == 0 else "::error::mode is not check or converge; nothing ran.\n", given)
+
+    def test_check_runs_the_play_with_check_and_converge_without(self):
+        """A stand-in ansible-playbook records its arguments; --diff never: it would print the rendered secrets."""
+        for name, (play, address) in HOME.items():
+            s = play_step(name)
+            for mode, flagged in (("check", True), ("converge", False)):
+                with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as d:
+                    bin_dir = Path(d, "bin")
+                    bin_dir.mkdir()
+                    fake = bin_dir / "ansible-playbook"
+                    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
+                    fake.chmod(0o755)
+                    env = {**{k: "100.64.0.9" for k in ("DB_IP", "VM_IP")}, "MODE": mode, "HOST": "vm-1",
+                           "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}"}
+                    r = self.run_script(s["run"], env, d)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    args = Path(d, "args").read_text().splitlines()
+                    self.assertEqual(args[0], f"../home/playbooks/{play}.yml")
+                    self.assertEqual("--check" in args, flagged)
+                    self.assertNotIn("--diff", args)
+                    self.assertIn(f"{address}=100.64.0.9", args)
+                    self.assertIn(PLATFORM_VARS, " ".join(args))
+                    self.assertEqual("--limit" in args, play == "app")
+
+    def test_only_reviewed_read_only_probes_run_in_check_mode(self):
+        """Check mode changes nothing while the only tasks that run for real are the reviewed probes, word for word."""
+        files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in sorted((ROOT / "roles" / r).rglob("*.y*ml"))]
+        found = {}
+        for f in files:
+            rel = str(f.relative_to(ROOT))
+            doc = yaml.safe_load(f.read_text()) or []
+            if rel.startswith("playbooks/"):
+                tasks = [t for play in doc for k in TASK_LISTS for t in play.get(k) or []]
+            else:  # defaults, vars and meta hold no task, so no check_mode either
+                tasks = doc if f.parent.name in ("tasks", "handlers") else []
+            reals = [t for t in walk(tasks) if "check_mode" in t]
+            with self.subTest(file=rel):
+                # One mention per probe: none on a play, block, role entry or keyword.
+                self.assertEqual(len(re.findall(r"\bcheck_mode\b", f.read_text())), len(reals))
+            for t in reals:
+                key = (rel, t.get("name"))
+                with self.subTest(task=key):
+                    self.assertIn(key, PROBES)
+                    self.assertNotIn(key, found, "duplicate task name")
+                    self.assertIs(t["check_mode"], False)
+                    self.assertIs(t.get("changed_when"), False)
+                    self.assertNotIn("notify", t)
+                    self.assertEqual(set(t) & MODULE_KEYS, {"ansible.builtin.command"})
+                    self.assertEqual((t["ansible.builtin.command"], (t.get("args") or {}).get("stdin")), PROBES[key])
+                found[key] = t
+        self.assertEqual(set(found), set(PROBES))
+
+
+class PlatformPin(unittest.TestCase):
+    def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
+        sha = "a" * 40
+        for name in HOME:
+            s = step(name, PIN_STEP)
+            self.assertEqual(s["env"], {"REPO": "${{ inputs.platform_repository }}", "REF": "${{ inputs.platform_ref }}"})
+            cases = (("o/platform", sha, 0), ("o/platform", "c" * 64, 0), ("o/platform", "main", 1), ("o/platform", "v1.2.3", 1),
+                     ("o/platform", sha[:7], 1), ("o/platform", sha.upper(), 1), ("o/platform", f"{sha}\nmain", 1),
+                     ("platform", sha, 1), ("o/p/q", sha, 1), ("", sha, 1), ("o/platform", "", 1))
+            for repo, ref, rc in cases:
+                with self.subTest(name=name, repo=repo, ref=ref), tempfile.TemporaryDirectory() as d:
+                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
+                                       env=child_env({"REPO": repo, "REF": ref}), capture_output=True, text=True, check=False)
+                    self.assertEqual(r.returncode, rc, r.stdout)
+
+
+class SharedRoles(unittest.TestCase):
+    def test_every_role_the_home_side_uses_is_its_own_or_the_platforms(self):
+        # The platform's instance-paths-test.py asserts the home roles are absent from it.
+        self.assertEqual({p.name for p in (ROOT / "roles").iterdir()}, HOME_ROLES)
+        roles = HOME_ROLES | {p.name for p in (PLATFORM / "roles").iterdir()}
+        files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in (ROOT / "roles" / r).rglob("*.y*ml")]
+        used = set()
+        for f in files:
+            used |= set(re.findall(r"^\s*(?:-\s+)?name:\s*(\w+)\s*$", f.read_text(), re.M)) & roles
+            used |= set(re.findall(r"^\s+-\s+(\w+)\s*$", f.read_text(), re.M)) & roles
+        self.assertTrue({"tailnet_host", "docker", "secrets_load"} <= used, used)
+        for role in used - HOME_ROLES:
+            with self.subTest(role=role):
+                self.assertTrue((PLATFORM / "roles" / role / "tasks").is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()
