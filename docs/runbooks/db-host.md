@@ -54,16 +54,19 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    storage>`, `size: 8`) and the data volume (`storage: <a zfspool storage>`, `size: 64`, `path: /var/lib/postgresql`). The
    data volume is a separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
    **Its ZFS tuning** (`recordsize=16K`, `compression=lz4`, `atime=off`) is by hand on the PVE host; no job sets it. Find
-   the data volume's dataset from its volume ID, the value of the `mp` line with `mp=/var/lib/postgresql` in
-   `pct config <vmid>` (for example `local-zfs:subvol-<vmid>-disk-1`):
+   the data volume's dataset from its volume ID: in `pct config <vmid>`, the `mp` line with `mp=/var/lib/postgresql`;
+   the volume ID is the first comma-separated field of its value (for example `local-zfs:subvol-<vmid>-disk-1`):
    ```sh
    zfs list -H -o name "$(pvesm path <volume id>)"
    ```
-   (`pvesm path` prints the subvolume's mountpoint, and `zfs list` names the dataset mounted there.) Never run the
-   `zfs set` below on the storage's pool or parent dataset (for example `rpool/data`): every guest's new data would take
-   it. A volume on a `dir` storage has no dataset of its own: there is nothing to tune.
+   (`pvesm path` prints the subvolume's mountpoint, and `zfs list` names the dataset mounted there.) The name it prints
+   must end in `subvol-<vmid>-disk-N`; anything else (for example `rpool/data`, when the subvolume is not mounted) means
+   stop, and run no `zfs set`. Never run the `zfs set` below on the storage's pool or parent dataset (for example
+   `rpool/data`): every guest's new data would take it. A volume on a `dir` storage has no dataset of its own: there is
+   nothing to tune.
    - **An adopted db:** the properties were set when the container was made; check them with
-     `zfs get recordsize,compression,atime <dataset>`.
+     `zfs get recordsize,compression,atime <dataset>`. If it shows other values, leave them, or set them knowing they
+     affect only new writes.
    - **A new db from add-guest:** as soon as add-guest's apply job has created the volume,
      `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. `recordsize` and `compression` apply only to what is
      written afterwards: files the first **db-host** converge wrote before keep the old values until they are rewritten.
