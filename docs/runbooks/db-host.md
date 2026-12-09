@@ -54,7 +54,12 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    (`64`, `path: /var/lib/postgresql`). Before the first **db-host** run, on the PVE host, tune the data volume's dataset
    (`pct config <vmid>` names it): `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. The data volume is a
    separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
-4. **Host key.** The playbook pins it under the alias `db` in `inventory/known_hosts`. On the PVE host:
+4. **Host key**, under the alias `db`. A db guest added with **add-guest** has it read at first contact (the apply job's
+   `host_key` output) and pinned into `inventory/known_hosts_guests` by **node-admin → pin-host-key**, within that run. An
+   adopted db guest with no `db` line in `known_hosts` or `known_hosts_guests` has it in **proxmox-apply**'s summary: pin it
+   with **node-admin → pin-host-key** (`host: db`, `public_key`: that key), as `proxmox-nodes.md` § Guests says. Either way
+   the db's `ansible_ssh_common_args` read both files (`-o "UserKnownHostsFile={{ inventory_dir }}/known_hosts
+   {{ inventory_dir }}/known_hosts_guests"`). Only for a container made by hand outside the site file, on the PVE host:
    `pct exec <id> -- cat /etc/ssh/ssh_host_ed25519_key.pub`, compare its fingerprint with
    `pct exec <id> -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, then add the line `db <that key>` to `known_hosts` in a PR.
 5. **Bootstrap**, only for a db container made by hand outside the site file. Skip it for a db guest added with **add-guest**:
