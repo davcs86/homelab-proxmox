@@ -253,7 +253,9 @@ or while the running kernel is not the pinned one.
   runs push the same `ci-authkey.sops.yaml` and `known_hosts_guests`. First contact refuses an `adopted` guest: it would
   restart a serving guest.
 - **Retiring:** `retired: true`, merged; **proxmox-apply**'s `retire` job snapshots the state and `terraform state rm`s
-  it. The guest keeps running; deleting it is yours, in Proxmox. A later PR removes the entry.
+  it. The guest keeps running; deleting it is yours, in Proxmox. When you delete it, also delete
+  `/var/lib/homelab/first-contact/<guest>.<vmid>.done` on its node: a guest later re-added with the same name and vmid
+  would otherwise skip first contact's restart. A later PR removes the entry.
 - **`secrets: node`** guests run in `proxmox-<site>` with `NODE_SSH_KEY`, from `secrets/nodes/<site>/guests/<guest>.sops.yaml`
   ([Node-scoped secrets](#node-scoped-secrets)); `tag:ci-<site>` needs a `tcp:22` grant to its tag.
 
