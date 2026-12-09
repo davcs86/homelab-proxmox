@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""guest-facts.py <instance> <site> <guest>: what add-guest needs about one guest, as key=value lines for $GITHUB_OUTPUT.
+"""guest-facts.py [--first-contact] <instance> <site> <guest>: what add-guest needs about one guest, as key=value lines
+for $GITHUB_OUTPUT: tag, recipients (the node's key and the owner's, as .sops.yaml's rule for the guest's join file lists
+them), alias (the inventory hostname), tailnet_name, environment, plays (JSON), configure. Prints nothing and fails, with
+the reason, for a retired or unmanaged guest, one whose inventory entry does not match its configure, one with no
+tailnet_host_tag, or (--first-contact) an adopted guest.
 
-tag, recipients (the node's key and the owner's, as .sops.yaml's rule for the guest's join file lists them), alias (the
-inventory hostname; empty for a configure: false guest), tailnet_name, environment, plays (JSON), configure. Prints
-nothing and fails, with the reason, for a retired or unmanaged guest, or one whose inventory entry does not match its
-configure."""
+guest-facts.py --peer <instance> <environment> <site> <host>: name=<the tailnet name the host joined as>, for the runner to
+look it up (an empty host: the database group's); fails when the environment does not match the host's secrets."""
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,25 +33,70 @@ def load(path):
 
 
 def inventory(inst):
-    """(groups: {group: set of hosts}, host_vars: {host: {...}}, group_vars: {group: {...}}) of hosts.yml."""
-    groups, host_vars, group_vars = {}, {}, {}
+    """(groups: {group: every host in it or its children}, hostvars: {host: its inventory variables}), as Ansible merges
+    them (ansible-inventory: hosts.yml, group_vars and host_vars, in Ansible's own precedence)."""
+    r = subprocess.run(["ansible-inventory", "-i", str(inst / "inventory/hosts.yml"), "--list"], capture_output=True, text=True,
+                       check=False)
+    try:
+        doc = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        refuse("the inventory does not load (ansible-inventory failed)")
+    groups = {}
 
-    def walk(name, node):
-        node = node or {}
-        members = groups.setdefault(name, set())
-        group_vars.setdefault(name, {}).update(node.get("vars") or {})
-        for h, v in (node.get("hosts") or {}).items():
-            members.add(h)
-            host_vars.setdefault(h, {}).update(v or {})
-        for child, sub in (node.get("children") or {}).items():
-            walk(child, sub)
-            members |= groups[child]
+    def members(g):
+        if g not in groups:
+            node = doc.get(g) or {}
+            groups[g] = set(node.get("hosts") or [])
+            for child in node.get("children") or []:
+                groups[g] |= members(child)
+        return groups[g]
 
-    walk("all", load(inst / "inventory/hosts.yml").get("all"))
-    for d in (inst / "inventory/group_vars").glob("*"):
-        for f in sorted(d.glob("*.yml")) if d.is_dir() else []:
-            group_vars.setdefault(d.name, {}).update(load(f))
-    return groups, host_vars, group_vars
+    for g in [k for k in doc if k != "_meta"]:
+        members(g)
+    hostvars = (doc.get("_meta") or {}).get("hostvars") or {}
+    return groups, {h: hostvars.get(h) or {} for h in groups.get("all", set())}
+
+
+def tailnet_name(groups, hostvars, host):
+    """The hostname a host joins the tailnet as: db_tailnet_hostname in group database, else its inventory name."""
+    if host in groups.get("database", set()):
+        name = plain(hostvars[host].get("db_tailnet_hostname"), "db_tailnet_hostname")
+    else:
+        name = host
+    if not NAME.fullmatch(name):
+        refuse(f"{host}'s tailnet name is not plain")
+    return name
+
+
+def site_guests(inst):
+    """{(site, guest name): guest} of every nodes/<site>.yml."""
+    return {(f.stem, g["name"]): g for f in sorted((inst / "nodes").glob("*.yml"))
+            for g in load(f).get("guests") or [] if isinstance(g, dict) and isinstance(g.get("name"), str)}
+
+
+def peer(inst, environment, site_name, host):
+    groups, hostvars = inventory(inst)
+    hosts = [host] if host else sorted(groups.get("database", set()))
+    if not hosts:
+        refuse("no host given and the inventory's database group is empty")
+    for h in hosts:
+        if h not in groups.get("all", set()):
+            refuse(f"{h} is not in the inventory")
+        node = [s for (s, g), v in site_guests(inst).items() if g == h and v.get("secrets") == "node" and not v.get("retired")]
+        if environment == f"proxmox-{site_name}" and NAME.fullmatch(site_name):
+            if site_name not in node:
+                refuse(f"{environment} runs only a secrets: node guest of nodes/{site_name}.yml, and {h} is not one")
+        elif environment == "production":
+            if node:
+                refuse(f"{h} is a secrets: node guest of nodes/{node[0]}.yml: run it with environment proxmox-{node[0]}")
+        else:
+            refuse("the environment is neither production nor proxmox-<site> of a plain site")
+    names = {tailnet_name(groups, hostvars, h) for h in hosts}
+    if len(names) != 1:
+        refuse("the database group's hosts join the tailnet under more than one name")
+    print(f"name={names.pop()}")
 
 
 def plain(value, what):
@@ -62,9 +110,14 @@ def two(key):
 
 
 def main():
-    if len(sys.argv) != 4:
-        sys.exit("usage: guest-facts.py <instance> <site> <guest>")
-    inst, site_name, name = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    args = sys.argv[1:]
+    if len(args) == 5 and args[0] == "--peer":
+        return peer(Path(args[1]), *args[2:])
+    first_contact = bool(args) and args[0] == "--first-contact"
+    args = args[1:] if first_contact else args
+    if len(args) != 3:
+        sys.exit("usage: guest-facts.py [--first-contact] <instance> <site> <guest> | --peer <instance> <environment> <site> <host>")
+    inst, site_name, name = Path(args[0]), args[1], args[2]
     for value, what in ((site_name, "the site"), (name, "the guest")):
         if not NAME.fullmatch(value):
             refuse(f"{what} is not a plain name")
@@ -76,32 +129,28 @@ def main():
         refuse(f"{name} is retired")
     if "unmanaged_reason" in guest:
         refuse(f"{name} is unmanaged ({guest['unmanaged_reason']!s:.80})")
+    if first_contact and guest.get("adopted"):
+        refuse(f"{name} is adopted: first contact would restart a serving guest")
     configure = guest.get("configure", True) is not False
-    groups, host_vars, group_vars = inventory(inst)
+    groups, hostvars = inventory(inst)
     in_inventory = name in groups.get("all", set())
     if configure and not in_inventory:
         refuse(f"{name} has configure: true but is not in the inventory")
     if not configure and in_inventory:
         refuse(f"{name} has configure: false but is in the inventory")
 
-    all_vars = group_vars.get("all", {})
+    host = hostvars.get(name, {})
     member_of = {g for g, hosts in groups.items() if name in hosts and g != "all"}
-    if configure:
-        found = {host_vars[name]["tailnet_host_tag"]} if "tailnet_host_tag" in host_vars.get(name, {}) else \
-            {group_vars[g]["tailnet_host_tag"] for g in member_of if "tailnet_host_tag" in group_vars.get(g, {})}
-        if len(found) != 1:
-            refuse(f"{name} has {'no' if not found else 'more than one'} tailnet_host_tag in the inventory")
-        tag = plain(found.pop(), "tailnet_host_tag")
-        tailnet_name = plain(all_vars.get("db_tailnet_hostname"), "db_tailnet_hostname") if "database" in member_of else name
-    else:
-        tag, tailnet_name = f"tag:{name}", name
-    if not TAG.fullmatch(tag) or not NAME.fullmatch(tailnet_name):
-        refuse(f"{name}'s tag or tailnet name is not plain")
+    if "tailnet_host_tag" not in host:  # a configure: false guest is in no group, so nothing names its tag
+        refuse(f"{name} has no tailnet_host_tag in the inventory")
+    tag = plain(host["tailnet_host_tag"], "tailnet_host_tag")
+    if not TAG.fullmatch(tag):
+        refuse(f"{name}'s tailnet_host_tag is not plain")
 
     rules = (load(inst / ".sops.yaml").get("creation_rules")) or []
     join = f"secrets/nodes/{site_name}/join/{name}.sops.yaml"
     rule = next((r for r in rules if isinstance(r, dict) and re.search(str(r.get("path_regex") or ""), join)), None)
-    owner = two(plain(all_vars.get("sops_owner_recipient"), "sops_owner_recipient") or "")
+    owner = two(plain(host.get("sops_owner_recipient"), "sops_owner_recipient") or "")
     keys = [two(k) for k in str((rule or {}).get("age") or "").split(",") if k.strip()]
     if owner not in keys or len(set(keys)) != 2:
         refuse(f".sops.yaml's rule for {join} must list exactly the owner's and the node's keys")
@@ -111,7 +160,7 @@ def main():
 
     secrets = guest.get("secrets", "shared")
     for key, value in (("tag", tag), ("recipients", f"{node},{owner}"), ("alias", name if configure else ""),
-                       ("tailnet_name", tailnet_name), ("environment", f"proxmox-{site_name}" if secrets == "node" else "production"),
+                       ("tailnet_name", tailnet_name(groups, hostvars, name)), ("environment", f"proxmox-{site_name}" if secrets == "node" else "production"),
                        ("plays", json.dumps([p for g, p in PLAYS if g in member_of])), ("configure", str(configure).lower())):
         print(f"{key}={value}")
 

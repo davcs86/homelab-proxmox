@@ -1,10 +1,8 @@
 ---
 name: home-db-host
 
-# Configures the database host over the tailnet, from a config repository's caller: in production as an ephemeral tag:ci
-# node, or in proxmox-<site> (a secrets: node guest) as the site's tag:ci-<site> node with the node's key. mode check
-# runs the play with --check (changes nothing), converge applies it, update upgrades packages (pins held, no reboot).
-# First time: docs/runbooks/db-host.md.
+# The database host over the tailnet: production as tag:ci, or proxmox-<site> (a secrets: node guest) as tag:ci-<site>.
+# mode check changes nothing; update upgrades packages, pins held, never reboots. First time: docs/runbooks/db-host.md.
 on:
   workflow_call:
     inputs:
@@ -110,6 +108,9 @@ jobs:
       - name: The site files are valid (proxmox-<site>, whose site file gives the guest's deploy key)
         if: inputs.environment != 'production'
         run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
+      - name: The name the host joined the tailnet as, and an environment that matches its site file's secrets
+        id: peer
+        run: python3 ../home/scripts/guest-facts.py --peer "$PLATFORM_INSTANCE_DIR" "$ENVIRONMENT" "$SITE" "$HOST" >> "$GITHUB_OUTPUT"
       - name: Credentials (files only, never echoed); production's deploy key or the node's key, never both
         env:
           SSH_KEY: ${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}
@@ -121,15 +122,17 @@ jobs:
           echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
       - name: Join the tailnet as an ephemeral tag:ci node (production) or the site's tag:ci-<site> node (proxmox-<site>)
         id: ts
+        env:
+          PEER: ${{ steps.peer.outputs.name }}
         run: |
           . scripts/instance.sh
           if [ "$ENVIRONMENT" = production ]; then
             test -s "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml" || { echo "::error::no tag:ci key: run node-admin -> mint-ci-key first (24 h)"; exit 1; }
-            scripts/runner-tailnet.sh up ci ${HOST:+"$HOST"}
+            scripts/runner-tailnet.sh up ci "$PEER"
           else
             test -s "$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/ci-authkey.sops.yaml" \
               || { echo "::error::no tag:ci-$SITE key: run node-admin -> mint-key for it"; exit 1; }
-            scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "$HOST"
+            scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "$PEER"
           fi
       - name: Check, converge or update the database host
         env:
@@ -140,6 +143,8 @@ jobs:
           [ -z "$HOST" ] || limit=(--limit "$HOST")
           [ "$MODE" != update ] || { play=../home/playbooks/guest-update.yml; [ -n "$HOST" ] || limit=(--limit database); }
           check=(); [ "$MODE" = check ] && check=(--check)
+          report=()
+          [ "$MODE" != update ] || report=(-e "guest_update_report_dir=$RUNNER_TEMP/reboot-required")
           node=()
           if [ "$ENVIRONMENT" != production ]; then
             python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "$SITE" "$HOST" > "$RUNNER_TEMP/node-vars.json" <<'PY'
@@ -151,7 +156,17 @@ jobs:
             node=(-e "@$RUNNER_TEMP/node-vars.json")
           fi
           ansible-playbook "$play" "${check[@]}" -e @playbooks/group_vars/all/versions.yml \
-            -e @playbooks/group_vars/all/instance.yml "${limit[@]}" "${node[@]}" -e "db_tailnet_address=$DB_IP"
+            -e @playbooks/group_vars/all/instance.yml "${limit[@]}" "${node[@]}" "${report[@]}" -e "db_tailnet_address=$DB_IP"
+      - name: Hosts the update left needing a reboot, in the run's summary
+        if: always() && inputs.mode == 'update'
+        run: |
+          shopt -s nullglob
+          hosts=("$RUNNER_TEMP"/reboot-required/*)
+          {
+            echo "### Update"
+            if [ "${#hosts[@]}" -eq 0 ]; then echo "No host reported a pending reboot."; fi
+            for f in "${hosts[@]}"; do echo "- ${f##*/} needs a reboot (/var/run/reboot-required); nothing rebooted it."; done
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Leave tailnet
         if: always()
         run: scripts/runner-tailnet.sh down

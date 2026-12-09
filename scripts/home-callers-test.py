@@ -305,6 +305,7 @@ class PlatformPin(unittest.TestCase):
 
 SITE_STEP = "The inputs: a plain site with a site file"  # apply's adds: a guest's name as target, first contact only with one
 GUARD_IF = "always() && steps.guard.outcome == 'success'"
+GUARD_TRAP = "trap 'rm -f \"$RUNNER_TEMP/guard.json\" \"$RUNNER_TEMP/join.json\"' EXIT"
 JOB_LOG = '>> "$RUNNER_TEMP/job.log" 2>&1'
 TF_RUN = "../home/scripts/tf-run.sh"
 SITES_CHECK = 'python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"'
@@ -418,6 +419,7 @@ class PlanApply(unittest.TestCase):
                 g = steps[guard[0]]
                 self.assertEqual(g["if"], "always()")
                 self.assertIn('../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"', g["run"])
+                self.assertEqual(g["run"].splitlines()[0], GUARD_TRAP)  # the decrypted values go once the guard has read them
                 summaries = runs(steps, "../home/scripts/summary.py render")
                 self.assertEqual(len(summaries), 1)
                 self.assertGreater(summaries[0], guard[0])
@@ -493,7 +495,7 @@ class PlanApply(unittest.TestCase):
                                 '(umask 077 && jq -s . "$RUNNER_TEMP/ci.json" "$RUNNER_TEMP/join.json" > "$RUNNER_TEMP/guard.json")',
                                 trap, 'if [ -f "$RUNNER_TEMP/join.json" ]; then',
                                 'jq -er .tailscale_authkey "$RUNNER_TEMP/join.json" | ssh_to "$node" "sudo bash '
-                                '/var/lib/homelab/first-contact/run/first-contact.sh $SITE $TARGET" \\'])
+                                '/var/lib/homelab/first-contact/run/first-contact.sh $SITE $TARGET" \\', GUARD_TRAP])
         guard = next(s for s in steps if "guard.json" in s.get("run", "") and "sops decrypt" in s.get("run", ""))
         self.assertLess(steps.index(guard), at)
         self.assertEqual(guard["env"]["FIRST_CONTACT"], "${{ inputs.first_contact }}")
@@ -525,9 +527,18 @@ class HomeJobs(unittest.TestCase):
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
             setup = next(i for i, s in enumerate(steps) if s.get("uses") == "./platform/.github/actions/setup")
             (valid,) = runs(steps, SITES_CHECK)
+            (peer,) = [i for i, s in enumerate(steps) if s.get("id") == "peer"]
             with self.subTest(name=name):
-                self.assertTrue(titles.index(title) < setup < valid < first_secret)
+                self.assertTrue(titles.index(title) < setup < valid < peer < first_secret)
                 self.assertEqual(steps[valid]["if"], "inputs.environment != 'production'")
+                self.assertNotIn("if", steps[peer])
+                self.assertEqual(steps[peer]["run"].strip(), 'python3 ../home/scripts/guest-facts.py --peer "$PLATFORM_INSTANCE_DIR" '
+                                                             '"$ENVIRONMENT" "$SITE" "$HOST" >> "$GITHUB_OUTPUT"')
+                join = next(s for s in steps if s.get("id") == "ts")
+                self.assertEqual(join["env"], {"PEER": "${{ steps.peer.outputs.name }}"})
+                self.assertEqual(re.findall(r"runner-tailnet\.sh up .*", join["run"]),
+                                 ['runner-tailnet.sh up ci "$PEER"',
+                                  'runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "$PEER"'])
             s = steps[titles.index(title)]
             optional = name == "home-db-host.yml"
             cases = (("production", "", "db", 0), ("production", "", "", 0 if optional else 1), ("proxmox-example", "example", "vault", 0),
@@ -542,6 +553,15 @@ class HomeJobs(unittest.TestCase):
                                                       "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}),
                                        capture_output=True, text=True, check=False)
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+
+    def test_the_header_comment_is_two_lines_at_most(self):
+        for name in (*HOME, FACTS_WF):
+            with self.subTest(name=name):
+                lines = (WF / name).read_text().splitlines()
+                at = lines.index(f"name: {name.removesuffix('.yml')}")
+                header = [line for line in lines[at + 1:lines.index("on:")] if line.strip()]
+                self.assertTrue(all(line.startswith("# ") for line in header))
+                self.assertLessEqual(len(header), 2)
 
     def test_no_job_reaches_a_proxmox_host(self):
         # Guests only: nothing here runs on a node as root, so there is no root-access fingerprint to wrap.

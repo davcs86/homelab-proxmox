@@ -3,8 +3,6 @@
 under a temporary root), guest-facts.py, the guest plays' two environments and guest updates. Needs the platform checked
 out beside this repository; no root, no network."""
 import json
-import os
-import re
 import shutil
 import subprocess
 import sys
@@ -97,7 +95,7 @@ esac""",
 
 def contact(kind="lxc", **over):
     c = {"site": "example", "guest": "db", "kind": kind, "vmid": 101, "tailnet_name": "db", "deploy_user": "deploy",
-         "deploy_key": DEPLOY_KEY, "admin_user": "ops_admin", "admin_keys": list(ADMIN_KEYS),
+         "deploy_key": DEPLOY_KEY, "admin_keys": list(ADMIN_KEYS),
          "tailscale_version": "1.98.10", "login_server": "https://hs.example.com"}
     c.update(over)
     return c
@@ -157,8 +155,11 @@ class FirstContact(unittest.TestCase):
                 self.assertTrue(self.done().exists())
                 self.assertEqual(r.stdout.splitlines()[-1], f"host-key {HOST_KEY}")
                 self.assertEqual((self.g / "pkg/tailscale").read_text().strip(), "1.98.10")
-                self.assertTrue((self.g / "users/deploy").exists() and (self.g / "users/ops_admin").exists())
-                self.assertEqual((self.g / "home/deploy/.ssh/authorized_keys").read_text(), contact()["deploy_key"] + "\n")
+                # Only deploy, with its key and the admin keys (spec 5.5); tailnet_host's converge makes the admin user.
+                self.assertEqual([p.name for p in (self.g / "users").iterdir()], ["deploy"])
+                self.assertEqual((self.g / "home/deploy/.ssh/authorized_keys").read_text(),
+                                 "".join(f"{k}\n" for k in [DEPLOY_KEY, *ADMIN_KEYS]))
+                self.assertEqual([p.name for p in (self.root / "etc/sudoers.d").iterdir()], ["20-deploy"])
                 self.assertEqual((self.root / "etc/sudoers.d/20-deploy").read_text(), "deploy ALL=(ALL:ALL) NOPASSWD: ALL\n")
                 self.assertEqual((self.g / "ts-key").read_text(), JOIN_KEY)
                 self.assertIn("hold tailscale", (self.g / "held").read_text())
@@ -208,6 +209,9 @@ class FirstContact(unittest.TestCase):
         """home-proxmox-apply.yml's first-contact step with a fake ssh, sudo, pvesh and ansible around the real scripts."""
         ws = self.work / "ws"
         inst, _ = fixture_instance(ws)
+        site = yaml.safe_load((inst / "nodes/example.yml").read_text())
+        site["guests"][0]["adopted"] = False  # db, as Terraform would create it: first contact refuses an adopted guest
+        (inst / "nodes/example.yml").write_text(yaml.safe_dump(site, sort_keys=False))
         (ws / "home/scripts").mkdir(parents=True)
         (ws / "platform").mkdir()
         shutil.copy(self.script, ws / "home/scripts/first-contact.sh")
@@ -220,7 +224,7 @@ class FirstContact(unittest.TestCase):
             "sudo": 'exec "$@"',
             "pvesh": "echo '[{\"vmid\": 101, \"type\": \"lxc\", \"node\": \"pve\", \"name\": \"db\"}]'",
             # Writes what Ansible would resolve from the example's inventory to the copy's dest.
-            "ansible": 'python3 -c \'import json, sys; json.dump({"deploy_user": "deploy", "admin_user": "ops_admin", '
+            "ansible": 'python3 -c \'import json, sys; json.dump({"deploy_user": "deploy", '
                        '"admin_keys": sys.argv[2:], "login_server": "https://hs.example.com", "deploy_key": sys.argv[2], '
                        '"tailscale_version": "1.98.10"}, open(json.loads(sys.argv[1])["dest"], "w"))\' "${!#}" '
                        f'"{contact()["admin_keys"][0]}"',
@@ -250,7 +254,7 @@ class FirstContact(unittest.TestCase):
 
     def test_contact_values_are_checked_before_anything_runs(self):
         bad = [contact(guest="other"), contact(site="x"), contact(kind="ct"), contact(vmid="101"), contact(tailnet_name="a b"),
-               contact(deploy_user="root;x"), contact(deploy_key=f"{DEPLOY_KEY}\n{DEPLOY_KEY}"), contact(admin_keys=[]),
+               contact(deploy_user="root;x"), contact(deploy_user="root"), contact(deploy_key=f"{DEPLOY_KEY}\n{DEPLOY_KEY}"), contact(admin_keys=[]),
                contact(tailscale_version="latest"), contact(login_server="http://hs.example.com")]
         for c in bad:
             with self.subTest(c=c):
@@ -258,6 +262,27 @@ class FirstContact(unittest.TestCase):
                 r = self.run_fc(c)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertFalse((self.work / "argv").exists(), "no pct, qm or guest command ran")
+
+
+    def test_what_it_writes_is_what_the_platforms_tailnet_host_writes(self):
+        """The Tailscale apt source and deploy's sudoers file, against the platform's tasks (no copy: read and rendered)."""
+        import jinja2
+        r = self.run_fc()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        role = PLATFORM / "roles/tailnet_host/tasks"
+        source = next(t for t in yaml.safe_load((role / "tailscale.yml").read_text())
+                      if (t.get("ansible.builtin.copy") or {}).get("dest") == "/etc/apt/sources.list.d/tailscale.sources")
+        sudo = next(t for t in yaml.safe_load((role / "base.yml").read_text())
+                    if str((t.get("ansible.builtin.copy") or {}).get("dest", "")).startswith("/etc/sudoers.d/"))
+        item = next(i for i in sudo["loop"] if jinja2.Template(i["user"]).render(deploy_user="deploy") == "deploy")
+        env = jinja2.Environment(keep_trailing_newline=True)
+        want_source = env.from_string(source["ansible.builtin.copy"]["content"]).render(
+            ansible_facts={"distribution_release": "trixie"})
+        want_sudo = env.from_string(sudo["ansible.builtin.copy"]["content"]).render(item={**item, "user": "deploy"})
+        written = (self.root / "etc/apt/sources.list.d/tailscale.sources").read_text().replace(str(self.root), "")
+        self.assertEqual(written, want_source)
+        self.assertEqual(sudo["ansible.builtin.copy"]["dest"].replace("{{ item.name }}", item["name"]), "/etc/sudoers.d/20-deploy")
+        self.assertEqual((self.root / "etc/sudoers.d/20-deploy").read_text(), want_sudo)
 
 
 def first_contact_step():
@@ -293,10 +318,16 @@ def fixture_instance(tmp):
     return inst, f"{two(node)},{two(owner)}"
 
 
-def facts(inst, guest, site="example"):
-    r = subprocess.run([sys.executable, str(FACTS), str(inst), site, guest], env=child_env({}), capture_output=True,
+def facts(inst, guest, site="example", *flags):
+    r = subprocess.run([sys.executable, str(FACTS), *flags, str(inst), site, guest], env=child_env({}), capture_output=True,
                        text=True, check=False)
     return r, dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+
+
+def peer(inst, environment, site, host):
+    r = subprocess.run([sys.executable, str(FACTS), "--peer", str(inst), environment, site, host], env=child_env({}),
+                       capture_output=True, text=True, check=False)
+    return r
 
 
 class GuestFacts(unittest.TestCase):
@@ -308,8 +339,6 @@ class GuestFacts(unittest.TestCase):
                        "plays": '["guest", "db-host"]', "configure": "true"},
                 "app": {"tag": "tag:app", "alias": "app", "tailnet_name": "app", "environment": "production",
                         "plays": '["guest", "app-host"]', "configure": "true"},
-                "backup": {"tag": "tag:backup", "alias": "", "tailnet_name": "backup", "environment": "production",
-                           "plays": "[]", "configure": "false"},
                 "vault": {"tag": "tag:vault", "alias": "vault", "tailnet_name": "vault", "environment": "proxmox-example",
                           "plays": '["guest"]', "configure": "true"},
             }
@@ -327,12 +356,119 @@ class GuestFacts(unittest.TestCase):
             hosts["all"]["children"]["guests"]["hosts"]["backup"] = {}
             (inst / "inventory/hosts.yml").write_text(yaml.safe_dump(hosts))
             for guest, why in (("old", "retired"), ("legacy", "unmanaged"), ("stray", "not in the inventory"),
-                               ("backup", "configure: false"), ("nobody", "not a guest"), ("x;y", "not a plain name")):
+                               ("backup", "configure: false but is in the inventory"), ("nobody", "not a guest"),
+                               ("x;y", "not a plain name")):
                 with self.subTest(guest=guest):
                     r, _ = facts(inst, guest)
                     self.assertNotEqual(r.returncode, 0)
                     self.assertEqual(r.stdout, "", "nothing reaches the job's outputs")
                     self.assertIn(why, r.stderr)
+
+    def test_no_invented_tag_every_guest_names_its_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            r, _ = facts(inst, "backup")  # configure: false: in no group, so nothing names its tag
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("backup has no tailnet_host_tag", r.stderr)
+            hosts = yaml.safe_load((inst / "inventory/hosts.yml").read_text())
+            del hosts["all"]["children"]["guests"]["hosts"]["vault"]["tailnet_host_tag"]
+            (inst / "inventory/hosts.yml").write_text(yaml.safe_dump(hosts))
+            r, _ = facts(inst, "vault")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("vault has no tailnet_host_tag", r.stderr)
+
+    def test_group_vars_as_a_directory_or_a_file(self):
+        for form in ("guests/tags.yml", "guests.yml"):
+            with self.subTest(form=form), tempfile.TemporaryDirectory() as d:
+                inst, _ = fixture_instance(d)
+                hosts = yaml.safe_load((inst / "inventory/hosts.yml").read_text())
+                del hosts["all"]["children"]["guests"]["hosts"]["vault"]["tailnet_host_tag"]
+                (inst / "inventory/hosts.yml").write_text(yaml.safe_dump(hosts))
+                f = inst / "inventory/group_vars" / form
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("---\ntailnet_host_tag: tag:guest\n")
+                r, out = facts(inst, "vault")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(out["tag"], "tag:guest")
+                r, out = facts(inst, "db")  # its host var wins over the group's
+                self.assertEqual((r.returncode, out.get("tag")), (0, "tag:db"), r.stderr)
+        for form in ("guests.yml", "guests.yaml", "guests.json", "guests/a/b.yml"):  # and as Ansible reads them
+            with self.subTest(form=form), tempfile.TemporaryDirectory() as d:
+                inst, _ = fixture_instance(d)
+                f = inst / "inventory/group_vars" / form
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text('{"db_tailnet_hostname": "pg-' + f.suffix[1:] + '"}\n')
+                _, out = facts(inst, "app")
+                self.assertEqual(out["tailnet_name"], "app")
+                self.assertEqual(inventory_render(inst, "db", "{{ db_tailnet_hostname }}"), f"pg-{f.suffix[1:]}")
+                r = peer(inst, "production", "", "db")
+                self.assertEqual(r.stdout, f"name=pg-{f.suffix[1:]}\n", r.stderr)
+        with tempfile.TemporaryDirectory() as d:  # all/ beside all.yml: Ansible reads the directory only
+            inst, _ = fixture_instance(d)
+            (inst / "inventory/group_vars/all.yml").write_text("---\ndb_tailnet_hostname: ignored\n")
+            self.assertEqual(inventory_render(inst, "db", "{{ db_tailnet_hostname }}"), "pg")
+            r, out = facts(inst, "db")
+            self.assertEqual((r.returncode, out.get("tailnet_name")), (0, "pg"), r.stderr)
+        with tempfile.TemporaryDirectory() as d:  # host_vars/<host>.yml beside hosts.yml
+            inst, _ = fixture_instance(d)
+            (inst / "inventory/host_vars").mkdir()
+            (inst / "inventory/host_vars/vault.yml").write_text("---\ntailnet_host_tag: tag:vault-file\n")
+            self.assertEqual(inventory_render(inst, "vault", "{{ tailnet_host_tag }}"), "tag:vault-file")
+            r, out = facts(inst, "vault")
+            self.assertEqual((r.returncode, out.get("tag")), (0, "tag:vault-file"), r.stderr)
+
+    def test_first_contact_refuses_an_adopted_guest(self):
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            r, out = facts(inst, "db")  # adopted in the example: its facts are fine
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r, _ = facts(inst, "db", "example", "--first-contact")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("db is adopted", r.stderr)
+            r, out = facts(inst, "vault", "example", "--first-contact")
+            self.assertEqual((r.returncode, out.get("alias")), (0, "vault"), r.stderr)
+        self.assertIn('guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET"', first_contact_step()["run"])
+
+    def test_the_peer_is_the_name_the_host_joined_as_and_the_environment_its_secrets(self):
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            for environment, site, host, name in (("production", "", "db", "pg"), ("production", "", "", "pg"),
+                                                  ("production", "", "app", "app"), ("proxmox-example", "example", "vault", "vault")):
+                with self.subTest(environment=environment, host=host):
+                    r = peer(inst, environment, site, host)
+                    self.assertEqual((r.returncode, r.stdout), (0, f"name={name}\n"), r.stderr)
+                    _, out = facts(inst, host or "db")
+                    self.assertEqual(out["tailnet_name"], name, "the facts and the runner's lookup agree")
+            for environment, site, host, why in (
+                    ("production", "", "vault", "secrets: node guest of nodes/example.yml: run it with environment proxmox-example"),
+                    ("proxmox-example", "example", "db", "proxmox-example runs only a secrets: node guest of nodes/example.yml"),
+                    ("proxmox-example", "example", "edge-01", "runs only a secrets: node guest"),
+                    ("proxmox-other", "example", "vault", "neither production nor proxmox-<site>"),
+                    ("production", "", "nobody", "nobody is not in the inventory")):
+                with self.subTest(environment=environment, host=host):
+                    r = peer(inst, environment, site, host)
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertEqual(r.stdout, "")
+                    self.assertIn(why, r.stderr)
+
+    def test_the_plays_join_as_the_name_the_facts_give(self):
+        """Each play's tailnet_host_hostname, rendered for its host, is guest-facts' tailnet name."""
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            guest = yaml.safe_load((ROOT / "roles/guest/tasks/main.yml").read_text())
+            db = yaml.safe_load((ROOT / "roles/db_host/tasks/main.yml").read_text())
+            app = yaml.safe_load((ROOT / "playbooks/app.yml").read_text())
+
+            def hostname(tasks):
+                return next(t["vars"]["tailnet_host_hostname"] for t in walk_tasks(tasks)
+                            if (t.get("ansible.builtin.import_role") or {}).get("name") == "tailnet_host")
+            for host, expr in (("db", hostname(guest)), ("vault", hostname(guest)), ("app", hostname(guest)),
+                               ("db", hostname(db)), ("app", hostname(app))):
+                with self.subTest(host=host, expr=expr):
+                    _, out = facts(inst, host)
+                    self.assertEqual(inventory_render(inst, host, expr), out["tailnet_name"])
 
     def test_recipients_are_the_nodes_rule_exactly(self):
         with tempfile.TemporaryDirectory() as d:
@@ -365,41 +501,64 @@ class NodeEnvironment(unittest.TestCase):
             self.assertEqual(creds["env"]["SSH_KEY"],
                              "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}")
             self.assertNotIn("DEPLOY_SSH_KEY", creds["run"])
+            peer_step = step_named(name, "guest-facts.py --peer")
             join, play_step = step_named(name, "Join the tailnet"), step_named(name, "ansible-playbook")
-            for environment, host in (("production", "vault"), ("proxmox-example", "vault")):
-                with self.subTest(name=name, environment=environment), tempfile.TemporaryDirectory() as d:
+            self.assertEqual(join["env"], {"PEER": "${{ steps.peer.outputs.name }}"})
+            # db joined as db_tailnet_hostname (pg): the runner looks it up by that name, not by its inventory name.
+            for environment, host, ts_want in (
+                    ("production", "db", ["up", "ci", "pg"]), ("production", "app", ["up", "ci", "app"]),
+                    ("proxmox-example", "vault", ["up", "key", "secrets/nodes/example/ci-authkey.sops.yaml", "tailscale_authkey",
+                                                  "vault"])):
+                with self.subTest(name=name, environment=environment, host=host), tempfile.TemporaryDirectory() as d:
+                    inst, _ = fixture_instance(d)
                     plat = Path(d, "platform")
                     (plat / "scripts").mkdir(parents=True)
+                    Path(d, "home").symlink_to(ROOT)
                     (plat / "scripts/instance.sh").write_text(f'EDGE_SECRETS_DIR="{d}/inst/secrets"\n')
                     (plat / "scripts/runner-tailnet.sh").write_text('#!/bin/sh\necho "$*" > "$TS_ARGS"\n')
                     (plat / "scripts/runner-tailnet.sh").chmod(0o755)
-                    shutil.copytree(EXAMPLE, Path(d, "inst"))
                     Path(d, "inst/secrets/nodes/example").mkdir(parents=True)
                     Path(d, "inst/secrets/nodes/example/ci-authkey.sops.yaml").write_text("x: y\n")
+                    Path(d, "inst/secrets/ci-authkey.sops.yaml").write_text("x: y\n")
                     bin_dir = Path(d, "bin")
                     bin_dir.mkdir()
                     (bin_dir / "ansible-playbook").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
                     (bin_dir / "ansible-playbook").chmod(0o755)
-                    env = {"ENVIRONMENT": environment, "SITE": "example", "HOST": host, "MODE": "converge",
-                           "PLATFORM_INSTANCE_DIR": str(Path(d, "inst")), "RUNNER_TEMP": d, "TS_ARGS": str(Path(d, "ts")),
+                    env = {"ENVIRONMENT": environment, "SITE": "example" if environment != "production" else "", "HOST": host,
+                           "MODE": "converge", "PLATFORM_INSTANCE_DIR": str(inst), "RUNNER_TEMP": d, "TS_ARGS": str(Path(d, "ts")),
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}",
-                           **{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}}
-                    r = bash(join["run"], env, plat)
+                           "GITHUB_OUTPUT": str(Path(d, "output")), **{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}}
+                    r = bash(peer_step["run"], env, plat)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                    ts = Path(d, "ts").read_text().split()
+                    (out,) = Path(d, "output").read_text().splitlines()
+                    r = bash(join["run"], {**env, "PEER": out.removeprefix("name=")}, plat)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual(Path(d, "ts").read_text().split(), ts_want)
                     r = bash(play_step["run"], env, plat)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     args = Path(d, "args").read_text().splitlines()
                     node_vars = [a[1:] for a in args if a.startswith("@") and a.endswith("node-vars.json")]
                     if environment == "production":
-                        self.assertEqual(ts[:2], ["up", "ci"])
                         self.assertEqual(node_vars, [])
                     else:
-                        self.assertEqual(ts, ["up", "key", "secrets/nodes/example/ci-authkey.sops.yaml", "tailscale_authkey", host])
                         self.assertEqual(json.loads(Path(node_vars[0]).read_text()),
                                          {"secrets_load_files": [f"nodes/example/guests/{host}.sops.yaml"],
                                           "deploy_authorized_key": site_key})
                     self.assertEqual(args[args.index("--limit") + 1], host)
+            # The environment must match the guest's secrets, before any secret is read.
+            steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
+            first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+            self.assertLess(steps.index(peer_step), first_secret)
+            for environment, site, host in (("production", "", "vault"), ("proxmox-example", "example", "db")):
+                with self.subTest(name=name, refused=(environment, host)), tempfile.TemporaryDirectory() as d:
+                    inst, _ = fixture_instance(d)
+                    Path(d, "platform").mkdir()
+                    Path(d, "home").symlink_to(ROOT)
+                    r = bash(peer_step["run"], {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(inst),
+                                                "GITHUB_OUTPUT": str(Path(d, "output"))}, Path(d, "platform"))
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("secrets: node guest", r.stderr)
+                    self.assertEqual(Path(d, "output").read_text() if Path(d, "output").exists() else "", "")
 
     def test_the_environment_is_production_or_the_sites_and_checked_before_any_secret(self):
         for name in GUEST_WORKFLOWS:
@@ -467,6 +626,61 @@ class Update(unittest.TestCase):
                     self.assertEqual(args[args.index("--limit") + 1], limit)
         play = yaml.safe_load((ROOT / "playbooks/guest-update.yml").read_text())[-1]
         self.assertEqual(play["hosts"], "guests:database:apps")
+
+    def test_a_needed_reboot_reaches_the_summary(self):
+        tasks = yaml.safe_load((ROOT / "roles/guest/tasks/update.yml").read_text())
+        report = [t for t in tasks if "guest_update_report_dir" in yaml.safe_dump(t)]
+        self.assertEqual([next(iter(t.keys() & {"ansible.builtin.file", "ansible.builtin.copy"})) for t in report],
+                         ["ansible.builtin.file", "ansible.builtin.copy"])
+        with tempfile.TemporaryDirectory() as d:
+            # The role's own task, run on this machine for two hosts: one needs a reboot, one does not.
+            Path(d, "hosts").write_text("db ansible_connection=local\nvault ansible_connection=local\n")
+            play = [{"hosts": "all", "gather_facts": False, "tasks": [
+                {"ansible.builtin.set_fact": {"_guest_reboot": {"stat": {"exists": "{{ inventory_hostname == 'db' }}"}}}},
+                *report]}]
+            Path(d, "p.yml").write_text(yaml.safe_dump(play))
+            r = subprocess.run(["ansible-playbook", "-i", str(Path(d, "hosts")), str(Path(d, "p.yml")), "-e",
+                                f"guest_update_report_dir={d}/reboot-required", "-e", "ansible_python_interpreter=" + sys.executable],
+                               env=child_env({"ANSIBLE_NOCOLOR": "1"}), capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sorted(p.name for p in Path(d, "reboot-required").iterdir()), ["db"])
+        for name in GUEST_WORKFLOWS:
+            steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
+            summary = next(s for s in steps if "GITHUB_STEP_SUMMARY" in s.get("run", ""))
+            self.assertEqual(summary["if"], "always() && inputs.mode == 'update'")
+            self.assertGreater(steps.index(summary), steps.index(step_named(name, "ansible-playbook")))
+            self.assertIn('report=(-e "guest_update_report_dir=$RUNNER_TEMP/reboot-required")', step_named(name, "ansible-playbook")["run"])
+            for found, want in (([], "No host reported a pending reboot.\n"),
+                                (["db", "vault"], "- db needs a reboot (/var/run/reboot-required); nothing rebooted it.\n"
+                                                  "- vault needs a reboot (/var/run/reboot-required); nothing rebooted it.\n")):
+                with self.subTest(name=name, found=found), tempfile.TemporaryDirectory() as d:
+                    Path(d, "reboot-required").mkdir()
+                    for h in found:
+                        Path(d, "reboot-required", h).write_text("reboot-required\n")
+                    r = bash(summary["run"], {"RUNNER_TEMP": d, "GITHUB_STEP_SUMMARY": str(Path(d, "summary"))}, d)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(Path(d, "summary").read_text(), "### Update\n" + want)
+
+
+def walk_tasks(doc):
+    for t in doc if isinstance(doc, list) else []:
+        if isinstance(t, dict):
+            yield t
+            for k in ("tasks", "pre_tasks", "roles", "block", "rescue", "always"):
+                yield from walk_tasks(t.get(k))
+
+
+def inventory_render(inst, host, expression):
+    """A Jinja expression as Ansible renders it for one host of the instance's inventory."""
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d, "out")
+        play = [{"hosts": host, "gather_facts": False, "connection": "local", "tasks": [
+            {"ansible.builtin.copy": {"dest": str(out), "content": expression}, "delegate_to": "localhost"}]}]
+        Path(d, "p.yml").write_text(yaml.safe_dump(play))
+        r = subprocess.run(["ansible-playbook", "-i", str(inst / "inventory/hosts.yml"), str(Path(d, "p.yml"))],
+                           env=child_env({"ANSIBLE_NOCOLOR": "1"}), capture_output=True, text=True, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return out.read_text()
 
 
 def ansible_render(expressions, extra_files, play_vars=None):

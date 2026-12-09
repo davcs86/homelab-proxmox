@@ -170,6 +170,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -351,6 +352,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -624,7 +626,7 @@ jobs:
           }
           dir="$RUNNER_TEMP/first-contact"
           install -d -m 0700 "$dir"
-          python3 ../home/scripts/guest-facts.py "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > "$dir/facts"
+          python3 ../home/scripts/guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > "$dir/facts"
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$dir/resources.json"
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
             --resources "$dir/resources.json" --addresses "$RUNNER_TEMP/addresses.json" "$TARGET" > "$dir/where.txt"
@@ -634,7 +636,7 @@ jobs:
           alias="$(sed -n 's/^alias=//p' "$dir/facts")"
           # The public values tailnet_host would use for this host, as Ansible resolves them from the inventory.
           args="$(python3 -c 'import json, sys; print(json.dumps({"dest": sys.argv[1], "mode": "0600", "content": sys.argv[2]}))' \
-            "$dir/inventory.json" '{{ {"deploy_user": deploy_user, "admin_user": admin_user, "admin_keys": admin_ssh_public_keys,
+            "$dir/inventory.json" '{{ {"deploy_user": deploy_user, "admin_keys": admin_ssh_public_keys,
             "login_server": "https://" ~ headscale_hostname, "deploy_key": deploy_authorized_key | default(deploy_ssh_public_key),
             "tailscale_version": tailscale_package_version} | to_json }}')"
           ansible "${alias:-localhost}" -c local -e @playbooks/group_vars/all/versions.yml -m ansible.builtin.copy -a "$args"
@@ -682,6 +684,7 @@ jobs:
         id: guard
         if: always()
         run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
           bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"

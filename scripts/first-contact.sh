@@ -17,14 +17,14 @@ KEY = r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) AAAA[A-Za-z0-9+/]+={
 try:
     c = json.load(open(sys.argv[1]))
     fields = [c["site"], c["guest"], c["kind"], c["vmid"], c["tailnet_name"], c["deploy_user"], c["deploy_key"],
-              c["admin_user"], c["tailscale_version"], c["login_server"]]
+              c["tailscale_version"], c["login_server"]]
     admin = c["admin_keys"]
 except (OSError, ValueError, KeyError, TypeError) as e:
     sys.exit(f"first-contact: contact.json is unreadable ({type(e).__name__}); nothing ran")
-site, guest, kind, vmid, name, duser, dkey, auser, version, login = fields
+site, guest, kind, vmid, name, duser, dkey, version, login = fields
 ok = [site == sys.argv[2], guest == sys.argv[3], re.fullmatch(NAME, site), re.fullmatch(NAME, guest), kind in ("lxc", "vm"),
       type(vmid) is int and vmid > 0, isinstance(name, str) and re.fullmatch(NAME, name),
-      all(isinstance(u, str) and re.fullmatch(USER, u) for u in (duser, auser)),
+      isinstance(duser, str) and re.fullmatch(USER, duser) and duser != "root",
       isinstance(admin, list) and len(admin) > 0 and all(isinstance(k, str) and re.fullmatch(KEY, k) for k in [dkey, *admin]),
       isinstance(version, str) and re.fullmatch(r"[0-9]+(\.[0-9]+)*", version),
       isinstance(login, str) and re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*", login)]
@@ -35,16 +35,17 @@ PY
 )"
 mapfile -t v <<< "$values"
 guest="${v[1]}" kind="${v[2]}" vmid="${v[3]}"
-guest_args=("${v[4]}" "${v[5]}" "${v[6]}" "${v[7]}" "${v[8]}" "${v[9]}" "${v[@]:10}")
+guest_args=("${v[4]}" "${v[5]}" "${v[6]}" "${v[7]}" "${v[8]}" "${v[@]:9}")
 log() { echo "first contact $guest: $*"; }
 
 # Runs inside the guest as root: bash -c "<this function>; in_guest \"\$@\"" with the join key, if any, on stdin.
 in_guest() {
   set -euo pipefail
   umask 022
-  local name="$1" duser="$2" dkey="$3" auser="$4" version="$5" login="$6"
-  shift 6
-  local key p updated="" missing=() state="" f rc
+  local name="$1" duser="$2" dkey="$3" version="$4" login="$5"
+  shift 5
+  local key p updated="" missing=() state="" f rc home want line="$duser ALL=(ALL:ALL) NOPASSWD: ALL"
+  [ "$duser" != root ] || { echo "the deploy user may not be root"; return 1; }
   key="$(cat)"
   export DEBIAN_FRONTEND=noninteractive
   # shellcheck source=/dev/null
@@ -78,35 +79,29 @@ in_guest() {
   apt-mark hold tailscale > /dev/null
   systemctl enable --now tailscaled
 
-  account() {  # <user> <extra group or ""> <sudoers file> <key>...
-    local u="$1" group="$2" file="$3" home want line="$1 ALL=(ALL:ALL) NOPASSWD: ALL"
-    shift 3
-    if ! getent passwd "$u" > /dev/null; then
-      useradd -m -s /bin/bash "$u"
-      echo "created $u"
-    fi
-    [ -z "$group" ] || usermod -aG "$group" "$u"
-    home="$(getent passwd "$u" | cut -d: -f6)"
-    install -d -m 0700 "$home/.ssh"
-    chown "$u:" "$home/.ssh"
-    want="$(printf '%s\n' "$@")"
-    if [ "$(cat "$home/.ssh/authorized_keys" 2>/dev/null || true)" != "$want" ]; then
-      printf '%s\n' "$@" > "$home/.ssh/authorized_keys.tmp"
-      chmod 0600 "$home/.ssh/authorized_keys.tmp"
-      chown "$u:" "$home/.ssh/authorized_keys.tmp"
-      mv "$home/.ssh/authorized_keys.tmp" "$home/.ssh/authorized_keys"
-      echo "authorised $# key(s) for $u"
-    fi
-    if [ "$(cat "/etc/sudoers.d/$file" 2>/dev/null || true)" != "$line" ]; then
-      printf '%s\n' "$line" > "/etc/sudoers.d/.$file.tmp"
-      chmod 0440 "/etc/sudoers.d/.$file.tmp"
-      visudo -cf "/etc/sudoers.d/.$file.tmp" > /dev/null
-      mv "/etc/sudoers.d/.$file.tmp" "/etc/sudoers.d/$file"
-      echo "sudo for $u"
-    fi
-  }
-  account "$duser" "" 20-deploy "$dkey"
-  account "$auser" sudo 10-admin "$@"
+  # Only the deploy user, with its key and the admin keys; tailnet_host's converge makes the admin user later.
+  if ! getent passwd "$duser" > /dev/null; then
+    useradd -m -s /bin/bash "$duser"
+    echo "created $duser"
+  fi
+  home="$(getent passwd "$duser" | cut -d: -f6)"
+  install -d -m 0700 "$home/.ssh"
+  chown "$duser:" "$home/.ssh"
+  want="$(printf '%s\n' "$dkey" "$@")"
+  if [ "$(cat "$home/.ssh/authorized_keys" 2>/dev/null || true)" != "$want" ]; then
+    printf '%s\n' "$want" > "$home/.ssh/authorized_keys.tmp"
+    chmod 0600 "$home/.ssh/authorized_keys.tmp"
+    chown "$duser:" "$home/.ssh/authorized_keys.tmp"
+    mv "$home/.ssh/authorized_keys.tmp" "$home/.ssh/authorized_keys"
+    echo "authorised $(($# + 1)) key(s) for $duser"
+  fi
+  if [ "$(cat /etc/sudoers.d/20-deploy 2>/dev/null || true)" != "$line" ]; then
+    printf '%s\n' "$line" > /etc/sudoers.d/.20-deploy.tmp
+    chmod 0440 /etc/sudoers.d/.20-deploy.tmp
+    visudo -cf /etc/sudoers.d/.20-deploy.tmp > /dev/null
+    mv /etc/sudoers.d/.20-deploy.tmp /etc/sudoers.d/20-deploy
+    echo "sudo for $duser"
+  fi
   [ -s /etc/ssh/ssh_host_ed25519_key.pub ] || ssh-keygen -A > /dev/null
 
   for _ in $(seq 1 30); do
