@@ -6,7 +6,7 @@ set -euo pipefail
 [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ "${3:---check}" = --check ] \
   || { echo "usage: root-only.sh <site-file.json> <guest> [--check]" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
-exec python3 - "$here" "$@" <<'PY'
+exec python3 -I - "$here" "$@" <<'PY'
 import fcntl
 import importlib.util
 import json

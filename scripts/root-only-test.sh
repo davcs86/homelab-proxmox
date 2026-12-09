@@ -14,6 +14,7 @@ PATHS=(/etc/pve/lxc /run/lock/lxc)
 for p in "${PATHS[@]}"; do
   grep -qF "$p" "$script" || fail "root-only.sh uses $p" "not found in the script"
 done
+grep -q '^exec python3 -I - ' "$script" || fail "root-only.sh runs its Python isolated (python3 -I)" "not found in the script"
 sed_args=()
 for p in "${PATHS[@]}"; do sed_args+=(-e "s#$p#$work/root$p#g"); done
 # The layout the workflows ship: scripts/root-only.sh beside compat-check.py, schemas/site.schema.json above.

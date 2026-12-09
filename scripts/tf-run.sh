@@ -16,7 +16,7 @@ usage() { echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] | apply
 
 # ---- On the host, as root: $1 is the unpacked bundle; stdout is a tar of the outputs (log, rc and the command's files).
 NAME='^[a-z0-9][a-z0-9-]*$'
-fail() { echo "tf-run: $*"; exit 1; }
+fail() { echo "tf-run: $*" >&2; exit 1; }  # stderr: a failure inside $(...) still reaches the log
 
 snapshot() {
   local ds

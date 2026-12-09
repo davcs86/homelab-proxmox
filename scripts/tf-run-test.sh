@@ -190,8 +190,9 @@ elif [ -e "$TF_RUN_OUT/plan.sha256" ] || [ -e "$state/plan.tfplan" ] || ! grep -
   fail "a failed plan fails, saves nothing and says so" "$out"
 else pass "a failed plan fails, saves nothing and says so"; fi
 for sub in state-list init; do
-  if FAIL_TF="$sub" tf example state-list < /dev/null > /dev/null 2>&1; then fail "a failed $sub fails state-list" "exit 0"
-  else pass "a failed $sub fails state-list"; fi
+  if out="$(FAIL_TF="$sub" tf example state-list < /dev/null 2>&1)"; then fail "a failed $sub fails state-list" "exit 0"
+  elif ! grep -q "tf-run: terraform ${sub/-/ } failed" <<< "$out"; then fail "a failed $sub fails state-list and says so" "$out"
+  else pass "a failed $sub fails state-list and says so"; fi
   if FAIL_TF="$sub" tf example plan < /dev/null > /dev/null 2>&1; then fail "a failed $sub fails the plan" "exit 0"
   elif grep -q 'terraform plan' "$TFLOG"; then fail "a failed $sub fails the plan" "terraform plan ran"
   else pass "a failed $sub fails the plan"; fi
