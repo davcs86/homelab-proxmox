@@ -4,6 +4,7 @@ caller pins, the platform at the commit the caller's platform callers pin), the 
 that changes nothing, shared roles that come from the platform, and home-check, which holds no secret and runs
 compat-check.py with the platform's tags. Needs the platform checked out beside this repository."""
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,8 @@ HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": (
         "home-guest.yml": ("guest", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
+UPGRADE = "home-proxmox-upgrade.yml"
+BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -107,20 +110,21 @@ FINGERPRINT = "../home/scripts/root-fingerprint.sh"
 COMPARE_IF = "always() && steps.before.outcome == 'success'"
 
 
-def fingerprint_problems(steps, wrapped):
+def fingerprint_problems(steps, wrapped, after="compare"):
     """What is missing for the root-access fingerprint to wrap the first step whose run contains `wrapped` (a play or a
-    terraform command): a `before` save ahead of it, and a compare after it that runs even when it failed."""
+    terraform command): a `before` save ahead of it, and a compare (the upgrade: a report) after it that runs even when
+    it failed."""
     runs = [s.get("run", "") for s in steps]
     at = next((i for i, r in enumerate(runs) if wrapped in r), None)
     if at is None:
         return [f"no step runs {wrapped!r}"]
     saves = [i for i, r in enumerate(runs) if f"bash -s save < {FINGERPRINT}" in r]
-    compares = [i for i, r in enumerate(runs) if f"bash -s compare < {FINGERPRINT}" in r]
+    compares = [i for i, r in enumerate(runs) if f"bash -s {after} < {FINGERPRINT}" in r]
     out = []
     if not any(i < at and steps[i].get("id") == "before" for i in saves):
         out.append("no step with id before saves the fingerprint ahead of it")
     if not any(i > at and steps[i].get("if") == COMPARE_IF for i in compares):
-        out.append(f"no step after it compares the fingerprint with if: {COMPARE_IF}")
+        out.append(f"no step after it {'compares' if after == 'compare' else 'reports'} the fingerprint with if: {COMPARE_IF}")
     return out
 
 
@@ -151,7 +155,7 @@ class Fingerprint(unittest.TestCase):
 
 class Trees(unittest.TestCase):
     def test_there_are_three_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, CHECK_WF, FACTS_WF]))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
         for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -287,10 +291,139 @@ class Mode(unittest.TestCase):
         self.assertEqual(set(found), set(PROBES))
 
 
+UPGRADE_INPUTS = "The site has a site file, and kernel is empty or the typed upgrade kernel"
+FAKE_SSH = """#!/bin/sh
+n=$(($(cat "$D/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$D/n"
+printf '%s\\n' "$*" >> "$D/ssh.args"
+cat > "$D/stdin.$n"
+printf '%s\\n' "$SSH_SAYS"
+exit "${SSH_RC:-0}"
+"""
+
+
+class Upgrade(unittest.TestCase):
+    """proxmox-upgrade (spec 5.4): the owner's act, approved in the node's environment; a root-access difference is
+    reported in the summary, never latched, and does not fail the run."""
+
+    def setUp(self):
+        self.doc, self.job, self.steps = workflow(UPGRADE), job(UPGRADE), job(UPGRADE)["steps"]
+
+    def run_step(self, title, env, hosts="pve-a pve-b"):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for sub in ("bin", "platform", "home", "tmp"):
+            (d / sub).mkdir()
+        (d / "home/scripts").symlink_to(ROOT / "scripts")
+        (d / "bin/ssh").write_text(FAKE_SSH)
+        (d / "bin/ssh").chmod(0o755)
+        (d / "tmp/addresses.json").write_text('{"proxmox_host_addresses": {"pve-a": "100.64.0.1", "pve-b": "100.64.0.2"}}')
+        (d / "summary").write_text("")
+        s = step(UPGRADE, title)
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d / "platform",
+                           env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "HOSTS": hosts,
+                                          "RUNNER_TEMP": str(d / "tmp"), "GITHUB_STEP_SUMMARY": str(d / "summary"),
+                                          "PLATFORM_INSTANCE_DIR": "../inst", **env}),
+                           capture_output=True, text=True, check=False)
+        calls = (d / "ssh.args").read_text().splitlines() if (d / "ssh.args").exists() else []
+        return r, calls, d
+
+    def test_it_is_called_with_site_kernel_and_the_platform_pin(self):
+        self.assertEqual(set(self.doc[True]), {"workflow_call"})
+        call = self.doc[True]["workflow_call"]
+        self.assertEqual(set(call), {"inputs"})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
+                         {"instance_path": ("string", False, "."), "site": ("string", True, None),
+                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
+                          "kernel": ("string", False, "")})
+        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+        self.assertNotIn("concurrency", self.doc)
+
+    def test_the_node_environment_and_concurrency_three_trees(self):
+        j = self.job
+        self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}")
+        self.assertEqual(j["concurrency"], {"group": "proxmox-${{ inputs.site }}", "cancel-in-progress": False})
+        self.assertEqual(j["defaults"], {"run": {"working-directory": "platform"}})
+        self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
+        checkouts = [self.steps[i] for i in (0, 1, 3)]
+        self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
+        self.assertEqual([s["with"] for s in checkouts], [{"persist-credentials": False}, TREES[1], TREES[2]])
+        self.assertEqual([s.get("uses") for s in self.steps].count(CHECKOUT), 3)
+        self.assertEqual((self.steps[2]["name"], self.steps[2]["working-directory"]), (PIN_STEP, "."))
+        self.assertEqual([s["uses"] for s in self.steps if str(s.get("uses", "")).startswith("./")], ["./platform/.github/actions/setup"])
+
+    def test_only_the_nodes_keys_and_inputs_through_env(self):
+        text = (WF / UPGRADE).read_text()
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"NODE_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
+        for s in self.steps:
+            self.assertNotIn("${{", s.get("run", ""))
+        self.assertIn('scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey', text)
+        self.assertEqual(self.steps[-1], {"name": "Leave tailnet", "if": "always()", "run": "scripts/runner-tailnet.sh down"})
+
+    def test_the_inputs_are_checked_before_any_secret(self):
+        titles = [s.get("name", s.get("uses")) for s in self.steps]
+        first_secret = next(i for i, s in enumerate(self.steps) if "secrets." in yaml.safe_dump(s))
+        self.assertLess(titles.index(UPGRADE_INPUTS), first_secret)
+        s = step(UPGRADE, UPGRADE_INPUTS)
+        self.assertEqual(s["env"], {"SITE": "${{ inputs.site }}", "KERNEL": "${{ inputs.kernel }}"})
+        for site, kernel, rc in (("example", "", 0), ("example", "upgrade kernel", 0), ("example", "Upgrade kernel", 1),
+                                 ("example", "yes", 1), ("example", "upgrade kernel\n", 1), ("Example", "", 1),
+                                 ("../x", "", 1), ("missing", "", 1)):
+            with self.subTest(site=site, kernel=kernel), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "inst/nodes").mkdir(parents=True)
+                (Path(d) / "inst/nodes/example.yml").write_text("site: example\n")
+                (Path(d) / "platform").mkdir()
+                r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=Path(d) / "platform",
+                                   env=child_env({"SITE": site, "KERNEL": kernel, "PLATFORM_INSTANCE_DIR": "../inst"}),
+                                   capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertEqual("nothing ran" in r.stdout, rc != 0)
+
+    def test_the_fingerprint_wraps_the_upgrade_and_reports_never_latching(self):
+        self.assertEqual(fingerprint_problems(self.steps, "../home/scripts/host-upgrade.sh", after="report"), [])
+        self.assertNotIn("bash -s compare", (WF / UPGRADE).read_text())
+        self.assertEqual(fingerprint_problems(self.steps, "../home/scripts/host-upgrade.sh"),
+                         [f"no step after it compares the fingerprint with if: {COMPARE_IF}"])
+
+    def test_the_kernel_input_reaches_a_host_only_as_the_kernel_flag(self):
+        title = next(s["name"] for s in self.steps if "host-upgrade.sh" in s.get("run", ""))
+        self.assertEqual(step(UPGRADE, title)["env"]["KERNEL"], "${{ inputs.kernel }}")
+        for kernel, tail in (("", "sudo bash -s --"), ("upgrade kernel", "sudo bash -s -- --kernel")):
+            with self.subTest(kernel=kernel):
+                r, calls, d = self.run_step(title, {"KERNEL": kernel, "SSH_SAYS": "pve-manager 9.0.10 -> 9.1.2"})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(calls[0].endswith(f"homelab@100.64.0.1 {tail}") and calls[1].endswith(f"homelab@100.64.0.2 {tail}"), calls)
+                self.assertIn("StrictHostKeyChecking=yes", calls[0])
+                self.assertEqual((d / "stdin.1").read_text(), (ROOT / "scripts/host-upgrade.sh").read_text())
+                self.assertIn("pve-manager 9.0.10 -> 9.1.2", (d / "summary").read_text())
+
+    def test_a_refused_host_stops_the_run_before_the_next(self):
+        title = next(s["name"] for s in self.steps if "host-upgrade.sh" in s.get("run", ""))
+        r, calls, d = self.run_step(title, {"KERNEL": "", "SSH_RC": "1", "SSH_SAYS": "refused: a kernel change"})
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("refused: a kernel change", (d / "summary").read_text())
+
+    def test_a_root_access_difference_is_reported_and_the_run_passes(self):
+        s = next(s for s in self.steps if f"bash -s report < {FINGERPRINT}" in s.get("run", ""))
+        said = "root access changed (reported, not latched):\n  sshd.permitrootlogin"
+        r, calls, d = self.run_step(s["name"], {"SSH_SAYS": said})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("::warning::", r.stdout)
+        self.assertIn("sshd.permitrootlogin", (d / "summary").read_text())
+        self.assertEqual((d / "stdin.1").read_text(), (ROOT / "scripts/root-fingerprint.sh").read_text())
+        r, _, _ = self.run_step(s["name"], {"SSH_SAYS": "root access unchanged"})
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("::warning::", r.stdout)
+        r, _, _ = self.run_step(s["name"], {"SSH_SAYS": "no saved fingerprint", "SSH_RC": "2"})
+        self.assertEqual(r.returncode, 1)
+
+
 class PlatformPin(unittest.TestCase):
     def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
         sha = "a" * 40
-        for name, s in [(n, step(n, PIN_STEP)) for n in (*HOME, PROXMOX, CHECK_WF)] + [
+        for name, s in [(n, step(n, PIN_STEP)) for n in (*HOME, PROXMOX, UPGRADE, BUMP, CHECK_WF)] + [
                 (f"{n} {j}", next(x for x in steps if x.get("name") == PIN_STEP)) for n, j, steps in terraform_jobs()]:
             self.assertEqual(s["env"], {"REPO": "${{ inputs.platform_repository }}", "REF": "${{ inputs.platform_ref }}"})
             cases = (("o/platform", sha, 0), ("o/platform", "c" * 64, 0), ("o/platform", "main", 1), ("o/platform", "v1.2.3", 1),

@@ -1,0 +1,159 @@
+---
+name: home-proxmox-upgrade
+
+# The owner's upgrade of one site's Proxmox hosts' packages (spec 5.4): plain commands over SSH, never Ansible. The root-access
+# fingerprint before and after goes into the summary; as the owner's own act, a difference is reported, never latched.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      site:
+        description: The site, nodes/<site>.yml in the instance; its environment proxmox-<site> holds NODE_SSH_KEY and SOPS_AGE_SSH_PRIVATE_KEY
+        type: string
+        required: true
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+      kernel:
+        description: Empty, or the typed "upgrade kernel" to allow a kernel change
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    environment: proxmox-${{ inputs.site }}
+    concurrency:
+      group: proxmox-${{ inputs.site }}
+      cancel-in-progress: false
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        working-directory: .
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The site has a site file, and kernel is empty or the typed upgrade kernel
+        env:
+          SITE: ${{ inputs.site }}
+          KERNEL: ${{ inputs.kernel }}
+        run: |
+          [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
+          case "$KERNEL" in ""|"upgrade kernel") ;; *) echo "::error::kernel is not empty or upgrade kernel; nothing ran."; exit 1 ;; esac
+          test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+      - name: Credentials (files only, never echoed)
+        env:
+          NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - name: The site's hosts
+        id: site
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, yaml
+          site = yaml.safe_load(open(sys.argv[1]))
+          hosts = [site["host"]] if site["kind"] == "standalone" else [m["name"] for m in site["members"]]
+          print("hosts=" + " ".join(hosts))
+          PY
+      - name: Join the tailnet as an ephemeral tag:ci-<site> node, and the hosts' addresses
+        env:
+          SITE: ${{ inputs.site }}
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "${HOSTS%% *}"
+          addresses='{}'
+          for h in $HOSTS; do
+            ip="$(sudo tailscale ip -4 "$h")"
+            [ -n "$ip" ] || { echo "::error::$h is not visible on the tailnet"; exit 1; }
+            addresses="$(jq -c --arg h "$h" --arg ip "$ip" '. + {($h): $ip}' <<< "$addresses")"
+          done
+          jq -n --argjson a "$addresses" '{proxmox_host_addresses: $a}' > "$RUNNER_TEMP/addresses.json"
+      - name: Root-access fingerprint before
+        id: before
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$ip" sudo bash -s save < ../home/scripts/root-fingerprint.sh
+          done
+      - name: Upgrade each host's packages; a refused or failed host stops the run before the next
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+          KERNEL: ${{ inputs.kernel }}
+        run: |
+          allow=(); [ "$KERNEL" != "upgrade kernel" ] || allow=(--kernel)
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            { echo "### $h: packages"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            rc=0
+            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$ip" sudo bash -s -- "${allow[@]}" < ../home/scripts/host-upgrade.sh | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            [ "$rc" = 0 ] || { echo "::error::$h: the upgrade was refused or failed (see the summary); later hosts were not touched"; exit 1; }
+          done
+      - name: Root-access fingerprint after (even when an upgrade failed); a difference is reported, never latched
+        if: always() && steps.before.outcome == 'success'
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          rc=0
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            { echo "### $h: root-access fingerprint"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            out="$(ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$ip" sudo bash -s report < ../home/scripts/root-fingerprint.sh)" || { echo "::error::$h: no fingerprint report"; rc=1; }
+            printf '%s\n' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            if grep -q '^root access changed' <<< "$out"; then
+              echo "::warning::root access on $h changed during the upgrade (reported in the summary, not latched)"
+            fi
+          done
+          exit "$rc"
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down
