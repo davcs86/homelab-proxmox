@@ -51,11 +51,13 @@
       - item.type | default('') in pve_host_storage_options
       - item | list | difference(pve_host_storage_options[item.type] | default([])) | length == 0
       - _paths | reject('match', pve_host_host_path_pattern) | list | length == 0
+      - item.options is not defined or item.options | string is match(pve_host_nfs_options_pattern)
       - item.values() | map('string') | select('search', '[\r\n]') | list | length == 0
     fail_msg: >-
       storage {{ item.storage }} in nodes/{{ pve_site }}.yml: its type must be one of {{ pve_host_storage_options | list | join(', ') }},
       its options among {{ pve_host_storage_options[item.type] | default([]) | join(', ') }}, its
-      {{ pve_host_storage_path_options | join(', ') }} absolute and normalised, neither / nor under root's home or /etc
+      {{ pve_host_storage_path_options | join(', ') }} absolute and normalised, neither / nor one of
+      {{ pve_host_path_floor | map('regex_replace', '^', '/') | join(', ') }} or under it, and its NFS options plain
     quiet: true
   vars:
     _paths: "{{ pve_host_storage_path_options | select('in', item) | map('extract', item) | map('string') | list }}"
@@ -76,6 +78,14 @@
   loop: "{{ pve_host_site.backup_jobs | default([]) }}"
   loop_control:
     label: "{{ item.id }}"
+
+- name: Host paths come only from the site's data_roots
+  ansible.builtin.assert:
+    that: _findings | length == 0
+    fail_msg: "nodes/{{ pve_site }}.yml: {{ _findings | join('; ') }}"
+    quiet: true
+  vars:
+    _findings: "{{ pve_host_site | pve_host_host_path_findings(pve_host_host_path_pattern, pve_host_bind_pattern) }}"
 
 - name: The guests' storages are storage ids (they become ACL paths)
   ansible.builtin.assert:

@@ -27,6 +27,8 @@ COMPAT = ROOT / "compat.yml"
 CHECK = ROOT / "scripts/compat-check.py"
 REPO = "o/homelab-platform"
 HOME_CALL = "o/homelab-proxmox/.github/workflows/home-check.yml@" + "e" * 40
+FLOOR = ["/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
+         "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve"]
 VM_OPTIONS = {"cpu": "host", "agent": True, "scsihw": "virtio-scsi-single", "ostype": "l26", "serial0": "socket", "vga": "serial0"}
 
 
@@ -114,6 +116,8 @@ class Schema(unittest.TestCase):
                    "bind://:/srv", "bind:/.:/srv", "bind://etc:/srv", "bind:/./etc:/srv", "bind:/tank/.:/s", "bind:/tank/..:/s",
                    "bind:/tank/:/srv", "bind:/tank//media:/srv", "bind:/tank:/srv/", "bind:/tank:/srv/./x", "bind:/tank:/srv/../x",
                    "bind:/tank://srv", "bind:/tank:/", "bind:/tank:srv"]
+        bad_lxc += [f"bind:{p}{tail}:/srv" for p in FLOOR for tail in ("", "/x")]
+        lxc += ["bind:/usrx:/srv", "bind:/var/lib/homelabx:/srv", "bind:/libx:/srv"]
         for items, ok in [([i], True) for i in lxc] + [([i], False) for i in bad_lxc] + [(["tun", "tun"], False)]:
             doc = example()
             guest(doc, "db")["root_only"] = items
@@ -242,21 +246,44 @@ class Schema(unittest.TestCase):
             with self.subTest(change=change):
                 self.assert_fails(doc, word)
 
-    def test_storage_paths_are_absolute_normalised_and_away_from_etc_and_roots_home(self):
-        for bad in ("/", "/etc", "/etc/pve", "/etc/pve/priv", "/root", "/root/x", "srv/x", "/srv//x", "/srv/./x", "/srv/../etc",
-                    "/srv/x/", "/srv/x y"):
-            for key in ("path", "export"):
-                doc = example()
-                doc["storage"].append({"storage": "nas", "type": "nfs", "server": "nas.example.com", "export": "/export/pve",
-                                       "path": "/mnt/pve/nas", key: bad})
-                with self.subTest(key=key, bad=bad):
-                    self.assert_fails(doc, key)
+    def test_a_dir_path_is_absolute_normalised_and_above_the_floor(self):
+        for bad in ["/", "srv/x", "/srv//x", "/srv/./x", "/srv/../etc", "/srv/x/", "/srv/x y"] + [p + tail for p in FLOOR for tail in ("", "/x")]:
+            doc = example()
+            doc["storage"].append({"storage": "data", "type": "dir", "path": bad})
+            with self.subTest(bad=bad):
+                self.assert_fails(doc, "path")
+
+    def test_an_nfs_path_is_under_mnt_pve_and_its_export_absolute_and_normalised(self):
+        nas = {"storage": "nas", "type": "nfs", "server": "nas.example.com", "export": "/export/pve", "path": "/mnt/pve/nas"}
+        for key, bad in [("path", p) for p in ("/srv/nas", "/mnt/pve", "/mnt/pve/nas/x", "/mnt/pve/../nas")] + \
+                        [("export", p) for p in ("/", "export", "/export//pve", "/export/../pve", "/export/pve/")]:
+            doc = example()
+            doc["storage"].append(nas | {key: bad})
+            with self.subTest(key=key, bad=bad):
+                self.assert_fails(doc, key)
         doc = example()
-        doc["storage"] += [{"storage": "nas", "type": "nfs", "server": "192.0.2.10", "export": "/export/pve", "path": "/mnt/pve/nas",
-                            "options": "vers=4.2", "content": "backup"},
-                           {"storage": "data", "type": "dir", "path": "/rootless/data", "content": "backup,iso"}]
-        doc["storage"][0]["mountpoint"] = "/rpool/data"
+        doc["storage"].append(nas | {"options": "vers=4.2"})
+        doc["storage"].append({k: v for k, v in nas.items() if k != "path"} | {"storage": "nas2"})
         self.assertEqual([e.message for e in errors(doc)], [])
+        doc["storage"][-1]["options"] = "vers=4.2 x"
+        self.assert_fails(doc, "options")
+
+    def test_a_zfspool_takes_no_mountpoint(self):
+        doc = example()
+        doc["storage"][0]["mountpoint"] = "/rpool/data"
+        self.assert_fails(doc, "'mountpoint' is not one of")
+
+    def test_data_roots_are_directories_above_the_floor(self):
+        for roots in (["/tank"], ["/tank", "/mnt/data"], ["/srv/pve"], ["/usrx"], ["/var/lib/homelab-data"]):
+            doc = example() | {"data_roots": roots}
+            with self.subTest(roots=roots):
+                self.assertEqual([e.message for e in errors(doc)], [])
+        bad = [["/"], [], ["tank"], ["/tank/"], ["/tank/../etc"], ["/tank//x"], ["/tank", "/tank"]]
+        bad += [[p + tail] for p in FLOOR for tail in ("", "/x")]
+        for roots in bad:
+            doc = example() | {"data_roots": roots}
+            with self.subTest(roots=roots):
+                self.assert_fails(doc, "data_roots")
 
     def test_heartbeat_holds_todays_values(self):
         for change, ok in (({}, True), ({"edge_ip": "10.0.0.1"}, False), ({"interval": 5}, False), ({"pools": []}, False),
@@ -412,6 +439,37 @@ class CompatCheck(unittest.TestCase):
                 self.site(doc)
                 self.assert_result(self.run_check(), 1, f"nodes/example.yml: {path}: ", word)
         self.site(cluster)
+        self.assert_result(self.run_check(), 0, "nodes/example.yml")
+
+    def test_host_paths_come_only_from_data_roots(self):
+        def change(fn):
+            doc = example()
+            fn(doc)
+            return doc
+
+        def add_storage(entry):
+            return change(lambda d: d["storage"].append(entry))
+
+        nas = {"storage": "nas", "type": "nfs", "server": "192.0.2.10", "export": "/export/pve"}
+        cases = [
+            (add_storage({"storage": "srv", "type": "dir", "path": "/srv/pve"}), "storage/2/path", "'/srv/pve' is not under one of data_roots"),
+            (add_storage({"storage": "t2", "type": "dir", "path": "/tank2/pve"}), "storage/2/path", "data_roots"),
+            (change(lambda d: guest(d, "db")["root_only"].append("bind:/srv/media:/srv/media")), "guests/0/root_only/2",
+             "'/srv/media' is not under one of data_roots"),
+            (change(lambda d: guest(d, "db")["root_only"].append("bind:/mnt/database:/m")), "guests/0/root_only/2", "data_roots"),
+            (add_storage(nas | {"path": "/mnt/pve/other"}), "storage/2/path", "/mnt/pve/nas"),
+            (change(lambda d: d.pop("data_roots")), "storage/1/path", "data_roots"),
+        ]
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        for doc, path, word in cases:
+            with self.subTest(path=path, word=word):
+                self.site(doc)
+                self.assert_result(self.run_check(), 1, f"nodes/example.yml: {path}: ", word)
+        roots = example()["data_roots"]
+        fine = example()
+        fine["storage"] += [{"storage": "root", "type": "dir", "path": roots[0]}, nas, nas | {"storage": "nas2", "path": "/mnt/pve/nas2"}]
+        fine["guests"][0]["root_only"].append(f"bind:{roots[1]}:/m")
+        self.site(fine)
         self.assert_result(self.run_check(), 0, "nodes/example.yml")
 
     def test_nodes_holds_site_files_only(self):

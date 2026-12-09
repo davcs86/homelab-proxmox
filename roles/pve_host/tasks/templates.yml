@@ -21,10 +21,10 @@
       {{ pve_host_site.storage | default([]) | selectattr('content', 'defined') | selectattr('content', 'search', 'images')
          | map(attribute='storage') | list }}
 
-- name: A new template's vmid is free or already that template, its image a cloud image, and a storage holds disks
+- name: A new template's vmid is free or holds a VM of its name, its image a cloud image, and a storage holds disks
   ansible.builtin.assert:
     that:
-      - _vm | length == 0 or (_vm[0].name | default('') == item.name and _vm[0].template | default(0) | int == 1)
+      - _vm | length == 0 or _vm[0].name | default('') == item.name
       - item.image in (pve_host_site.images | default([]) | selectattr('content', 'equalto', 'iso') | map(attribute='name'))
       - _disk_storages | length > 0
     fail_msg: >-
@@ -36,6 +36,39 @@
   loop: "{{ _new }}"
   loop_control:
     label: "{{ item.name }}"
+
+- name: VMs a run stopped before they became templates
+  ansible.builtin.set_fact:
+    _resume: >-
+      {{ _new | selectattr('vmid', 'in', _pve_resources | rejectattr('template', 'equalto', 1) | map(attribute='vmid') | list)
+         | list }}
+
+- name: Their configuration
+  ansible.builtin.command: pvesh get /nodes/{{ _vm.node | quote }}/qemu/{{ item.vmid | int }}/config --output-format json
+  vars:
+    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | first }}"
+  loop: "{{ _resume }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _resume_config
+  check_mode: false
+  changed_when: false
+
+- name: Each is stopped and holds no disk but the imported one and its cloud-init drive
+  ansible.builtin.assert:
+    that:
+      - _vm.status | default('') == 'stopped'
+      - _config | dict2items | map(attribute='key') | select('match', '^(ide|sata|scsi|virtio|efidisk|tpmstate|unused)[0-9]+$')
+        | difference(['scsi0', 'ide2']) | length == 0
+      - _config.ide2 is not defined or _config.ide2 is search('-cloudinit(,|$)')
+    fail_msg: "template {{ item.item.name }}: vmid {{ item.item.vmid }} is running or holds a disk this role did not make"
+    quiet: true
+  vars:
+    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.item.vmid) | first }}"
+    _config: "{{ item.stdout | ansible.builtin.from_json }}"
+  loop: "{{ _resume_config.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
 
 - name: New templates' VMs, their disk imported from the image
   ansible.builtin.command:
@@ -50,11 +83,11 @@
   register: _created
   changed_when: true
 
-# Only a VM made just now: an existing VM that is not a template was refused above.
+# Only a VM made just now, or one checked above as made by an earlier run of this role.
 - name: Made templates
   ansible.builtin.command:
-    cmd: qm template {{ item.item.vmid | int }}
-  loop: "{{ _created.results | selectattr('changed') | list }}"
+    cmd: qm template {{ item.vmid | int }}
+  loop: "{{ _created.results | selectattr('changed') | map(attribute='item') | list + _resume }}"
   loop_control:
-    label: "{{ item.item.name }}"
+    label: "{{ item.name }}"
   changed_when: true

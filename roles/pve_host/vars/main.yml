@@ -22,10 +22,32 @@ pve_host_allowed_privileges:
 pve_host_storage_options:
   dir: [storage, type, content, nodes, disable, path, shared, prune-backups, max-protected-backups, preallocation, format]
   nfs: [storage, type, content, nodes, disable, server, export, path, options, prune-backups, max-protected-backups, preallocation, format]
-  zfspool: [storage, type, content, nodes, disable, pool, sparse, blocksize, mountpoint]
-# Options that are host paths: absolute, normalised, and neither / nor under root's home or /etc.
-pve_host_storage_path_options: [path, export, mountpoint]
-pve_host_host_path_pattern: ^(?!/(root|etc)(/|$))(?!.*/\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$
+  zfspool: [storage, type, content, nodes, disable, pool, sparse, blocksize]
+pve_host_nfs_options_pattern: ^[A-Za-z0-9=.,_-]+$
+# No host path is /, or one of these directories under / (root's home first), or under one; the patterns below are
+# built from it. A dir path or bind host path is also under one of data_roots; an nfs path is /mnt/pve/<storage id>.
+pve_host_path_floor:
+  - root
+  - etc
+  - usr
+  - bin
+  - sbin
+  - lib
+  - lib64
+  - boot
+  - dev
+  - proc
+  - sys
+  - run
+  - var/lib/homelab
+  - var/lib/pve-cluster
+  - var/lib/dpkg
+  - var/lib/apt
+  - var/backups
+  - etc/pve
+pve_host_storage_path_options: [path, export]
+pve_host_host_path_pattern: ^(?!/({{ pve_host_path_floor | join('|') }})(/|$))(?!.*/\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$
+pve_host_bind_pattern: ^bind:(?!/({{ pve_host_path_floor | join('|') }})[/:])(/(?!\.\.?[/:])[^/:\s]+)+:(/(?!\.\.?(/|$))[^/:\s]+)+$
 
 # The options a backup job may set; from Proxmox VE's API schema of POST /cluster/backup.
 pve_host_backup_job_options:
@@ -51,6 +73,11 @@ pve_host_backup_job_options:
   - prune-backups
   - protected
   - repeat-missed
+
+# The storages Terraform's guests use, and local (images, LXC templates, snippets).
+pve_host_guest_storages: >-
+  {{ (pve_host_site.guests | default([]) | selectattr('disks', 'defined') | map(attribute='disks') | flatten
+      | map(attribute='storage') | list + ['local']) | unique | sort }}
 
 pve_host_storage_id_pattern: ^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$
 pve_host_job_id_pattern: ^[A-Za-z][A-Za-z0-9_-]*$

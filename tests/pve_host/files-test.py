@@ -341,7 +341,9 @@ class GrantFindings(unittest.TestCase):
         self.find = load_filters()["pve_host_grant_findings"]
         self.allowed = yaml.safe_load((ROLE / "vars/main.yml").read_text())["pve_host_allowed_privileges"]
 
-    def findings(self, permissions):
+    def findings(self, permissions, base=True):
+        if base:
+            permissions = {"/vms": {"VM.Allocate": 1}, **permissions}
         return self.find(permissions, ["local-zfs"], "localnetwork", self.allowed)
 
     def test_the_granted_paths_and_their_children_pass(self):
@@ -359,7 +361,15 @@ class GrantFindings(unittest.TestCase):
                           "/storage/old (Datastore.Audit)", "/vmsx (VM.Audit)"])
 
     def test_a_privilege_outside_the_allowlist_is_named(self):
-        self.assertEqual(self.findings({"/vms": {"VM.Audit": 1, "VM.Monitor": 1}}), ["/vms: VM.Monitor"])
+        self.assertEqual(self.findings({"/vms": {"VM.Allocate": 1, "VM.Monitor": 1}}), ["/vms: VM.Monitor"])
+
+    def test_without_vm_allocate_on_vms_or_in_another_shape_it_fails(self):
+        missing = "/vms: VM.Allocate missing"
+        self.assertEqual(self.findings({}, base=False), [missing])
+        self.assertEqual(self.findings({"/vms/101": {"VM.Allocate": 1}, "/vms": {"VM.Audit": 1}}, base=False), [missing])
+        for other in ([], [{"path": "/vms", "VM.Allocate": 1}], None, "x"):
+            with self.subTest(other=other):
+                self.assertEqual(self.findings(other, base=False), [f"not a mapping of path to privileges: {type(other).__name__}"])
 
 
 def zfs_task(name):

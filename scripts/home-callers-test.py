@@ -69,6 +69,8 @@ PROBES = {
     (P("packages"), "Tailscale's state"): ("tailscale status --json", None),
     (P("storage"), "Backup jobs"): ("pvesh get /cluster/backup --output-format json", None),
     (P("zfs"), "Kernels Proxmox boots"): ("proxmox-boot-tool kernel list", None),
+    (P("templates"), "Their configuration"):
+        ("pvesh get /nodes/{{ _vm.node | quote }}/qemu/{{ item.vmid | int }}/config --output-format json", None),
 }
 
 

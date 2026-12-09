@@ -8,10 +8,6 @@ pve_host_terraform_host: "{{ pve_host_site.host if pve_host_site.kind == 'standa
 pve_host_heartbeat: >-
   {{ pve_host_site.heartbeat if pve_host_site.kind == 'standalone'
      else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first).heartbeat }}
-# The storages Terraform's guests use, and local (images, LXC templates, snippets).
-pve_host_guest_storages: >-
-  {{ (pve_host_site.guests | default([]) | selectattr('disks', 'defined') | map(attribute='disks') | flatten
-      | map(attribute='storage') | list + ['local']) | unique | sort }}
 
 pve_host_rotate_token: false
 pve_host_config_backup_calendar: "Sun *-*-* 03:30:00"

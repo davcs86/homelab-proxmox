@@ -1,4 +1,5 @@
 """pvesh options from the site file: the arguments of a create or set, and what differs from the current definition."""
+import re
 import shlex
 
 LISTS = {"content", "vmid", "prune-backups"}  # order-free comma lists; the API may return prune-backups as a mapping
@@ -28,10 +29,13 @@ def pve_host_changes(wanted, current, id_key):
 
 def pve_host_grant_findings(permissions, storages, zone, allowed):
     """Each granted path outside /vms, /storage/<storages> and /sdn/zones/<zone> (children included), and each privilege
-    outside allowed: what pvesh get /access/permissions reports that the token must not hold."""
+    outside allowed: what pvesh get /access/permissions reports that the token must not hold. Without VM.Allocate on /vms
+    the output is not what the grants make, so that is a finding too."""
+    if not isinstance(permissions, dict):
+        return [f"not a mapping of path to privileges: {type(permissions).__name__}"]
     roots = ["/vms"] + [f"/storage/{s}" for s in storages] + [f"/sdn/zones/{zone}"]
-    out = []
-    for path, privs in sorted((permissions or {}).items()):
+    out = [] if "VM.Allocate" in (permissions.get("/vms") or {}) else ["/vms: VM.Allocate missing"]
+    for path, privs in sorted(permissions.items()):
         if not privs:
             continue
         if not any(path == r or path.startswith(r + "/") for r in roots):
@@ -40,7 +44,37 @@ def pve_host_grant_findings(permissions, storages, zone, allowed):
     return out
 
 
+def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
+    """data_roots each a host path; a dir storage's path and a bind mount's host path one of them or under it; an nfs
+    storage's path its /mnt/pve/<id>. The same rules as compat-check, for a site value set through the inventory."""
+    roots = [str(r) for r in site.get("data_roots") or []]
+    out = [f"data_roots: {r!r} is not an absolute normalised directory above the path floor"
+           for r in roots if not re.fullmatch(host_path_pattern, r)]
+    roots = [r for r in roots if re.fullmatch(host_path_pattern, r)]
+
+    def outside(path):
+        return not any(path == r or path.startswith(r + "/") for r in roots)
+
+    for s in site.get("storage") or []:
+        sid, path = str(s.get("storage")), s.get("path")
+        if path is None:
+            continue
+        if s.get("type") == "dir" and outside(str(path)):
+            out.append(f"storage {sid}: path {str(path)!r} is not under one of data_roots")
+        if s.get("type") == "nfs" and str(path) != f"/mnt/pve/{sid}":
+            out.append(f"storage {sid}: path {str(path)!r} is not /mnt/pve/{sid}")
+    for g in site.get("guests") or []:
+        for item in map(str, g.get("root_only") or []):
+            if not item.startswith("bind:"):
+                continue
+            if not re.fullmatch(bind_pattern, item):
+                out.append(f"guest {g.get('name')}: {item!r} is not a bind of absolute normalised paths above the path floor")
+            elif outside(item.split(":")[1]):
+                out.append(f"guest {g.get('name')}: bind host path {item.split(':')[1]!r} is not under one of data_roots")
+    return out
+
+
 class FilterModule:
     def filters(self):
         return {"pve_host_args": pve_host_args, "pve_host_changes": pve_host_changes,
-                "pve_host_grant_findings": pve_host_grant_findings}
+                "pve_host_grant_findings": pve_host_grant_findings, "pve_host_host_path_findings": pve_host_host_path_findings}

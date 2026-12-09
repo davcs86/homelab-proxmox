@@ -40,6 +40,13 @@
       "type": "string",
       "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) AAAA[A-Za-z0-9+/]+={0,3}( [^\\n]*)?$"
     },
+    "data_roots": {
+      "description": "The host directories a dir storage's path or an LXC bind mount's host path may be, or be under (compat-check and pve_host's preflight check it); each above path_floor.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/host_path"}
+    },
     "storage": {
       "description": "Proxmox storage definitions, set by Ansible through pvesh on /storage as root: the storage id, an allowed type and that type's allowed options.",
       "type": "array",
@@ -137,10 +144,14 @@
       "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
       "additionalProperties": {"type": ["string", "integer", "boolean"]}
     },
+    "path_floor": {
+      "description": "No host path is one of these or under them; host_path's and root_only_lxc's patterns are built from this list, and roles/pve_host/vars/main.yml holds the same.",
+      "enum": ["/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run", "/var/lib/homelab", "/var/lib/pve-cluster", "/var/lib/dpkg", "/var/lib/apt", "/var/backups", "/etc/pve"]
+    },
     "host_path": {
-      "description": "A host path pvesh hands to root: absolute, normalised, and neither / nor under /etc or root's home.",
+      "description": "A host path pvesh or a bind mount hands to root: absolute, normalised, and neither / nor one of path_floor or under it.",
       "type": "string",
-      "pattern": "^(?!/(root|etc)(/|$))(?!.*/\\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$"
+      "pattern": "^(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve)(/|$))(?!.*/\\.{1,2}(/|$))(/[A-Za-z0-9._-]+)+$"
     },
     "one_line": {"type": "string", "pattern": "^[^\\r\\n]*$"},
     "prune_backups": {"type": "string", "pattern": "^keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+(,keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0-9]+)*$"},
@@ -157,7 +168,6 @@
         "disable": {"type": "boolean"},
         "path": {"$ref": "#/$defs/host_path"},
         "export": {"$ref": "#/$defs/host_path"},
-        "mountpoint": {"$ref": "#/$defs/host_path"},
         "shared": {"type": "boolean"},
         "sparse": {"type": "boolean"},
         "prune-backups": {"$ref": "#/$defs/prune_backups"},
@@ -171,8 +181,8 @@
       },
       "allOf": [
         {"if": {"properties": {"type": {"const": "dir"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "path", "shared", "prune-backups", "max-protected-backups", "preallocation", "format"]}}},
-        {"if": {"properties": {"type": {"const": "nfs"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "server", "export", "path", "options", "prune-backups", "max-protected-backups", "preallocation", "format"]}}},
-        {"if": {"properties": {"type": {"const": "zfspool"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "pool", "sparse", "blocksize", "mountpoint"]}}}
+        {"if": {"properties": {"type": {"const": "nfs"}}}, "then": {"properties": {"path": {"pattern": "^/mnt/pve/[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$"}}, "propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "server", "export", "path", "options", "prune-backups", "max-protected-backups", "preallocation", "format"]}}},
+        {"if": {"properties": {"type": {"const": "zfspool"}}}, "then": {"propertyNames": {"enum": ["storage", "type", "content", "nodes", "disable", "pool", "sparse", "blocksize"]}}}
       ]
     },
     "backup_job": {
@@ -354,13 +364,13 @@
       ]
     },
     "root_only_lxc": {
-      "description": "A bind mount's paths are absolute and normalised (no empty, '.' or '..' segment, no trailing '/'); the host path is not /, /etc, /root or under them.",
+      "description": "A bind mount's paths are absolute and normalised (no empty, '.' or '..' segment, no trailing '/'); the host path is neither / nor one of path_floor or under it, and compat-check requires it under one of data_roots.",
       "anyOf": [
         {"enum": ["tun", "keyctl", "fuse"]},
         {"type": "string", "pattern": "^mount:[a-z0-9]+$"},
         {
           "type": "string",
-          "pattern": "^bind:(?!/(etc|root)[/:])(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
+          "pattern": "^bind:(?!/(root|etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|var/lib/homelab|var/lib/pve-cluster|var/lib/dpkg|var/lib/apt|var/backups|etc/pve)[/:])(/(?!\\.\\.?[/:])[^/:\\s]+)+:(/(?!\\.\\.?(/|$))[^/:\\s]+)+$"
         }
       ]
     },
