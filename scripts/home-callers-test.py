@@ -3,6 +3,7 @@
 caller pins, the platform at the commit the caller's platform callers pin), the mode check before any secret, check mode
 that changes nothing, shared roles that come from the platform, and home-check, which holds no secret and runs
 compat-check.py with the platform's tags. Needs the platform checked out beside this repository."""
+import json
 import re
 import shutil
 import subprocess
@@ -679,6 +680,60 @@ class PlanApply(unittest.TestCase):
         guard = next(s for s in steps if "guard.json" in s.get("run", "") and "sops decrypt" in s.get("run", ""))
         self.assertLess(steps.index(guard), at)
         self.assertEqual(guard["env"]["FIRST_CONTACT"], "${{ inputs.first_contact }}")
+
+
+HOST_KEYS_STEP = "Host keys of adopted guests not yet pinned, read inside each guest (for the summary)"
+EXAMPLE_SITE = ROOT / "examples/instance-home/nodes/example.yml"
+GUEST_KEY = yaml.safe_load(EXAMPLE_SITE.read_text())["ssh_public_key"]  # the example's throwaway key
+KEYS_SSH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$D/ssh.args"
+case "$*" in
+  *"pvesh get /cluster/resources"*) cat "$D/resources.json" ;;
+  *) cat > /dev/null; printf '%s\\n' "$GUEST_KEY" ;;
+esac
+"""
+
+
+class HostKeys(unittest.TestCase):
+    """The apply job's step that reads the host keys of adopted guests not yet pinned, run whole against a fake node."""
+
+    def run_keys_step(self, inventory=True):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for sub in ("bin", "platform", "home", "tmp", "inst/nodes", "inst/inventory"):
+            (d / sub).mkdir(parents=True)
+        (d / "home/scripts").symlink_to(ROOT / "scripts")
+        (d / "bin/ssh").write_text(KEYS_SSH)
+        (d / "bin/ssh").chmod(0o755)
+        shutil.copy(EXAMPLE_SITE, d / "inst/nodes/example.yml")
+        if inventory:  # db is adopted and configured, and its key is not pinned yet
+            (d / "inst/inventory/hosts.yml").write_text("all:\n  hosts:\n    db: {}\n    app-staging: {}\n    app: {}\n")
+            (d / "inst/inventory/known_hosts").write_text(f"app {GUEST_KEY}\napp-staging {GUEST_KEY}\n")
+        (d / "tmp/addresses.json").write_text('{"pve": "100.64.0.1"}')
+        (d / "resources.json").write_text(json.dumps([{"vmid": v, "node": "pve"} for v in (101, 105, 110, 111)]))
+        s = next(x for x in workflow(APPLY_WF)["jobs"]["apply"]["steps"] if x.get("name") == HOST_KEYS_STEP)
+        r = subprocess.run(argv(APPLY_WF, s, "apply"), cwd=d / "platform",
+                           env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "GUEST_KEY": GUEST_KEY, "SITE": "example",
+                                          "TF_HOST": "pve", "RUNNER_TEMP": str(d / "tmp"), "PLATFORM_INSTANCE_DIR": "../inst"}),
+                           capture_output=True, text=True, check=False)
+        calls = (d / "ssh.args").read_text().splitlines() if (d / "ssh.args").exists() else []
+        return r, calls, d
+
+    def test_one_adopted_guest_missing_its_key_has_it_read(self):
+        r, calls, d = self.run_keys_step()
+        log = (d / "tmp/job.log").read_text()
+        self.assertEqual(r.returncode, 0, log)
+        self.assertEqual((d / "tmp/where.txt").read_text(), "db lxc 101 pve 100.64.0.1\n")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1].endswith("homelab@100.64.0.1 sudo bash -s -- lxc 101"), calls)
+        self.assertEqual((d / "tmp/host-keys/db").read_text(), GUEST_KEY + "\n")
+
+    def test_a_missing_keys_crash_fails_the_step(self):
+        r, calls, d = self.run_keys_step(inventory=False)
+        log = (d / "tmp/job.log").read_text()
+        self.assertNotEqual(r.returncode, 0, log)
+        self.assertNotIn("every adopted guest's host key is pinned", log)
+        self.assertEqual(calls, [])
 
 
 class HomeJobs(unittest.TestCase):

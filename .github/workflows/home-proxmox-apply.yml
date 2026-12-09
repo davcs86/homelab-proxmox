@@ -590,7 +590,7 @@ jobs:
           {
           : > "$RUNNER_TEMP/where.txt"
           guests="$(python3 ../home/scripts/summary.py missing-keys --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
-            --inventory "$PLATFORM_INSTANCE_DIR/inventory" | tr '\n' ' ')"
+            --inventory "$PLATFORM_INSTANCE_DIR/inventory" | cut -d ' ' -f 1 | tr '\n' ' ')"
           [ -n "${guests// /}" ] || { echo "every adopted guest's host key is pinned"; exit 0; }
           plain() {
             [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
