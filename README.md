@@ -1,8 +1,10 @@
 # homelab-proxmox
 
-The home side of the homelab platform: Ansible roles and playbooks for the guests a Proxmox node runs (`db_host`, the
-database host; `app_host`, Compose app VMs), the reusable workflows a config repository calls (`home-*.yml`), the app
-deploy template (`templates/app-deploy/`), and an example instance (`examples/instance-home/`). It holds code only: no
+The home side of the homelab platform: the Terraform module that creates and adopts a Proxmox site's guests
+(`terraform/`) and the site-file schema (`schemas/site.schema.json`); Ansible roles and playbooks for the Proxmox hosts
+(`pve_host`), every configured guest (`guest`) and the guests a node runs (`db_host`, the database host; `app_host`,
+Compose app VMs); the reusable workflows a config repository calls (`home-*.yml`), the app deploy template
+(`templates/app-deploy/`), and an example instance (`examples/instance-home/`). It holds code only: no
 instance, no secret, no owner value. The shared roles (`tailnet_host`, `secrets_load`, `docker`, …), the scripts and the
 instance checks are the platform's (`<github-owner>/homelab-platform`); nothing here copies them.
 
@@ -42,8 +44,14 @@ node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `h
 it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
 The platform's `check-instance` requires every home caller to pass
-`platform_repository` and `platform_ref` equal to the platform callers' pin. First builds: `docs/runbooks/db-host.md`,
-`docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
+`platform_repository` and `platform_ref` equal to the platform callers' pin.
+
+A site's own jobs take `site` and run in its environment `proxmox-<site>` (the owner's approval each run; `NODE_SSH_KEY`,
+`SOPS_AGE_SSH_PRIVATE_KEY`), joined to the tailnet as `tag:ci-<site>`: `home-proxmox-plan.yml` (what an apply would do),
+`home-proxmox-apply.yml` (retire, a gated plan, the apply of that plan; `target_guest` and `first_contact` for add-guest),
+`home-proxmox-host.yml` (`mode` `check` or `converge`) and `home-proxmox-upgrade.yml` (the host's packages; `kernel`).
+A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md`. First builds:
+`docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
 
 ## Versions
 
