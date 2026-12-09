@@ -65,6 +65,14 @@ storage's `path` and an LXC `bind:<host>:<guest>` host path must be one of `data
 storage's `path` is absent or `/mnt/pve/<its id>`; compat-check and `pve_host`'s preflight both refuse anything else.
 Storage types are `dir`, `nfs` and `zfspool`, each with the options the schema lists.
 
+A config repository's `bump-proxmox` calls `home-bump-proxmox.yml` (inputs `platform_repository`, `platform_ref`; on `main`
+only, in the `platform-bump` environment with `PLATFORM_BUMP_TOKEN`, which may push workflow files). It opens one PR on
+`bump/proxmox` moving every home caller to the newest release at least 14 days old, each line keeping its
+`@<sha> # vX.Y.Z` shape. When that release's `compat.yml` excludes the config's platform pin, the same PR moves every
+platform caller and every home caller's `platform_ref:` to the newest platform release in that range at least 14 days old
+(as `bump-platform` would), and closes an open `bump-platform` PR whose release it pins or passes; a newer one stays open.
+With no such platform release, the release waits and nothing is proposed. A PR closed without merging is not proposed again.
+
 ## Tests
 
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides

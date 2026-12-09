@@ -85,6 +85,10 @@ jobs:
         run: python3 home/scripts/site-schema-test.py
       - name: Root-access fingerprint and the heartbeat's flag, against a fake sshd
         run: home/scripts/fingerprint-test.sh
+      - name: Host upgrade against a fake apt-get (major change and kernel refused, snapshot first, config files kept)
+        run: home/scripts/host-upgrade-test.sh
+      - name: bump-proxmox (release, pairing with the platform, caller rewrite, PRs) against a fake gh, and its workflow
+        run: python3 home/scripts/bump-proxmox-test.py
       - name: pve_host's files (heartbeat checks, rendered units, config backup with a real age, pvesh options) and preflight
         run: |
           command -v age >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends age; }
