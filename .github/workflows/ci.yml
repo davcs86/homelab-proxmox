@@ -109,6 +109,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
+          set -o pipefail
           platform/scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
           export PATH="$RUNNER_TEMP/gitleaks-bin:$PATH"
           # A new branch, a force push or a dispatch has no usable range: scan every commit HEAD reaches.
