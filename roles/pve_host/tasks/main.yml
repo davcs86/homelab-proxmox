@@ -1,0 +1,40 @@
+---
+# Spec 5.4's order. Objects the cluster shares (token, storage, jobs, templates) from the Terraform host only.
+- name: Refuse a host that is not a ZFS-root Proxmox VE node of the site, and read what it holds
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [always]
+
+- name: The Terraform user, role, token and grants
+  ansible.builtin.import_tasks: token.yml
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Terraform, the pinned host packages, Tailscale checked
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Terraform's state dataset and work directory
+  ansible.builtin.import_tasks: state.yml
+
+- name: Storage definitions and backup jobs
+  ansible.builtin.import_tasks: storage.yml
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Images
+  ansible.builtin.import_tasks: images.yml
+  tags: [images]
+
+- name: VM templates
+  ansible.builtin.import_tasks: templates.yml
+  tags: [images]
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Cloud-init snippets
+  ansible.builtin.import_tasks: snippets.yml
+
+- name: ZFS hygiene and the kernel pin
+  ansible.builtin.import_tasks: zfs.yml
+
+- name: Heartbeat to Gatus
+  ansible.builtin.import_tasks: heartbeat.yml
+
+- name: Weekly config backup
+  ansible.builtin.import_tasks: backup.yml

@@ -1,0 +1,26 @@
+---
+# The Proxmox hosts of one site (pve_site; the home-proxmox-host workflow limits the run to them), as homelab with become.
+# ansible_host comes from the inventory (proxmox_host_addresses); the workflow wraps the run in the root-access fingerprint.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the Proxmox hosts of the site
+  hosts: proxmox_hosts
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Load the site's heartbeat tokens
+      ansible.builtin.import_role:
+        name: secrets_load
+      vars:
+        secrets_load_files: ["nodes/{{ pve_site }}/heartbeat.sops.yaml"]
+
+    - name: Gather facts
+      ansible.builtin.setup:
+      tags: [always]
+
+    - name: Installed packages
+      ansible.builtin.package_facts:
+      tags: [always]
+  roles:
+    - pve_host

@@ -1,0 +1,4 @@
+header = "Authorization: Bearer {{ edge_secrets['gatus_heartbeat_%s_token' % inventory_hostname] }}"
+{% if pve_host_heartbeat.edge_ip is defined %}
+resolve = "{{ status_private_hostname }}:443:{{ pve_host_heartbeat.edge_ip }}"
+{% endif %}

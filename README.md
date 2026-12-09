@@ -58,6 +58,12 @@ LXC states `unprivileged` (changing it replaces the container), a created one al
 `agent` (`true`: first contact runs `qm guest exec`), `scsihw`, `ostype`, `serial0` and `vga`. An adopted guest may omit
 the rest; Terraform then leaves them unset, and any whose live value is not the provider's default shows as a diff.
 Every disk's `storage` is a Proxmox storage ID (the `pve-storage-id` format), never a host path.
+Host paths come only from the site's `data_roots`: absolute, normalised directories that are neither `/` nor one of the
+schema's `path_floor` (`/root`, `/etc`, `/usr`, `/boot`, `/home`, `/var/lib/pve-cluster`, `/var/lib/vz` and others),
+under one, or an ancestor of one (`/var`, `/var/lib`). A `dir`
+storage's `path` and an LXC `bind:<host>:<guest>` host path must be one of `data_roots` or under it, and an `nfs`
+storage's `path` is absent or `/mnt/pve/<its id>`; compat-check and `pve_host`'s preflight both refuse anything else.
+Storage types are `dir`, `nfs` and `zfspool`, each with the options the schema lists.
 
 ## Tests
 

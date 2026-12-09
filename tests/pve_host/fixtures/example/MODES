@@ -1,0 +1,7 @@
+0600 /etc/pve-heartbeat.curl
+0644 /etc/pve-heartbeat.env
+0644 /etc/systemd/system/pve-heartbeat.service
+0644 /etc/systemd/system/pve-heartbeat.timer
+0644 /etc/homelab/pve-config-backup.recipients
+0644 /etc/systemd/system/homelab-config-backup.service
+0644 /etc/systemd/system/homelab-config-backup.timer

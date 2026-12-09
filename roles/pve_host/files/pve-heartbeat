@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Pushes Proxmox health to Gatus (pve_host). Fails while the root-access flag exists; the owner deletes it by hand.
+set -u
+# shellcheck source=/dev/null
+. /etc/pve-heartbeat.env
+ok=true
+why=""
+zpool status -x 2>/dev/null | grep -q 'all pools are healthy' || { ok=false; why="zpool"; }
+smart=true
+for dev in "${SMART_DEVICES[@]}"; do
+  smartctl -H "$dev" 2>/dev/null | grep -q PASSED || smart=false
+done
+[ "$smart" = true ] || { ok=false; why="$why smart"; }
+unreadable=false
+full=false
+for pool in "${POOLS[@]}"; do
+  cap=$(zpool list -H -o capacity "$pool" 2>/dev/null | tr -dc 0-9)
+  if [ -z "$cap" ]; then unreadable=true; elif [ "$cap" -ge 85 ]; then full=true; fi
+done
+[ "$unreadable" = false ] || { ok=false; why="$why pool-unreadable"; }
+[ "$full" = false ] || { ok=false; why="$why pool-full"; }
+[ ! -e /var/lib/homelab/root-access-changed ] || { ok=false; why="$why root-access-changed"; }
+args=(--url-query "success=$ok")
+[ "$ok" = true ] || args+=(--url-query "error=${why# }")
+exec curl -fsS --max-time 15 -X POST -K /etc/pve-heartbeat.curl "${args[@]}" "https://$STATUS_HOST/api/v1/endpoints/$ENDPOINT/external" >/dev/null

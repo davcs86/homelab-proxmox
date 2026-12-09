@@ -1,0 +1,93 @@
+---
+# The root pool: autotrim, a reserve so a full pool never wedges the host, a monthly scrub, the ARC cap. The kernel pin is only checked.
+- name: The root pool's autotrim
+  community.general.zpool_facts:
+    name: "{{ _pve_root_pool }}"
+    properties: autotrim
+
+- name: Autotrim on
+  ansible.builtin.command:
+    cmd: zpool set autotrim=on {{ _pve_root_pool | quote }}
+  when: ansible_facts.zfs_pools[0].autotrim != 'on'
+  changed_when: true
+
+- name: The reserve
+  community.general.zfs:
+    name: "{{ _pve_root_pool }}/reserved"
+    state: present
+    extra_zfs_properties:
+      refreservation: "{{ (pve_host_zfs_reserve_gib | int * 1073741824) | string }}"
+      mountpoint: none
+
+- name: Whether zfsutils' own cron scrub is installed
+  ansible.builtin.stat:
+    path: /etc/cron.d/zfsutils-linux
+  register: _scrub_cron
+
+- name: Otherwise its monthly scrub timer
+  ansible.builtin.systemd_service:
+    name: zfs-scrub-monthly@{{ _pve_root_pool }}.timer
+    enabled: true
+    state: started
+  when: not _scrub_cron.stat.exists
+
+- name: The modprobe options for ZFS
+  ansible.builtin.stat:
+    path: /etc/modprobe.d/zfs.conf
+  register: _zfs_conf
+
+- name: Their text
+  ansible.builtin.slurp:
+    src: /etc/modprobe.d/zfs.conf
+  register: _zfs_conf_text
+  when: _zfs_conf.stat.exists
+
+# The other options on that line stay.
+- name: The ARC cap at boot, where an options zfs line sets one
+  ansible.builtin.replace:
+    path: /etc/modprobe.d/zfs.conf
+    regexp: ^(\s*options\s+zfs\s(?:.*\s)?zfs_arc_max=)\S+
+    replace: \g<1>{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}
+  when: _zfs_conf.stat.exists and _arc_set
+  vars:
+    _arc_set: "{{ _zfs_conf_text.content | b64decode is search('(?m)^\\s*options\\s+zfs\\s(.*\\s)?zfs_arc_max=') }}"
+  notify: Rebuild the initramfs
+
+- name: The ARC cap at boot, where nothing sets one yet
+  ansible.builtin.lineinfile:
+    path: /etc/modprobe.d/zfs.conf
+    line: options zfs zfs_arc_max={{ pve_host_zfs_arc_max_gib | int * 1073741824 }}
+    create: true
+    mode: "0644"
+  when: not (_zfs_conf.stat.exists and _arc_set)
+  vars:
+    _arc_set: "{{ _zfs_conf_text.content | default('') | b64decode is search('(?m)^\\s*options\\s+zfs\\s(.*\\s)?zfs_arc_max=') }}"
+  notify: Rebuild the initramfs
+
+- name: The ARC cap now
+  ansible.builtin.slurp:
+    src: /sys/module/zfs/parameters/zfs_arc_max
+  register: _arc_now
+
+- name: Set it now
+  ansible.builtin.shell:
+    cmd: printf '%s' {{ _arc_bytes }} > /sys/module/zfs/parameters/zfs_arc_max
+  vars:
+    _arc_bytes: "{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}"
+  when: (_arc_now.content | b64decode | trim) != (_arc_bytes | string)
+  changed_when: true
+
+- name: Kernels Proxmox boots
+  ansible.builtin.command: proxmox-boot-tool kernel list
+  register: _kernels
+  check_mode: false
+  changed_when: false
+
+- name: The running kernel is the pinned one
+  ansible.builtin.assert:
+    that: _pinned == ansible_facts.kernel
+    fail_msg: "running kernel is the pinned one: pinned {{ _pinned or 'None' }}, running {{ ansible_facts.kernel }}"
+    quiet: true
+  vars:
+    _listed: "{{ (_kernels.stdout | regex_search('(?i)pinned kernel:?[ \\t]*\\n\\s*(\\S+)', '\\1') or ['']) | first }}"
+    _pinned: "{{ '' if _listed is match('(?i)none') else _listed }}"
