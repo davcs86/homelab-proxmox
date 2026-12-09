@@ -7,10 +7,10 @@ with only its endpoint, no module or data block, the lock at pins.yml's provider
 git. Roles, playbooks, templates and workflows: no protected path (normalised; ~ is root's home under Ansible), no root
 account, user or key, no firewall module or command, ssh never stopped or removed, no Proxmox Ansible module, pvecm or
 HTTP client to the API, the API's address only in a uri url (and the provider's endpoint in terraform/main.tf), no qm or
-pct set of a hookscript, args or a host-path mount point, no PROXMOX_VE_* variable but the API token, no Terraform CLI
-override, none of the token's forbidden privileges, and pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with
-no argument: the repository passes, every forbidden fixture fails with its own finding and every allowed shape passes;
-with a directory: checks that tree."""
+pct set or create with a hookscript, args or a host-path mount point, no PROXMOX_VE_* variable but the API token, no
+Terraform CLI override, none of the token's forbidden privileges, and pvesh, pveum and the API (uri) only in ALLOWED's
+shapes. Run with no argument: the repository passes, every forbidden fixture fails with its own finding and every allowed
+shape passes; with a directory: checks that tree."""
 import functools
 import posixpath
 import re
@@ -305,7 +305,7 @@ WORD_RULES = [(re.compile(rx), label) for rx, label in [
      "openssh-server removed"),
     (r"(?<![\w/.-])(curl|wget|https?)\s[^\n]*(:8006\b|/api2/)", "an HTTP client to the Proxmox API"),
     (r"(?<![\w/.-])pvecm\b", "pvecm"),
-    (r"\b(qm|pct)\s+set\b[^;&|\n]*\s(--(hookscript|args)\b|--mp\d+[= ]['\"]?(volume=)?/)", ROOT_SETTING),
+    (r"\b(qm|pct)\s+(set|create)\b[^;&|\n]*\s(-{1,2}(hookscript|args)\b|-{1,2}mp\d+[= ]['\"]?(volume=)?/)", ROOT_SETTING),
     (r"\bTF_CLI_(CONFIG_FILE|ARGS)\w*|\.terraformrc\b|\bterraform\.rc\b", "a Terraform CLI override")]]
 PATH_TOKEN = re.compile(r"(?<![\w.$@~/-])(~[A-Za-z0-9_-]*)?/[^\s'\"`;,|&<>()\[\]{}*?=]*")
 JINJA = re.compile(r"\{\{.*?\}\}", re.S)
@@ -486,7 +486,7 @@ def check_command(text, ctx, out, task=False):
             out.append(f"{ctx.rel}: an HTTP client to the Proxmox API: {sc}")
         if base == "pvecm":
             out.append(f"{ctx.rel}: pvecm: {sc}")
-        if base in ("qm", "pct") and args[:1] == ["set"] and root_setting(args[1:]):
+        if base in ("qm", "pct") and args[:1] in (["set"], ["create"]) and root_setting(args[1:]):
             out.append(f"{ctx.rel}: {ROOT_SETTING}: {sc}")
         if base in ("systemctl", "service") and {"stop", "disable", "mask"} & set(args) and SSH_UNITS & set(args):
             out.append(f"{ctx.rel}: ssh stopped: {sc}")
@@ -500,6 +500,7 @@ def check_command(text, ctx, out, task=False):
 def root_setting(args):
     for j, a in enumerate(args):
         key, eq, val = a.partition("=")
+        key = re.sub(r"^-{1,2}", "--", key)  # qm and pct take -opt as --opt
         val = val if eq else (args[j + 1] if j + 1 < len(args) else "")
         if key in ("--hookscript", "--args") or re.fullmatch(r"--mp\d+", key) and re.match(r"(volume=)?/", val):
             return True
@@ -948,6 +949,14 @@ FORBIDDEN = {
     "pct set host path through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pct set 101 --mp1 /tank,mp=/t'")},
                                       "a guest setting only root may make"),
     "qm set args in a role's file": ({"roles/fx/files/x.sh": "#!/bin/sh\nqm set 111 --args '-S'\n"}, "a guest setting only root may make"),
+    "qm set single-dash args": (sh("qm set 111 -args '-S'"), "a guest setting only root may make"),
+    "pct set single-dash host-path mount point": (sh("pct set 101 -mp0 /srv/x,mp=/mnt/x"), "a guest setting only root may make"),
+    "qm set single-dash hookscript": (sh("qm set 111 -hookscript=local:snippets/h.sh"), "a guest setting only root may make"),
+    "pct create with a host-path mount point": (sh("pct create 101 local:vztmpl/d.tar.zst --mp0 /srv/x,mp=/mnt/x"),
+                                                "a guest setting only root may make"),
+    "qm create with a hookscript": (sh("qm create 111 -hookscript local:snippets/h.sh"), "a guest setting only root may make"),
+    "pct create through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pct create 101 x -mp1 /tank,mp=/t'")},
+                               "a guest setting only root may make"),
     "pins.yml missing": ({"playbooks/group_vars/all/pins.yml": None}, "pins.yml is missing"),
 }
 
@@ -989,6 +998,7 @@ ALLOWED = {
                                                                   "terraform plan")},
     "openssh-server present": role("  ansible.builtin.apt:\n    name: openssh-server\n    state: present\n"),
     "pct set a storage mount point": sh("pct set 101 --mp0 local-zfs:8,mp=/srv/x"),
+    "pct create with a storage mount point": sh("pct create 101 local:vztmpl/d.tar.zst -mp0 local-zfs:8,mp=/srv/x"),
     "pending changes read": {".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pct pending 101; sudo qm pending 111'")},
 }
 

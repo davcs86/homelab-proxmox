@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# tf-run.sh <site> plan [--target <guest>] [--temp] | apply <plan sha256> | retire | state-list, on the runner: Terraform as root on the
-# site's Terraform host (host, or a cluster's state_host) over SSH as homelab. Variables on stdin (plan) reach the host only
-# in a 0600 file it removes on exit. Needs PLATFORM_INSTANCE_DIR, TF_RUN_ADDRESSES ({host: address}) and TF_RUN_OUT.
+# tf-run.sh <site> plan [--target <guest>] [--temp] | apply <plan sha256> | retire | state-list, on the runner: Terraform
+# as root on the site's Terraform host (host, or a cluster's state_host) over SSH as homelab. Variables on stdin (plan)
+# reach the host only in a 0600 file it removes on exit; --temp plans as retire then plan would, on a copy of the state.
+# Needs PLATFORM_INSTANCE_DIR, TF_RUN_ADDRESSES ({host: address}) and TF_RUN_OUT.
 set -euo pipefail
 
 WORK_ROOT=/var/lib/homelab/tf-work
@@ -14,20 +15,31 @@ VM=proxmox_virtual_environment_vm
 usage() { echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] | apply <plan sha256> | retire | state-list" >&2; exit 2; }
 
 # ---- On the host, as root: $1 is the unpacked bundle; stdout is a tar of the outputs (log, rc and the command's files).
+NAME='^[a-z0-9][a-z0-9-]*$'
+fail() { echo "tf-run: $*"; exit 1; }
+
 snapshot() {
   local ds
-  ds="$(zfs list -H -o name,mountpoint "$STATE_ROOT" | awk -F'\t' -v mp="$STATE_ROOT" '$2 == mp { print $1 }')"
-  [ -n "$ds" ] || { echo "$STATE_ROOT is not its own ZFS dataset: no snapshot, nothing changed"; exit 1; }
-  zfs snapshot "$ds@tf-$1-$site-$(date -u +%Y%m%dT%H%M%SZ)"
+  ds="$(zfs list -H -o name,mountpoint "$STATE_ROOT" | awk -F'\t' -v mp="$STATE_ROOT" '$2 == mp { print $1 }')" || ds=""
+  [ -n "$ds" ] || fail "$STATE_ROOT is not its own ZFS dataset: no snapshot, nothing changed"
+  zfs snapshot "$ds@tf-$1-$site-$(date -u +%Y%m%dT%H%M%SZ)" || fail "the snapshot of $ds failed: nothing changed"
   echo "snapshot taken: $ds@tf-$1-$site"
 }
 
-guests_in_state() {
-  terraform state list | sed -n "s/^\($LXC\|$VM\)\.guest\[\"\([^\"]*\)\"\]\$/\2/p"
+init() {
+  terraform init -input=false -no-color -reconfigure -backend-config="path=$1" -lockfile=readonly || fail "terraform init failed"
+}
+
+listing() {
+  terraform state list || fail "terraform state list failed"
+}
+
+names() {
+  sed -n "s/^\($LXC\|$VM\)\.guest\[\"\([^\"]*\)\"\]\$/\2/p"
 }
 
 body() {
-  [ -d "$WORK_ROOT" ] && [ -d "$STATE_ROOT" ] || { echo "no $WORK_ROOT or $STATE_ROOT: converge proxmox-host first"; exit 1; }
+  [ -d "$WORK_ROOT" ] && [ -d "$STATE_ROOT" ] || fail "no $WORK_ROOT or $STATE_ROOT: converge proxmox-host first"
   install -d -m 0700 "$work" "$state"
   find "$work" -mindepth 1 -maxdepth 1 ! -name .terraform -exec rm -rf -- {} +
   cp -- "$bundle"/module/*.tf "$bundle/module/.terraform.lock.hcl" "$work/"
@@ -39,74 +51,102 @@ body() {
   . "$ENV_FILE"
   set +a
   export TF_IN_AUTOMATION=1 TF_INPUT=0 CHECKPOINT_DISABLE=1
-  terraform init -input=false -no-color -reconfigure -backend-config="path=$state/terraform.tfstate" -lockfile=readonly
+  init "$state/terraform.tfstate"
+  local all a g
   case "$cmd" in
     plan)
-      local target="" type="" temp="" names list planfile
+      local target="" type="" temp="" forget=() list planfile
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --target) target="$2" type="$3"; shift 3 ;;
           --temp) temp=1; shift ;;
-          *) exit 2 ;;
+          --forget) forget+=("$2"); shift 2 ;;
+          *) fail "unknown plan option $1" ;;
         esac
       done
-      names="$(guests_in_state)"
-      list="[$(printf '%s\n' "$names" | sed '/^$/d; s/.*/"&"/' | paste -sd, -)]"
+      all="$(listing)"
+      if [ -n "$temp" ] && [ "${#forget[@]}" -gt 0 ] && [ -f "$state/terraform.tfstate" ]; then
+        # The preview plans as retire then plan would: on a copy of the state, never the state itself.
+        cp -- "$state/terraform.tfstate" "$work/preview.tfstate"
+        init "$work/preview.tfstate"
+        for g in "${forget[@]}"; do
+          for a in "$LXC.guest[\"$g\"]" "$VM.guest[\"$g\"]"; do
+            if grep -qxF -- "$a" <<< "$all"; then
+              terraform state rm "$a" || fail "terraform state rm $a on the preview's copy failed"
+              all="$(grep -vxF -- "$a" <<< "$all" || true)"
+            fi
+          done
+        done
+      fi
+      list="[$(names <<< "$all" | sed 's/.*/"&"/' | paste -sd, -)]"
       planfile="$state/plan.tfplan"
       if [ -n "$temp" ]; then planfile="$(mktemp "$state/plan-XXXXXX.tfplan")"; else rm -f "$planfile"; fi
       local args=(-input=false -no-color -out="$planfile" -var "site_file=site.yml" -var "in_state=$list")
       [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.guest[\"$target\"]")
       [ ! -f vars.json ] || args+=(-var-file=vars.json)
-      SSL_CERT_FILE="$CA" terraform plan "${args[@]}"
-      terraform show -no-color "$planfile" | tee "$out/plan.txt"
-      terraform show -json "$planfile" > "$out/plan.json"
+      SSL_CERT_FILE="$CA" terraform plan "${args[@]}" || { rm -f "$planfile"; fail "terraform plan failed: no plan saved"; }
+      terraform show -no-color "$planfile" > "$out/plan.txt" || { rm -f "$planfile"; fail "terraform show failed: no plan saved"; }
+      cat "$out/plan.txt"
+      terraform show -json "$planfile" > "$out/plan.json" || { rm -f "$planfile"; fail "terraform show -json failed: no plan saved"; }
       sha256sum < "$planfile" | cut -d' ' -f1 > "$out/plan.sha256"
       [ -z "$temp" ] || rm -f "$planfile"
       ;;
     apply)
-      [ -f "$state/plan.tfplan" ] || { echo "no saved plan: the plan job writes it"; exit 1; }
+      [ -f "$state/plan.tfplan" ] || fail "no saved plan: the plan job writes it"
       [ "$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)" = "$1" ] \
-        || { echo "the saved plan is not the one this run's plan job gated: nothing applied"; exit 1; }
+        || fail "the saved plan is not the one this run's plan job gated: nothing applied"
       snapshot apply
       local rc=0
       SSL_CERT_FILE="$CA" terraform apply -input=false -no-color "$state/plan.tfplan" || rc=$?
       rm -f "$state/plan.tfplan"
-      exit "$rc"
+      [ "$rc" -eq 0 ] || fail "terraform apply failed (exit $rc)"
       ;;
     retire)
-      local addrs=() a g
+      local addrs=()
       : > "$out/removed"
-      while read -r a; do
-        for g in "$@"; do
-          if [ "$a" = "$LXC.guest[\"$g\"]" ] || [ "$a" = "$VM.guest[\"$g\"]" ]; then addrs+=("$a"); fi
+      all="$(listing)"
+      for g in "$@"; do
+        for a in "$LXC.guest[\"$g\"]" "$VM.guest[\"$g\"]"; do
+          if grep -qxF -- "$a" <<< "$all"; then addrs+=("$a"); fi
         done
-      done < <(terraform state list)
-      if [ "${#addrs[@]}" -eq 0 ]; then echo "no retired guest is in the state"; exit 0; fi
+      done
+      if [ "${#addrs[@]}" -eq 0 ]; then echo "no retired guest is in the state"; return 0; fi
       snapshot retire
       for a in "${addrs[@]}"; do
-        terraform state rm "$a"
+        terraform state rm "$a" || fail "terraform state rm $a failed: it stays in the state"
         g="${a#*\[\"}"
         echo "removed ${g%\"\]}" | tee -a "$out/removed"
       done
       ;;
     state-list)
-      guests_in_state | tee "$out/state"
+      all="$(listing)"
+      names <<< "$all" | tee "$out/state"
       ;;
-    *) exit 2 ;;
+    *) fail "unknown subcommand $cmd" ;;
   esac
 }
 
 on_host() {
   bundle="$1" site="$2" cmd="$3"
   shift 3
+  [[ "$site" =~ $NAME ]] || exit 2
+  local g
+  for g in "$@"; do [[ "$g" =~ ^(--[a-z]+|[a-z0-9][a-z0-9-]*|$LXC|$VM|[0-9a-f]{64})$ ]] || exit 2; done
   work="$WORK_ROOT/$site" state="$STATE_ROOT/$site"
   out="$(mktemp -d)"
-  trap 'rm -rf -- "$bundle" "$out"; rm -f -- "$work/vars.json" "$state"/plan-*.tfplan' EXIT
-  local rc=0 tok
-  (body "$@") > "$out/log" 2>&1 || rc=$?
+  trap 'rm -rf -- "$bundle" "$out"; rm -f -- "$work/vars.json" "$work"/preview.tfstate* "$state"/plan-*.tfplan' EXIT
+  local rc tok
+  set +e
+  (set -e; body "$@") > "$out/log" 2>&1
+  rc=$?
+  set -e
   # shellcheck source=/dev/null
-  tok="$( (. "$ENV_FILE" && printf '%s' "${PROXMOX_VE_API_TOKEN#*=}") 2>/dev/null || true)"
-  if [ -n "$tok" ] && grep -rqF -e "$tok" "$out"; then
+  tok="$( (. "$ENV_FILE" && printf '%s' "$PROXMOX_VE_API_TOKEN") 2>/dev/null)" || tok=""
+  if [[ ! "$tok" =~ ^[^@=!]+@[^@=!]+![^@=!]+=(.{8,})$ ]]; then
+    find "$out" -mindepth 1 -delete
+    echo "the API token in $ENV_FILE could not be read: the output is withheld" > "$out/log"
+    rc=1
+  elif grep -rqF -e "${BASH_REMATCH[1]}" "$out"; then
     find "$out" -mindepth 1 -delete
     echo "the API token appeared in Terraform's output: the output is withheld" > "$out/log"
     rc=1
@@ -130,6 +170,8 @@ inst="${PLATFORM_INSTANCE_DIR:?}" out_dir="${TF_RUN_OUT:?}" addresses="${TF_RUN_
 site_file="$inst/nodes/$site.yml"
 [ -f "$site_file" ] || { echo "no nodes/$site.yml in the instance" >&2; exit 2; }
 query() { python3 -c "import sys, yaml; s = yaml.safe_load(open(sys.argv[1])); g = {x['name']: x for x in s.get('guests') or []}; $1" "$site_file" "${@:2}"; }
+query "import re; [sys.exit('tf-run: a guest name in the site file is not plain: nothing ran') for n in g
+  if not isinstance(n, str) or not re.fullmatch('[a-z0-9][a-z0-9-]*', n)]"
 
 remote_args=()
 case "$cmd" in
@@ -144,7 +186,11 @@ print('$LXC' if x['kind'] == 'lxc' else '$VM')" "$2")"
           remote_args+=(--target "$2" "$type")
           shift 2
           ;;
-        --temp) remote_args+=(--temp); shift ;;
+        --temp)
+          remote_args+=(--temp)
+          for g in $(query "print(' '.join(n for n, x in g.items() if x.get('retired')))"); do remote_args+=(--forget "$g"); done
+          shift
+          ;;
         *) usage ;;
       esac
     done
@@ -161,6 +207,9 @@ print('$LXC' if x['kind'] == 'lxc' else '$VM')" "$2")"
   *) usage ;;
 esac
 host="$(query "print(s['host'] if s['kind'] == 'standalone' else s['state_host'])")"
+for g in "$host" "${remote_args[@]}"; do
+  [[ "$g" =~ ^(--[a-z]+|[a-z0-9][a-z0-9-]*|$LXC|$VM|[0-9a-f]{64})$ ]] || { echo "tf-run: a name in the site file is not plain: nothing ran" >&2; exit 2; }
+done
 ip="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ''))" "$addresses" "$host")"
 [ -n "$ip" ] || { echo "no address for $host" >&2; exit 2; }
 

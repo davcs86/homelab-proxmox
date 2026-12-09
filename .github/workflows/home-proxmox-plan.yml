@@ -77,6 +77,8 @@ jobs:
       - uses: ./platform/.github/actions/setup
         with:
           tailscale: "true"
+      - name: The site files are valid (the schema and compat-check's cross-references), before any secret is read
+        run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
       - name: Credentials (files only, never echoed)
         env:
           NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
@@ -141,6 +143,10 @@ jobs:
           {
           guests="$(sed -n 's/^import //p' "$RUNNER_TEMP/gate.txt" | tr '\n' ' ')"
           [ -n "${guests// /}" ] || { echo "no guest imported"; exit 0; }
+          plain() {
+            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
+          }
           ssh_to() {
             local h="$1"; shift
             ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
@@ -150,16 +156,19 @@ jobs:
           # shellcheck disable=SC2086  # one name per word
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
             --resources "$RUNNER_TEMP/resources.json" --addresses "$RUNNER_TEMP/addresses.json" $guests > "$RUNNER_TEMP/where.txt"
-          install -d -m 0700 "$RUNNER_TEMP/root-only"
-          cp ../home/scripts/root-only.sh "$RUNNER_TEMP/root-only/"
+          install -d -m 0700 "$RUNNER_TEMP/root-only/scripts" "$RUNNER_TEMP/root-only/schemas"
+          cp ../home/scripts/root-only.sh ../home/scripts/compat-check.py "$RUNNER_TEMP/root-only/scripts/"
+          cp ../home/schemas/site.schema.json "$RUNNER_TEMP/root-only/schemas/"
           python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), sys.stdout)' \
             "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" > "$RUNNER_TEMP/root-only/site.json"
           set -o pipefail
           rc=0
-          while read -r g _ _ node _ <&3; do
-            tar -c -C "$RUNNER_TEMP/root-only" root-only.sh site.json | ssh_to "$node" "sudo install -d -m 0700 /var/lib/homelab/root-only \
+          while read -r g kind vmid node _ <&3; do
+            [[ "$g" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "where.txt names a guest that is not plain"; exit 1; }
+            plain "$kind" "$vmid" "$node"
+            tar -c -C "$RUNNER_TEMP/root-only" scripts schemas site.json | ssh_to "$node" "sudo install -d -m 0700 /var/lib/homelab/root-only \
               && sudo tar -x --no-same-owner -C /var/lib/homelab/root-only \
-              && sudo bash /var/lib/homelab/root-only/root-only.sh /var/lib/homelab/root-only/site.json $g --check" || rc=1
+              && sudo bash /var/lib/homelab/root-only/scripts/root-only.sh /var/lib/homelab/root-only/site.json $g --check" || rc=1
           done 3< "$RUNNER_TEMP/where.txt"
           exit "$rc"
           } >> "$RUNNER_TEMP/job.log" 2>&1

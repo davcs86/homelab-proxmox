@@ -291,6 +291,8 @@ SITE_STEP = "The inputs: a plain site with a site file"  # apply's adds: a guest
 GUARD_IF = "always() && steps.guard.outcome == 'success'"
 JOB_LOG = '>> "$RUNNER_TEMP/job.log" 2>&1'
 TF_RUN = "../home/scripts/tf-run.sh"
+SITES_CHECK = 'python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"'
+PLAIN_GUEST = '[[ "$g" =~ ^[a-z0-9][a-z0-9-]*$ ]]'
 
 
 def terraform_jobs():
@@ -330,7 +332,8 @@ class PlanApply(unittest.TestCase):
         self.assertEqual(jobs["plan"]["needs"], "retire")
         self.assertEqual(jobs["plan"]["if"], "${{ !cancelled() && (needs.retire.result == 'success' || needs.retire.result == 'skipped') }}")
         self.assertEqual(jobs["apply"]["needs"], "plan")
-        self.assertNotIn("if", jobs["apply"])
+        # A skipped retire must not skip the apply (an implicit success() spans the whole needs chain).
+        self.assertEqual(jobs["apply"]["if"], "${{ !cancelled() && needs.plan.result == 'success' }}")
         self.assertEqual(list(workflow(PLAN_WF)["jobs"]), ["plan"])
 
     def test_each_job_in_the_nodes_environment_and_queue_with_three_trees(self):
@@ -354,6 +357,10 @@ class PlanApply(unittest.TestCase):
                 inputs_at = next(i for i, s in enumerate(steps) if s.get("name", "").startswith(SITE_STEP))
                 first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
                 self.assertLess(inputs_at, first_secret)
+                setup = next(i for i, s in enumerate(steps) if s.get("uses") == "./platform/.github/actions/setup")
+                valid = runs(steps, SITES_CHECK)
+                self.assertEqual(len(valid), 1)
+                self.assertTrue(setup < valid[0] < first_secret)
 
     def test_the_inputs_are_checked_before_any_secret(self):
         for name, j, steps in terraform_jobs():
@@ -411,6 +418,16 @@ class PlanApply(unittest.TestCase):
                                 self.assertIn(JOB_LOG, steps[i]["run"], needle)
                 self.assertEqual(steps[-1]["if"], "always()")
                 self.assertIn("runner-tailnet.sh down", steps[-1]["run"])
+
+    def test_root_only_ships_the_schema_and_compat_check_and_names_reach_a_host_only_plain(self):
+        for name, j, steps in terraform_jobs():
+            with self.subTest(name=name, job=j):
+                for i in runs(steps, "root-only.sh /var/lib/homelab/root-only/site.json"):
+                    self.assertIn("bash /var/lib/homelab/root-only/scripts/root-only.sh /var/lib/homelab/root-only/site.json", steps[i]["run"])
+                    for f in ("../home/scripts/compat-check.py", "../home/schemas/site.schema.json"):
+                        self.assertIn(f, steps[i]["run"])
+                for i in runs(steps, "while read -r g"):
+                    self.assertIn(PLAIN_GUEST, steps[i]["run"])
 
     def test_plan_gates_and_names_restarts(self):
         for name, j, steps in terraform_jobs():

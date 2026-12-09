@@ -16,7 +16,11 @@ for p in "${PATHS[@]}"; do
 done
 sed_args=()
 for p in "${PATHS[@]}"; do sed_args+=(-e "s#$p#$work/root$p#g"); done
-sed "${sed_args[@]}" "$script" > "$work/root-only.sh"
+# The layout the workflows ship: scripts/root-only.sh beside compat-check.py, schemas/site.schema.json above.
+mkdir -p "$work/scripts" "$work/schemas"
+sed "${sed_args[@]}" "$script" > "$work/scripts/root-only.sh"
+cp "$here/compat-check.py" "$work/scripts/"
+cp "$here/../schemas/site.schema.json" "$work/schemas/"
 mkdir -p "$work/bin" "$work/root/etc/pve/lxc" "$work/root/etc/pve/qemu-server" "$work/root/run/lock/lxc"
 export CONF_DIR="$work/root/etc/pve" CALLS="$work/calls"
 
@@ -40,11 +44,17 @@ case "$1" in
   *) echo "qm $*: not faked" >&2; exit 2 ;;
 esac
 EOF
-chmod +x "$work/bin/pct" "$work/bin/qm"
+# The cluster's PCI mapping gpu0 is 0000:01:00.0 on this node.
+cat > "$work/bin/pvesh" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "get /cluster/mapping/pci/gpu0 --output-format json" ] || exit 2
+printf '{"id": "gpu0", "map": ["id=10de:2204,iommu-group=1,node=%s,path=0000:01:00.0"]}\n' "$(uname -n | cut -d. -f1)"
+EOF
+chmod +x "$work/bin/pct" "$work/bin/qm" "$work/bin/pvesh"
 export PATH="$work/bin:$PATH"
 
 cat > "$work/site.json" <<'EOF'
-{"site": "example", "kind": "standalone", "host": "pve", "guests": [
+{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/tank"], "storage": [], "guests": [
   {"name": "ct", "kind": "lxc", "vmid": 201, "root_only": ["tun", "keyctl", "mount:nfs", "bind:/tank/media:/srv/media"]},
   {"name": "tunonly", "kind": "lxc", "vmid": 202, "root_only": ["tun"]},
   {"name": "plain", "kind": "lxc", "vmid": 203},
@@ -53,7 +63,7 @@ EOF
 ct="$work/root/etc/pve/lxc/201.conf"
 tun="$work/root/etc/pve/lxc/202.conf"
 vm="$work/root/etc/pve/qemu-server/204.conf"
-run() { bash "$work/root-only.sh" "$work/site.json" "$@"; }
+run() { bash "$work/scripts/root-only.sh" "$work/site.json" "$@"; }
 
 printf 'arch: amd64\nfeatures: nesting=1\nhostname: ct\nunprivileged: 1\n\n[before-upgrade]\narch: amd64\nhostname: ct\n' > "$ct"
 : > "$CALLS"
@@ -115,6 +125,67 @@ if out="$(run gpu)" && [ -z "$out" ] && [ ! -s "$CALLS" ]; then pass "a device a
 else fail "a device already passed through, in any spelling, is left alone" "$out"; fi
 
 if run nosuch >/dev/null 2>&1; then fail "an unknown guest fails" "exit 0"; else pass "an unknown guest fails"; fi
+
+# --check also names what the guest holds and the site file does not list; a run without it never removes any of it.
+printf 'arch: amd64\nfeatures: nesting=1,keyctl=1,fuse=1,mount=nfs\nhostname: ct\nlxc.apparmor.profile: unconfined\n' > "$ct"
+run ct > /dev/null
+before="$(sha256sum < "$ct")"
+if out="$(run ct --check)"; then fail "--check names root-only settings the site file does not list" "exit 0"
+elif grep -qx 'extra ct fuse' <<< "$out" && grep -qx 'extra ct lxc.apparmor.profile' <<< "$out" && ! grep -q 'extra ct keyctl' <<< "$out" \
+  && ! grep -q nesting <<< "$out"; then pass "--check names root-only settings the site file does not list"
+else fail "--check names root-only settings the site file does not list" "$out"; fi
+: > "$CALLS"
+if out="$(run ct)" && [ -z "$out" ] && [ "$(sha256sum < "$ct")" = "$before" ] && [ ! -s "$CALLS" ]; then
+  pass "a run without --check leaves those settings alone"
+else fail "a run without --check leaves those settings alone" "$out"; fi
+printf 'hostpci0: 0000:01:00.0\nhostpci1: 0000:02:00.0,pcie=1\nname: gpu\n' > "$vm"
+if out="$(run gpu --check)"; then fail "--check names a PCI device the site file does not list" "exit 0"
+elif grep -qx 'extra gpu hostpci1' <<< "$out" && ! grep -q missing <<< "$out"; then pass "--check names a PCI device the site file does not list"
+else fail "--check names a PCI device the site file does not list" "$out"; fi
+
+# A device already passed through by a mapping, or as the whole device, is no duplicate; an overlap is refused.
+for spelling in 'mapping=gpu0,pcie=1' '0000:01:00,pcie=1' '01:00'; do
+  printf 'hostpci0: %s\nname: gpu\n' "$spelling" > "$vm"
+  : > "$CALLS"
+  if out="$(run gpu)" && [ -z "$out" ] && [ ! -s "$CALLS" ]; then pass "hostpci0: $spelling already passes 01:00.0 through"
+  else fail "hostpci0: $spelling already passes 01:00.0 through" "$out / $(cat "$CALLS")"; fi
+done
+cat > "$work/whole.json" <<'EOF'
+{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/tank"], "storage": [],
+ "guests": [{"name": "gpu", "kind": "vm", "vmid": 204, "root_only": ["hostpci:01:00"]}]}
+EOF
+printf 'hostpci0: 0000:01:00.1\nname: gpu\n' > "$vm"
+before="$(sha256sum < "$vm")"
+: > "$CALLS"
+if bash "$work/scripts/root-only.sh" "$work/whole.json" gpu > /dev/null 2>&1; then fail "a whole device over one of its functions is refused" "exit 0"
+elif [ "$(sha256sum < "$vm")" = "$before" ] && [ ! -s "$CALLS" ]; then pass "a whole device over one of its functions is refused"
+else fail "a whole device over one of its functions is refused" "$(cat "$CALLS")"; fi
+
+# Inputs fail closed: each item must match the schema, a bind's host path sit under data_roots, and nothing is written.
+printf 'arch: amd64\nfeatures: nesting=1\nhostname: ct\n' > "$ct"
+before="$(sha256sum < "$ct")"
+bad_items=('bind:/root:/x' 'bind:/tank/a\nlxc.apparmor.profile: unconfined:/x' 'bind:/srv/x:/x' 'bind:/tank/a=b:/x' 'bind:/tank/a,b:/x'
+  'mount:nfs;x' 'keyctl=1' 'tun\nlxc.apparmor.profile: unconfined' 'hostpci:01:00.0')
+for item in "${bad_items[@]}"; do
+  printf '{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/tank"], "storage": [],
+    "guests": [{"name": "ct", "kind": "lxc", "vmid": 201, "root_only": ["tun", "%s"]}]}\n' "$item" > "$work/bad.json"
+  : > "$CALLS"
+  if bash "$work/scripts/root-only.sh" "$work/bad.json" ct > /dev/null 2>&1; then fail "refused: $item" "exit 0"
+  elif [ "$(sha256sum < "$ct")" != "$before" ] || [ -s "$CALLS" ]; then fail "refused: $item" "something was written"
+  else pass "refused, nothing written: $item"; fi
+done
+for guest in '"name": "ct", "kind": "lxc", "vmid": "201; true"' '"name": "ct", "kind": "lxc", "vmid": true' '"name": "ct", "kind": "ctr", "vmid": 201'; do
+  printf '{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/tank"], "storage": [],
+    "guests": [{%s, "root_only": ["tun"]}]}\n' "$guest" > "$work/bad.json"
+  : > "$CALLS"
+  if bash "$work/scripts/root-only.sh" "$work/bad.json" ct > /dev/null 2>&1; then fail "refused: $guest" "exit 0"
+  elif [ "$(sha256sum < "$ct")" != "$before" ] || [ -s "$CALLS" ]; then fail "refused: $guest" "something was written"
+  else pass "refused, nothing written: $guest"; fi
+done
+printf '{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/etc"], "storage": [],
+  "guests": [{"name": "ct", "kind": "lxc", "vmid": 201, "root_only": ["bind:/etc/x:/x"]}]}\n' > "$work/bad.json"
+if bash "$work/scripts/root-only.sh" "$work/bad.json" ct > /dev/null 2>&1; then fail "refused: a data root on the floor" "exit 0"
+else pass "refused: a data root on the floor"; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

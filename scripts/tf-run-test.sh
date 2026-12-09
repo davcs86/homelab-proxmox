@@ -57,13 +57,14 @@ cat > "$work/bin/zfs" <<'EOF'
 echo "zfs $*" >> "$TFLOG"
 case "$1" in
   list) printf 'rpool/homelab-terraform\t%s\n' "${!#}" ;;
-  snapshot) ;;
+  snapshot) [ -z "${FAIL_ZFS:-}" ] || exit 1 ;;
   *) exit 2 ;;
 esac
 EOF
 cat > "$work/bin/terraform" <<'EOF'
 #!/usr/bin/env bash
 echo "terraform $* | ssl=${SSL_CERT_FILE:-} token=${PROXMOX_VE_API_TOKEN:+set} auto=${TF_IN_AUTOMATION:-}" >> "$TFLOG"
+case "$1${2:+-$2}" in "${FAIL_TF:-none}"|"${FAIL_TF:-none}"-*) echo "Error: fake $FAIL_TF failure"; exit 1 ;; esac
 case "$1" in
   init) ;;
   state) case "$2" in list) cat "$STATE_LIST" ;; rm) ;; *) exit 2 ;; esac ;;
@@ -169,6 +170,60 @@ else pass "the API token in Terraform's output is withheld"; fi
 if tf 'ex ample' plan < /dev/null > /dev/null 2>&1 || tf example destroy < /dev/null > /dev/null 2>&1; then
   fail "a bad site or subcommand fails" "exit 0"
 else pass "a bad site or subcommand fails"; fi
+
+# Failures on the host: each stops the run, non-zero, before anything after it.
+tf example plan < /dev/null > /dev/null
+sha="$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)"
+if FAIL_ZFS=1 tf example apply "$sha" < /dev/null > /dev/null 2>&1; then fail "a failed snapshot stops the apply" "exit 0"
+elif grep -q 'terraform apply' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then fail "a failed snapshot stops the apply" "$(cat "$TFLOG")"
+else pass "a failed snapshot stops the apply"; fi
+printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
+if out="$(FAIL_ZFS=1 tf example retire < /dev/null 2>&1)"; then fail "a failed snapshot stops the retire" "exit 0"
+elif grep -q 'state rm' "$TFLOG" || grep -q 'removed old' <<< "$out" || [ -s "$TF_RUN_OUT/removed" ]; then
+  fail "a failed snapshot stops the retire" "$(cat "$TFLOG")"
+else pass "a failed snapshot stops the retire"; fi
+if out="$(FAIL_TF=state-rm tf example retire < /dev/null 2>&1)"; then fail "a failed state rm reports no guest removed" "exit 0"
+elif grep -q 'removed old' <<< "$out" || [ -s "$TF_RUN_OUT/removed" ]; then fail "a failed state rm reports no guest removed" "$out"
+else pass "a failed state rm reports no guest removed"; fi
+if out="$(FAIL_TF=plan tf example plan < /dev/null 2>&1)"; then fail "a failed plan fails, saves nothing and says so" "exit 0"
+elif [ -e "$TF_RUN_OUT/plan.sha256" ] || [ -e "$state/plan.tfplan" ] || ! grep -q 'terraform plan failed' <<< "$out"; then
+  fail "a failed plan fails, saves nothing and says so" "$out"
+else pass "a failed plan fails, saves nothing and says so"; fi
+for sub in state-list init; do
+  if FAIL_TF="$sub" tf example state-list < /dev/null > /dev/null 2>&1; then fail "a failed $sub fails state-list" "exit 0"
+  else pass "a failed $sub fails state-list"; fi
+  if FAIL_TF="$sub" tf example plan < /dev/null > /dev/null 2>&1; then fail "a failed $sub fails the plan" "exit 0"
+  elif grep -q 'terraform plan' "$TFLOG"; then fail "a failed $sub fails the plan" "terraform plan ran"
+  else pass "a failed $sub fails the plan"; fi
+done
+
+# The preview (plan --temp) plans as retire then plan would, on a copy of the state; the real state is never touched.
+echo REAL > "$state/terraform.tfstate"
+tf example plan --temp < /dev/null > /dev/null
+pinit="$(grep -n "terraform init .*-backend-config=path=$wd/preview.tfstate" "$TFLOG" | cut -d: -f1 || true)"
+rm_at="$(grep -n 'terraform state rm proxmox_virtual_environment_vm.guest\["old"\]' "$TFLOG" | cut -d: -f1 || true)"
+if [ -n "$pinit" ] && [ -n "$rm_at" ] && [ "$pinit" -lt "$rm_at" ] && [ "$(grep -c "terraform init" "$TFLOG")" = 2 ] \
+  && grep -q 'terraform plan .*-var in_state=\["db"\]' "$TFLOG" && [ "$(cat "$state/terraform.tfstate")" = REAL ] \
+  && [ -z "$(find "$wd" -maxdepth 1 -name 'preview.tfstate*')" ]; then
+  pass "plan --temp forgets retired guests on a copy of the state, then plans"
+else fail "plan --temp forgets retired guests on a copy of the state, then plans" "$(cat "$TFLOG")"; fi
+rm -f "$state/terraform.tfstate"
+
+# The token is checked on the host; one it cannot read withholds the output.
+cp "$root/etc/homelab/terraform.env" "$work/env.saved"
+echo "PROXMOX_VE_API_TOKEN='not-a-token'" > "$root/etc/homelab/terraform.env"
+if out="$(tf example state-list < /dev/null 2>&1)"; then fail "an unreadable token withholds the output" "exit 0"
+elif ! grep -q 'withheld' <<< "$out"; then fail "an unreadable token withholds the output" "$out"
+else pass "an unreadable token withholds the output"; fi
+cp "$work/env.saved" "$root/etc/homelab/terraform.env"
+
+# A guest's name reaches no remote command line unless it is a plain name.
+cp "$work/inst/nodes/example.yml" "$work/site.saved"
+printf '  - name: "x;y"\n    kind: lxc\n    vmid: 123\n    retired: true\n' >> "$work/inst/nodes/example.yml"
+if tf example retire < /dev/null > /dev/null 2>&1; then fail "a retired guest's name that is not plain stops tf-run" "exit 0"
+elif grep -q '^ssh ' "$TFLOG"; then fail "a retired guest's name that is not plain stops tf-run" "ssh ran"
+else pass "a retired guest's name that is not plain stops tf-run"; fi
+cp "$work/site.saved" "$work/inst/nodes/example.yml"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
