@@ -27,3 +27,8 @@
   ansible.builtin.systemd_service:
     name: pgbackrest-server
     state: restarted
+
+- name: Restart db heartbeat timer
+  ansible.builtin.systemd_service:
+    name: db-heartbeat.timer
+    state: restarted

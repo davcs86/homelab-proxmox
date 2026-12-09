@@ -1,0 +1,42 @@
+---
+# Same files as the installer the Proxmox host ran before (scripts/db-heartbeat-test.py holds them byte for byte).
+- name: Heartbeat token and edge address (curl config)
+  ansible.builtin.template:
+    src: db-heartbeat.curl.j2
+    dest: /etc/db-heartbeat.curl
+    mode: "0600"
+  no_log: true
+
+- name: Heartbeat settings and script
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: db-heartbeat.env.j2, dest: /etc/db-heartbeat.env, mode: "0644"}
+    - {src: db-heartbeat.j2, dest: /usr/local/sbin/db-heartbeat, mode: "0750"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Heartbeat units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: db-heartbeat.service.j2, dest: /etc/systemd/system/db-heartbeat.service, mode: "0644"}
+    - {src: db-heartbeat.timer.j2, dest: /etc/systemd/system/db-heartbeat.timer, mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  notify:
+    - Reload systemd
+    - Restart db heartbeat timer
+
+- name: Apply unit changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the heartbeat timer
+  ansible.builtin.systemd_service:
+    name: db-heartbeat.timer
+    enabled: true
+    state: started

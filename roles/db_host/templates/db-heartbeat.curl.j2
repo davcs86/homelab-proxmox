@@ -1,0 +1,4 @@
+header = "Authorization: Bearer {{ edge_secrets.gatus_heartbeat_db_token }}"
+{% if db_heartbeat_edge_ip %}
+resolve = "{{ status_private_hostname }}:443:{{ db_heartbeat_edge_ip }}"
+{% endif %}

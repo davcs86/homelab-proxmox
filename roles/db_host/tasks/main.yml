@@ -45,3 +45,6 @@
 
 - name: Verify
   ansible.builtin.import_tasks: verify.yml
+
+- name: Heartbeat to Gatus
+  ansible.builtin.import_tasks: heartbeat.yml

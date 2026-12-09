@@ -230,6 +230,9 @@ db_admin_tailnet_hosts: []
 db_superadmin_tailnet_hosts: [laptop]
 db_admin_connection_limit: 3
 db_superadmin_connection_limit: 3
+db_heartbeat_endpoint: home_db-heartbeat
+db_heartbeat_seconds: 300
+db_heartbeat_edge_ip: 100.64.0.1
 db_workloads:
   - env: production
     database: app-production

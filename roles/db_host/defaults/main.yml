@@ -16,3 +16,7 @@ db_pg_settings:
   max_wal_size: 4GB
   timezone: "'UTC'"
   log_timezone: "'UTC'"
+# The heartbeat's checks connect here: PostgreSQL and PgBouncer listen on loopback and this address, pgBackRest only on it.
+db_heartbeat_check_host: "{{ db_tailnet_ipv4 }}"
+# Empty: curl resolves the status host through DNS; otherwise the edge's tailnet address (a curl `resolve` line).
+db_heartbeat_edge_ip: ""
