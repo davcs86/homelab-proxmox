@@ -1,0 +1,25 @@
+---
+# Every configured guest (group guests), after first contact made deploy and joined the tailnet: from CI (the guest workflow).
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the guests
+  hosts: guests
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Python for Ansible (a fresh guest may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Require Debian
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == 'Debian'
+        fail_msg: guests are Debian (first contact and Tailscale's apt source)
+  roles:
+    - guest

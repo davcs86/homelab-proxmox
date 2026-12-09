@@ -1,0 +1,11 @@
+---
+# First contact joined the tailnet (add-guest); this run joins nothing. deploy_authorized_key: tailnet_host's default, or
+# the node's key for a secrets: node guest (home-guest.yml passes it).
+- name: Users, sshd and pinned Tailscale
+  ansible.builtin.import_role:
+    name: tailnet_host
+  vars:
+    tailnet_host_stage: full
+    tailnet_host_hostname: "{{ db_tailnet_hostname if inventory_hostname in groups.get('database', []) else inventory_hostname }}"
+    tailnet_host_authkey_env: GUEST_TAILSCALE_AUTHKEY
+    tailnet_host_workflow: guest

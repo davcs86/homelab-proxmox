@@ -70,13 +70,21 @@ def tag_problems(platform, where, repository, commit, tag):
     return []
 
 
+def in_range(spec, tag):
+    """Whether tag is inside spec (compat.yml's `platform:`); None when spec is not a list of <op>vX.Y.Z."""
+    bounds = [BOUND.fullmatch(b) for b in spec.split()] if isinstance(spec, str) else []
+    if not bounds or not all(bounds):
+        return None
+    return all(OPS[b[1]](version(tag), version(b[2])) for b in bounds)
+
+
 def range_problems(compat, where, tag):
     import yaml
     spec = (yaml.safe_load(Path(compat).read_text()) or {}).get("platform")
-    bounds = [BOUND.fullmatch(b) for b in spec.split()] if isinstance(spec, str) else []
-    if not bounds or not all(bounds):
+    inside = in_range(spec, tag)
+    if inside is None:
         return [f"{compat}: platform: is not a space-separated list of <op>vX.Y.Z (op: >= > <= < ==)"]
-    if not all(OPS[b[1]](version(tag), version(b[2])) for b in bounds):
+    if not inside:
         return [f"{where}: the platform pin is {tag}, outside {spec} ({compat} platform:)"]
     return []
 

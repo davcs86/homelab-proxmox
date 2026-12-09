@@ -66,7 +66,7 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
      -e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml \
      -e db_stage=bootstrap -e ansible_user=root -e ansible_host=<LAN IP of the container>
    ```
-   It creates the `deploy` user and your admin user (`admin_user`, keys from `admin_ssh_public_keys`), hardens sshd, installs the pinned Tailscale and joins as `db` with `tag:db`. Check
+   It creates the `deploy` user and your admin user (`admin_user`, keys from `admin_ssh_public_keys`), hardens sshd, installs the pinned Tailscale and joins as `db_tailnet_hostname` with the db host's `tailnet_host_tag` in `inventory/hosts.yml` (`tag:db`). Check
    **node-admin → list-devices**: `db` carries `tag:db`.
 6. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → db-host** with mode `check`
    (`--check`: changes nothing, lists what would change), then with mode `converge`. It installs the pinned packages, writes the

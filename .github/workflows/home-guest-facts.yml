@@ -1,0 +1,105 @@
+---
+name: home-guest-facts
+
+# What add-guest needs about one guest (scripts/guest-facts.py), read from the caller's newest main: no environment, no
+# secret. Fails for a retired, unmanaged or untagged configured guest, or an inventory entry that does not match configure.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      site:
+        description: The site, nodes/<site>.yml in the instance
+        type: string
+        required: true
+      guest:
+        description: A guest of the site
+        type: string
+        required: true
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+    outputs:
+      tag:
+        description: The tag its join key is minted for
+        value: ${{ jobs.facts.outputs.tag }}
+      recipients:
+        description: The node's and the owner's keys, comma-separated, as .sops.yaml lists them for its join file
+        value: ${{ jobs.facts.outputs.recipients }}
+      alias:
+        description: Its inventory hostname (empty for a configure-false guest)
+        value: ${{ jobs.facts.outputs.alias }}
+      tailnet_name:
+        description: The hostname it joins the tailnet as
+        value: ${{ jobs.facts.outputs.tailnet_name }}
+      environment:
+        description: production, or proxmox-<site> for a secrets-node guest
+        value: ${{ jobs.facts.outputs.environment }}
+      plays:
+        description: JSON list of the plays it gets (guest, db-host, app-host)
+        value: ${{ jobs.facts.outputs.plays }}
+      configure:
+        description: The site file's configure (true or false)
+        value: ${{ jobs.facts.outputs.configure }}
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    outputs:
+      tag: ${{ steps.facts.outputs.tag }}
+      recipients: ${{ steps.facts.outputs.recipients }}
+      alias: ${{ steps.facts.outputs.alias }}
+      tailnet_name: ${{ steps.facts.outputs.tailnet_name }}
+      environment: ${{ steps.facts.outputs.environment }}
+      plays: ${{ steps.facts.outputs.plays }}
+      configure: ${{ steps.facts.outputs.configure }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        working-directory: .
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
+      - name: The site files are valid (the schema and compat-check's cross-references)
+        run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
+      - name: The guest's facts (guest-facts.py checks the site and guest names first)
+        id: facts
+        env:
+          SITE: ${{ inputs.site }}
+          GUEST: ${{ inputs.guest }}
+        run: python3 ../home/scripts/guest-facts.py "$PLATFORM_INSTANCE_DIR" "$SITE" "$GUEST" >> "$GITHUB_OUTPUT"

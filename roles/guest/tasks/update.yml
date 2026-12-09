@@ -1,0 +1,44 @@
+---
+# Mode update: never reboots; a guest that needs one is reported.
+- name: Installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Hold every pinned package the guest has, at the version it holds
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ guest_pins | dict2items | map(attribute='key') | select('in', ansible_facts.packages) | list }}"
+
+- name: Upgrade every other package
+  ansible.builtin.apt:
+    upgrade: full
+    update_cache: true
+
+- name: Whether the guest needs a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: _guest_reboot
+
+- name: Report it
+  ansible.builtin.debug:
+    msg: "{{ 'Needs a reboot, which this run never does: the owner reboots it.' if _guest_reboot.stat.exists else 'No reboot needed.' }}"
+
+- name: The runner's directory for the workflow's summary
+  ansible.builtin.file:
+    path: "{{ guest_update_report_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  when: guest_update_report_dir is defined
+
+- name: A needed reboot, for the workflow's summary (a file per host on the runner)
+  ansible.builtin.copy:
+    dest: "{{ guest_update_report_dir }}/{{ inventory_hostname }}"
+    content: "reboot-required\n"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  when: _guest_reboot.stat.exists and guest_update_report_dir is defined

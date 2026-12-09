@@ -102,6 +102,33 @@ else
   [ ! -e "$flag" ] && pass "compare without a saved fingerprint fails and latches nothing" || fail "no before, no flag"
 fi
 
+# report: the upgrade's after-run (spec 5.4): both fingerprints and the changed keys; never latches, never fails on a diff.
+bash "$work/fp.sh" save > /dev/null
+bash "$work/fp.sh" report > "$work/out" 2>&1 && grep -qx "root access unchanged" "$work/out" && [ ! -e "$flag" ] \
+  && pass "report, identical: unchanged, exit 0, no flag" || fail "report identical" "$(cat "$work/out")"
+[ ! -e "$work/root/var/lib/homelab/root-access.before" ] && pass "report consumes the saved fingerprint" || fail "report consumes"
+bash "$work/fp.sh" save > /dev/null
+sed -i 's/^permitrootlogin without-password$/permitrootlogin yes/' "$SSHD_OUT"
+printf 'root:$y$changed:20001:0:99999:7:::\n' > "$work/root/etc/shadow"
+if bash "$work/fp.sh" report > "$work/out" 2>&1; then pass "report, changed: exit 0"; else fail "report changed: exit 0" "$(cat "$work/out")"; fi
+[ ! -e "$flag" ] && pass "report, changed: no flag is written" || fail "report latched" "$(cat "$flag")"
+grep -q "^root access changed (reported, not latched)" "$work/out" && grep -qx "  sshd.permitrootlogin" "$work/out" \
+  && grep -qx "  shadow.root" "$work/out" && pass "report names the changed keys" || fail "report keys" "$(cat "$work/out")"
+grep -qx "  sshd.permitrootlogin without-password" "$work/out" && grep -qx "  sshd.permitrootlogin yes" "$work/out" \
+  && pass "report prints the fingerprint before and after" || fail "report before/after" "$(cat "$work/out")"
+for line in 'root:$y$example:20000:0:99999:7:::' 'root:$y$changed:20001:0:99999:7:::'; do
+  ! grep -qF "$(printf '%s\n' "$line" | sha256sum | cut -d' ' -f1)" "$work/out" || fail "report shows no hash of root's shadow line"
+done
+grep -qx "  shadow.root (not shown)" "$work/out" && pass "report shows no hash of root's shadow line" || fail "shadow masked" "$(cat "$work/out")"
+echo sshd.port > "$flag"
+bash "$work/fp.sh" save > /dev/null
+sed -i 's/^port 22$/port 2222/' "$SSHD_OUT"
+bash "$work/fp.sh" report > /dev/null 2>&1 && [ "$(cat "$flag")" = sshd.port ] \
+  && pass "report leaves an existing flag as it is" || fail "report touched the flag" "$(cat "$flag")"
+rm "$flag"
+bash "$work/fp.sh" report > "$work/out" 2>&1 && rc=0 || rc=$?
+[ "$rc" = 2 ] && [ ! -e "$flag" ] && pass "report without a saved fingerprint: exit 2, no flag" || fail "report without before" "rc=$rc"
+
 # The heartbeat: every other check passing, it reports failure exactly while the flag exists.
 sed -e "s#/etc/pve-heartbeat#$work/root/etc/pve-heartbeat#g" -e "s#/var/lib/homelab#$work/root/var/lib/homelab#g" \
   "$heartbeat" > "$work/hb.sh"

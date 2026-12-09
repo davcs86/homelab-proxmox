@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Root-access fingerprint (spec 5.6), run as root over SSH stdin: no argument prints it; save keeps it; compare diffs
-# against the saved one, latches the changed keys (never values) in the flag the heartbeat reads, and fails.
+# Root-access fingerprint (spec 5.6), run as root over SSH stdin: no argument prints it; save keeps it; compare diffs against
+# the saved one, latches the changed keys (never values) in the heartbeat's flag and fails; report diffs, never latches (5.4).
 set -euo pipefail
 export LC_ALL=C
 state=/var/lib/homelab
@@ -16,6 +16,14 @@ fingerprint() {
   echo "shadow.root $(grep '^root:' /etc/shadow | sha256sum | cut -d' ' -f1)"
 }
 
+changed_keys() {
+  comm -3 "$before" <(printf '%s\n' "$1") | sed 's/^\t//' | awk '{ print ($1 == "sha256" || $1 == "absent") ? $2 : $1 }' | sort -u
+}
+
+shown() {
+  sed -e 's/^shadow\.root .*/shadow.root (not shown)/' -e 's/^/  /'
+}
+
 case "${1:-}" in
   "")
     fingerprint | sort
@@ -29,8 +37,7 @@ case "${1:-}" in
   compare)
     [ -s "$before" ] || { echo "no saved fingerprint ($before): run save first" >&2; exit 2; }
     now="$(fingerprint | sort)"
-    changed="$(comm -3 "$before" <(printf '%s\n' "$now") | sed 's/^\t//' \
-      | awk '{ print ($1 == "sha256" || $1 == "absent") ? $2 : $1 }' | sort -u)"
+    changed="$(changed_keys "$now")"
     rm -f "$before"
     if [ -n "$changed" ]; then
       { [ ! -e "$flag" ] || cat "$flag"; printf '%s\n' "$changed"; } | sort -u > "$flag.tmp"
@@ -42,8 +49,22 @@ case "${1:-}" in
     fi
     echo "root access unchanged"
     ;;
+  report)
+    [ -s "$before" ] || { echo "no saved fingerprint ($before): run save first" >&2; exit 2; }
+    now="$(fingerprint | sort)"
+    changed="$(changed_keys "$now")"
+    echo "before:"; shown < "$before"
+    echo "after:"; printf '%s\n' "$now" | shown
+    rm -f "$before"
+    if [ -n "$changed" ]; then
+      echo "root access changed (reported, not latched):"
+      while read -r key; do echo "  $key"; done <<< "$changed"
+    else
+      echo "root access unchanged"
+    fi
+    ;;
   *)
-    echo "usage: root-fingerprint.sh [save|compare]" >&2
+    echo "usage: root-fingerprint.sh [save|compare|report]" >&2
     exit 2
     ;;
 esac
