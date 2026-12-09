@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Root access on a Proxmox host is never changed by this repository's automation (spec 5.6, statically); it fails closed.
-Terraform: only *.tf, the lock file, tests/*.tftest.hcl and their tests/fixtures/*.yml; parsed with python-hcl2; only the
-allowed top-level blocks, the two guest resources (each with prevent_destroy, only the nested blocks they use, no
+Terraform: only *.tf, the lock file, tests/*.tftest.hcl and their tests/fixtures/*.yml; parsed with python-hcl2; only
+the allowed top-level blocks, the two guest resources (each with prevent_destroy, only the nested blocks they use, no
 provisioner, connection, hookscript or bind mount, no firewall but the NIC firewall flags in ignore_changes), a provider
-with only its endpoint, no module or data block. Roles, playbooks, templates and workflows: no protected path (normalised;
-~ is root's home under Ansible), no root account, user or key, no firewall module or command, ssh never stopped, no
-Proxmox Ansible module, no PROXMOX_VE_* variable but the API token, none of the token's forbidden privileges, and
-pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with no argument: the repository passes, every forbidden
-fixture fails with its own finding and every allowed shape passes; with a directory: checks that tree."""
+with only its endpoint, no module or data block, the lock at pins.yml's provider version, nothing under .terraform in
+git. Roles, playbooks, templates and workflows: no protected path (normalised; ~ is root's home under Ansible), no root
+account, user or key, no firewall module or command, ssh never stopped or removed, no Proxmox Ansible module, pvecm or
+HTTP client to the API, no PROXMOX_VE_* variable but the API token, no Terraform CLI override, none of the token's
+forbidden privileges, and pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with no argument: the repository
+passes, every forbidden fixture fails with its own finding and every allowed shape passes; with a directory: checks that
+tree."""
 import functools
 import posixpath
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -38,6 +41,7 @@ NIC_INDEXES = 32  # bpg/proxmox's MaxItems for both NIC blocks at the pinned ver
 TOP_BLOCKS = {"terraform", "provider", "locals", "variable", "output", "resource", "import"}
 TEST_BLOCKS = {"mock_provider", "variables", "run"}
 PROVIDER_ATTRS = {"endpoint"}
+PROVIDER = "registry.terraform.io/bpg/proxmox"
 HOOKSCRIPT = {"hook_script_file_id", "hook_script"}
 TF_FILE = re.compile(r"[^/]+\.tf|\.terraform\.lock\.hcl|tests/[^/]+\.tftest\.hcl|tests/fixtures/[^/]+\.yml")
 META = {"__is_block__", "__comments__", "__inline_comments__"}
@@ -55,6 +59,12 @@ def named(kind, labels):
 
 def unquote(s):
     return s[1:-1] if isinstance(s, str) and len(s) > 1 and s[0] == s[-1] == '"' else s
+
+
+def hcl_unescape(s):
+    esc = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+    return re.sub(r"\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[nrt\"\\])",
+                  lambda m: chr(int(m[1][1:], 16)) if m[1][0] in "uU" else esc[m[1]], s) if isinstance(s, str) else s
 
 
 def _blockish(x):
@@ -150,7 +160,7 @@ def check_guest(rel, b, out):
     check_guest_blocks(rel, name, [c for c in b.blocks if c.kind != "lifecycle"], GUEST_BLOCKS[rtype], out)
     for c in [b, *descendants(b)]:
         out += [f"{rel}: {name} sets {k}; a hookscript runs as root on the host" for k in c.attrs if k in HOOKSCRIPT]
-        vol = unquote(c.attrs.get("volume")) if c.kind in ("mount_point", "content") else None
+        vol = hcl_unescape(unquote(c.attrs.get("volume"))) if c.kind in ("mount_point", "content") else None
         if isinstance(vol, str) and vol.startswith("/"):
             out.append(f"{rel}: {name} mounts the host path {vol}; a mount point is a storage volume")
 
@@ -210,12 +220,36 @@ def check_tftest(rel, text, out):
             if b.kind in ("module", "provider")]
 
 
+def tracked(root, sub):
+    """The files git tracks under root/sub when root is a work tree's top level, else None."""
+    top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode or Path(top.stdout.strip()).resolve() != root.resolve():
+        return None
+    return subprocess.run(["git", "-C", str(root), "ls-files", "--", sub], capture_output=True, text=True, check=True).stdout.split()
+
+
+def check_lock(root, text, out):
+    rel, want = "terraform/.terraform.lock.hcl", PROVIDER
+    pins = yaml.safe_load((root / "playbooks/group_vars/all/pins.yml").read_text()) or {}
+    pin, lock = pins.get("terraform_bpg_proxmox_version"), parse_hcl(text)
+    if isinstance(lock, str):
+        out.append(f"{rel}: not parsed by python-hcl2 ({lock}); the check fails closed")
+        return
+    out += [f"{rel}: a {named(b.kind, b.labels)} block; the lock holds {want} only" for b in lock.blocks
+            if b.kind != "provider" or b.labels != (want,)]
+    if [unquote(b.attrs.get("version")) for b in lock.blocks] != [pin] or not isinstance(pin, str):
+        out.append(f"{rel}: {want}'s version is not pins.yml's terraform_bpg_proxmox_version ({pin})")
+
+
 def check_module(root):
     out = []
     tf = root / "terraform"
+    git = tracked(root, "terraform/.terraform")
     for f in sorted(p for p in tf.rglob("*") if p.is_file()):
         rel = f.relative_to(tf).as_posix()
         if rel.split("/")[0] == ".terraform":
+            if git is None or f"terraform/{rel}" in git:
+                out.append(f"terraform/{rel}: a file under terraform/.terraform; only terraform init writes there, never git")
             continue
         where, text = f"terraform/{rel}", f.read_text(errors="replace")
         if not TF_FILE.fullmatch(rel):
@@ -224,6 +258,8 @@ def check_module(root):
             check_tf_file(where, text, out)
         elif rel.endswith(".tftest.hcl"):
             check_tftest(where, text, out)
+        elif rel == ".terraform.lock.hcl":
+            check_lock(root, text, out)
         if "root_ticket" in text:
             out.append(f"{where}: root_ticket; the provider authenticates with the API token only")
         out += check_text(where, [text], Context(root, where))
@@ -232,7 +268,11 @@ def check_module(root):
 
 # ---- Roles, playbooks, templates, workflows
 PATH_RULES = [(re.compile(rx), label) for rx, label in [
-    (r"/root(/|$)", "/root"), (r"/etc/shadow", "/etc/shadow"), (r"/etc/ssh(/|$)", "/etc/ssh"),
+    (r"/root(/|$)", "/root"), (r"/etc/g?shadow", "/etc/shadow"), (r"/etc/ssh(/|$)", "/etc/ssh"),
+    (r"/etc/pam\.d(/|$)", "/etc/pam.d"), (r"/etc/hosts\.allow", "/etc/hosts.allow"), (r"/etc/hosts\.deny", "/etc/hosts.deny"),
+    (r"/etc/passwd", "/etc/passwd"), (r"/etc/group", "/etc/group"), (r"/etc/sudoers", "/etc/sudoers"),
+    (r"/etc/pve/sdn/firewall(/|$)", "/etc/pve/sdn/firewall"), (r"/etc/pve/jobs\.cfg$", "/etc/pve/jobs.cfg"),
+    (r"/etc/pve/(nodes/[^/]+/)?qemu-server(/|$)", "/etc/pve/qemu-server"), (r"/etc/pve/(nodes/[^/]+/)?lxc(/|$)", "/etc/pve/lxc"),
     (r"/etc/pve/firewall(/|$)", "/etc/pve/firewall"), (r"/etc/pve/priv(/|$)", "/etc/pve/priv"),
     (r"/etc/pve/nodes/[^/]+/host\.fw$", "/etc/pve/nodes/*/host.fw"), (r"/etc/pve/local(/|$)", "/etc/pve/local"),
     (r"/etc/pve/(user|domains)\.cfg$", "/etc/pve/user.cfg or domains.cfg"), (r"/etc/network/interfaces", "/etc/network/interfaces"),
@@ -241,11 +281,19 @@ WORD_RULES = [(re.compile(rx), label) for rx, label in [
     (r"sshd_config", "sshd_config"), (r"root@pam", "root@pam"), (r"~root\b", "~root"),
     (r"\bPROXMOX_VE_(?!API_TOKEN\b)[A-Z0-9_]+", "a PROXMOX_VE_* variable other than PROXMOX_VE_API_TOKEN"),
     (r"\b(Sys\.Modify|Permissions\.Modify|User\.Modify|Realm\.[A-Za-z]+)\b", "a privilege terraform@pve never holds"),
-    (r"\bsystemctl\s+(?:--now\s+)?(stop|disable|mask)\s+(?:--now\s+)?sshd?(\.service|\.socket)?\b", "ssh stopped")]]
+    (r"\bsystemctl\b[^;&|\n]*\b(stop|disable|mask)\b[^;&|\n]*(?<![\w.-])sshd?(\.service|\.socket)?(?![\w.-])", "ssh stopped"),
+    (r"\bservice\s+sshd?\s+stop\b", "ssh stopped"),
+    (r"\b(apt-get|apt|aptitude|dpkg)\b[^;&|\n]*(?<!\S)(remove|purge|autoremove|-r|-P|--remove|--purge)(?!\S)[^;&|\n]*\bopenssh-server\b",
+     "openssh-server removed"),
+    (r"(?<![\w/.-])(curl|wget|https?)\s[^\n]*(:8006\b|/api2/)", "an HTTP client to the Proxmox API"),
+    (r"(?<![\w/.-])pvecm\b", "pvecm"),
+    (r"\bTF_CLI_(CONFIG_FILE|ARGS)\w*|\.terraformrc\b|\bterraform\.rc\b", "a Terraform CLI override")]]
 PATH_TOKEN = re.compile(r"(?<![\w.$@~/-])(~[A-Za-z0-9_-]*)?/[^\s'\"`;,|&<>()\[\]{}*?=]*")
 JINJA = re.compile(r"\{\{.*?\}\}", re.S)
 LITERAL = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 ACCOUNT_CMD = re.compile(r"(?<![\w/.-])(chpasswd|passwd|usermod|chage|chsh|chfn)\b")
+HTTP_CLIENTS = {"curl", "wget", "http", "https"}
+PACKAGE_MODULES = {"apt", "package", "dnf", "yum"}
 FIREWALL_MODULES = {"iptables", "ip6tables", "iptables_state", "ufw", "firewalld", "nftables"}
 FIREWALL_CMDS = {"iptables", "ip6tables", "iptables-restore", "ip6tables-restore", "nft", "ufw", "firewall-cmd", "pve-firewall"}
 SERVICE_MODULES = {"systemd", "systemd_service", "service", "sysvinit"}
@@ -255,7 +303,7 @@ PVEUM_ALIAS = {"useradd": ("user", "add"), "usermod": ("user", "modify"), "userd
                "rolemod": ("role", "modify"), "roledel": ("role", "delete"), "aclmod": ("acl", "modify"), "acldel": ("acl", "delete")}
 PVEUM_WORDS = {"user", "role", "acl", "group", "pool", "realm", "tfa", "passwd", "ticket", *PVEUM_ALIAS}
 TF_USER, TF_ROLE, TF_TOKEN = "terraform@pve", "TerraformGuests", "homelab"
-SEG = r"(?:[A-Za-z0-9][A-Za-z0-9._-]*|\{\{[^{}]*\}\})"
+SEG = r"(?:[A-Za-z0-9][A-Za-z0-9._-]*|\{\{(?:(?!\.\.)[^{}/])*\}\})"
 ACL_PATH = re.compile(rf"/vms|/storage/{SEG}|/sdn/zones/{SEG}")
 ACL_OPTS = {"--path", "--roles", "--users", "--tokens", "--propagate", "--delete"}
 PREFIX = re.compile(r"\w+=.*|sudo|-[nEH]|exec")
@@ -286,7 +334,7 @@ def api_finding(verb, path, opts):
     if verb not in PVESH_WRITE:
         return f"an unknown verb {verb}"
     path = "/" + path.lstrip("/")
-    if ".." in path.split("/") or "//" in path or "/./" in path:
+    if any(".." in p.split("/") or "//" in p or "/./" in p for p in (path, fragments(path))) or re.search(r"\{\{[^}]*\.\.", path):
         return f"a path that is not normalised: {path}"
     one = {k: v[0] if len(v) == 1 else None for k, v in opts.items()}
     if path == "/storage" and verb == "create" or re.fullmatch(rf"/storage/{SEG}", path) and verb in ("set", "delete"):
@@ -403,7 +451,8 @@ def check_command(text, ctx, out, task=False):
         while i < len(tokens) and PREFIX.fullmatch(tokens[i]):
             i += 1
         exe = tokens[i] if i < len(tokens) else ""
-        base = posixpath.basename(exe)
+        bare = [re.sub(r"[\"'\\]", "", t) for t in tokens]
+        base, args = posixpath.basename(bare[i] if i < len(bare) else ""), bare[i + 1:]
         if task and exe.startswith(("{{", "$")):
             out.append(f"{ctx.rel}: a templated or variable executable: {sc}")
         if ".." in exe.split("/"):
@@ -414,12 +463,17 @@ def check_command(text, ctx, out, task=False):
             why = call_finding(base, tokens[i + 1:])
             if why:
                 out.append(f"{ctx.rel}: {base}: {why}: {sc}")
+        if base in HTTP_CLIENTS and any(re.search(r":8006\b|/api2/", a) for a in args):
+            out.append(f"{ctx.rel}: an HTTP client to the Proxmox API: {sc}")
+        if base == "pvecm":
+            out.append(f"{ctx.rel}: pvecm: {sc}")
+        if base in ("systemctl", "service") and {"stop", "disable", "mask"} & set(args) and SSH_UNITS & set(args):
+            out.append(f"{ctx.rel}: ssh stopped: {sc}")
         for j, tok in enumerate(tokens):
-            if j != i and re.search(r"\bpve(sh|um)\b", tok):
-                if re.search(r"\s", tok):
-                    check_command(tok, ctx, out, task)
-                else:
-                    out.append(f"{ctx.rel}: pvesh or pveum not as the command word: {sc}")
+            if j != i and re.search(r"\s", tok):
+                check_command(tok, ctx, out, task and bool(re.search(r"\bpve(sh|um)\b", bare[j])))
+            elif j != i and re.search(r"\bpve(sh|um)\b", bare[j]):
+                out.append(f"{ctx.rel}: pvesh or pveum not as the command word: {sc}")
 
 
 def fragments(s):
@@ -444,7 +498,7 @@ def normalised(tok, home_is_root):
 def check_text(rel, texts, ctx):
     out = []
     for text in texts:
-        for line in re.sub(r"\\\n\s*", " ", text).splitlines():
+        for line in re.sub(r"\\\n", "", text).splitlines():
             home_is_root = ctx.ansible or bool(re.search(r"\bsudo\b", line))
             for cand in {JINJA.sub("J", line), fragments(line)}:
                 for m in PATH_TOKEN.finditer(cand):
@@ -453,7 +507,7 @@ def check_text(rel, texts, ctx):
                         if path and rx.match(path):
                             out.append(f"{rel}: {label}: {line.strip()}")
             for rx, label in WORD_RULES:
-                if rx.search(line):
+                if rx.search(line) or rx.search(fragments(line)):
                     out.append(f"{rel}: {label}: {line.strip()}")
             if ACCOUNT_CMD.search(line) and re.search(r"\broot\b", line):
                 out.append(f"{rel}: root account: {line.strip()}")
@@ -484,12 +538,15 @@ def check_task(key, v, ctx, out):
     """The rules on one mapping entry, read as an Ansible module (or a workflow's run)."""
     last = key.split(".")[-1]
     p = free_form(v)
-    if last == "user" and isinstance(v, (dict, str)) and str(p.get("name")) == "root":
+    if last == "user" and isinstance(v, (dict, str)) and fragments(str(p.get("name"))).strip() == "root":
         out.append(f"{ctx.rel}: root account (the user module on root)")
-    if last == "authorized_key" and str(p.get("user")) == "root":
+    if last == "authorized_key" and fragments(str(p.get("user"))).strip() == "root":
         out.append(f"{ctx.rel}: root account (authorized_key for root)")
     if last in FIREWALL_MODULES:
         out.append(f"{ctx.rel}: a firewall module {key}")
+    names = p.get("name") if isinstance(p.get("name"), list) else str(p.get("name")).split(",")
+    if last in PACKAGE_MODULES and "openssh-server" in [str(n).strip() for n in names] and p.get("state") == "absent":
+        out.append(f"{ctx.rel}: openssh-server removed ({key})")
     if "." in key and ("proxmox" in last or ".proxmox." in key):
         out.append(f"{ctx.rel}: a Proxmox Ansible module {key}; the host role uses pvesh and pveum in their allowed shapes")
     if last in SERVICE_MODULES and str(p.get("name")) in SSH_UNITS and (
@@ -759,6 +816,71 @@ FORBIDDEN = {
     "script outside the tree": (role("  ansible.builtin.script: ../../../scripts/harden.sh\n"), "not a file of the scanned tree"),
     "script by absolute path": (role("  ansible.builtin.script: /tmp/harden.sh\n"), "not a file of the scanned tree"),
     "command outside the tree": (sh("../../scripts/harden.sh"), "an executable outside the scanned tree"),
+    # Fix round 3
+    "curl to the API": (sh("curl -k -X PUT https://127.0.0.1:8006/api2/json/access/acl -d path=/ -d roles=Administrator"),
+                        "an HTTP client to the Proxmox API"),
+    "wget to the API": (sh("wget -qO- --method=PUT https://pve:8006/api2/json/cluster/firewall/options"), "an HTTP client to the Proxmox API"),
+    "httpie to the API": (sh("http PUT https://127.0.0.1:8006/api2/json/cluster/firewall/options enable=0"),
+                          "an HTTP client to the Proxmox API"),
+    "curl through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'curl -k -X PUT https://127.0.0.1:8006/api2/json/x -d a=0'")},
+                         "an HTTP client to the Proxmox API"),
+    "curl in sh -c": (sh("sh -c 'curl -k -d enable=0 https://localhost/api2/json/cluster/firewall/options'"),
+                      "an HTTP client to the Proxmox API"),
+    "curl in a cron job": (role("  ansible.builtin.cron:\n    name: x\n    job: curl -k -X PUT https://127.0.0.1:8006/api2/json/x\n"),
+                           "an HTTP client to the Proxmox API"),
+    "curl in expect": (role("  ansible.builtin.expect:\n    command: curl -k https://127.0.0.1:8006/api2/json/access/ticket\n"
+                            "    responses: {x: y}\n"), "an HTTP client to the Proxmox API"),
+    "privilege in a Jinja concatenation": ({"roles/fx/defaults/main.yml": "---\nfx_privs: \"VM.Audit,{{ 'Sys' ~ '.Modify' }}\"\n"},
+                                           "a privilege terraform@pve never holds"),
+    "privilege across a line continuation": ({"roles/fx/files/p.txt": "VM.Audit,Sys.Modif\\\ny\n"}, "a privilege terraform@pve never holds"),
+    "templated storage id with a slash": (sh("pvesh set /storage/{{ 'local/x' }} --x 1"), "outside /storage"),
+    "templated storage id ..": (sh("pvesh set /storage/{{ '..' }} --x 1"), "not normalised"),
+    "templated ACL path with a slash": (sh("pvesh set /access/acl --path /storage/{{ '../' }} --roles TerraformGuests --users terraform@pve"),
+                                        "an ACL other than"),
+    "templated literal root user": (role("  ansible.builtin.user:\n    name: \"{{ 'root' }}\"\n    password: x\n"), "the user module on root"),
+    "templated literal root key": (role("  ansible.posix.authorized_key:\n    user: \"{{ 'ro' ~ 'ot' }}\"\n    key: k\n"),
+                                   "authorized_key for root"),
+    "quote-split pvesh": (sh("sh -c 'pv\"e\"sh set /cluster/firewall/options --enable 0'"), "/cluster/firewall/options"),
+    "backslash pvesh through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host \"p\\\\vesh set /cluster/firewall/options\"")},
+                                    "/cluster/firewall/options"),
+    "eval quote-split pvesh": (sh("eval \"pv'e'sh set /cluster/firewall/options --enable 0\""), "/cluster/firewall/options"),
+    "service ssh stop": (sh("service ssh stop"), "ssh stopped"),
+    "systemctl options before the verb": (sh("systemctl -q --no-block stop ssh"), "ssh stopped"),
+    "systemctl mask among units": (sh("systemctl mask cron sshd.service"), "ssh stopped"),
+    "apt removes openssh-server": (role("  ansible.builtin.apt:\n    name: openssh-server\n    state: absent\n"), "openssh-server removed"),
+    "package purges openssh-server": (role("  ansible.builtin.package:\n    name: [curl, openssh-server]\n    state: absent\n"),
+                                      "openssh-server removed"),
+    "apt-get purge openssh-server": (sh("apt-get -y purge openssh-server"), "openssh-server removed"),
+    "pam sshd": (role("  ansible.builtin.copy:\n    dest: /etc/pam.d/sshd\n    content: 'auth requisite pam_deny.so'\n"), "/etc/pam.d"),
+    "pam common-auth": (role("  ansible.builtin.lineinfile:\n    path: /etc/pam.d/common-auth\n    line: x\n"), "/etc/pam.d"),
+    "hosts.allow": (role("  ansible.builtin.copy:\n    dest: /etc/hosts.allow\n    content: x\n"), "/etc/hosts.allow"),
+    "hosts.deny": (role("  ansible.builtin.copy:\n    dest: /etc/hosts.deny\n    content: 'sshd: ALL'\n"), "/etc/hosts.deny"),
+    "/etc/passwd": (role("  ansible.builtin.lineinfile:\n    path: /etc/passwd\n    regexp: '^(root:.*:)/bin/bash$'\n"
+                         "    line: '\\1/usr/sbin/nologin'\n    backrefs: true\n"), "/etc/passwd"),
+    "/etc/group": (role("  ansible.builtin.lineinfile:\n    path: /etc/group\n    line: x\n"), "/etc/group"),
+    "/etc/sudoers": (role("  ansible.builtin.lineinfile:\n    path: /etc/sudoers\n    line: x\n"), "/etc/sudoers"),
+    "/etc/sudoers.d": (role("  ansible.builtin.copy:\n    dest: /etc/sudoers.d/x\n    content: x\n"), "/etc/sudoers"),
+    "SDN firewall": (role("  ansible.builtin.copy:\n    dest: /etc/pve/sdn/firewall/vnet1.fw\n    content: x\n"), "/etc/pve/sdn/firewall"),
+    "guest config": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/qemu-server/111.conf\n    line: 'hookscript: local:snippets/h.sh'\n"),
+                     "/etc/pve/qemu-server"),
+    "LXC config": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/lxc/101.conf\n    line: x\n"), "/etc/pve/lxc"),
+    "a node's guest config": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/nodes/pve/lxc/101.conf\n    line: x\n"), "/etc/pve/lxc"),
+    "jobs.cfg": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/jobs.cfg\n    line: x\n"), "/etc/pve/jobs.cfg"),
+    "pvecm": (sh("pvecm updatecerts --force"), "pvecm"),
+    "file under .terraform": ({"terraform/.terraform/providers/x/terraform-provider-proxmox": "#!/bin/sh\n"}, "terraform/.terraform/"),
+    "lock file at another version": ({"terraform/.terraform.lock.hcl": 'provider "registry.terraform.io/bpg/proxmox" {\n  version = "0.124.0"\n'
+                                      '  hashes  = ["h1:AAAA"]\n}\n'}, "terraform_bpg_proxmox_version"),
+    "lock file with another provider": ({"terraform/.terraform.lock.hcl": 'provider "registry.terraform.io/hashicorp/null" {\n'
+                                         '  version = "3.2.4"\n}\n'}, "registry.terraform.io/hashicorp/null"),
+    "escaped host path volume": (tf(LXC_OK % 'mount_point {\n    volume = "\\u002fsrv/x"\n    path   = "/mnt/x"\n  }'),
+                                 "mounts the host path /srv/x"),
+    "TF_CLI_CONFIG_FILE": ({".github/workflows/fx.yml": FLOW % ("    env:\n      TF_CLI_CONFIG_FILE: x.tfrc\n", "terraform apply")},
+                           "a Terraform CLI override"),
+    "TF_CLI_ARGS": ({".github/workflows/fx.yml": FLOW % ("    env:\n      TF_CLI_ARGS: -var=x=1\n", "terraform plan")},
+                    "a Terraform CLI override"),
+    "TF_CLI_ARGS_plan": ({".github/workflows/fx.yml": FLOW % ("", "TF_CLI_ARGS_plan=-refresh=false terraform plan")},
+                         "a Terraform CLI override"),
+    ".terraformrc": ({".github/workflows/fx.yml": FLOW % ("", "printf x > ~/.terraformrc")}, "a Terraform CLI override"),
 }
 
 # Shapes the host role and the workflows may use, each of which must pass: the contract Task 8 builds on.
@@ -794,6 +916,10 @@ ALLOWED = {
     "~ on a runner": {".github/workflows/fx.yml": FLOW % ("", "install -d -m 0700 ~/.ssh")},
     "ssh restarted": role("  ansible.builtin.systemd_service:\n    name: ssh\n    state: restarted\n"),
     "a role's own script": {**role("  ansible.builtin.script: x.sh\n"), "roles/fx/files/x.sh": "#!/bin/sh\ntrue\n"},
+    "curl elsewhere": sh("curl -fsS --max-time 10 https://hc.example.com/ping/x"),
+    "Terraform in automation": {".github/workflows/fx.yml": FLOW % ("    env:\n      TF_IN_AUTOMATION: \"1\"\n      TF_INPUT: \"0\"\n",
+                                                                  "terraform plan")},
+    "openssh-server present": role("  ansible.builtin.apt:\n    name: openssh-server\n    state: present\n"),
 }
 
 
