@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Root access on a Proxmox host is never changed by this repository's automation (spec 5.6, statically). The Terraform
-module owns guests only: each guest resource has prevent_destroy, no other resource type, no provider ssh block or ticket
-or credential, no firewall attribute, every secret-shaped variable sensitive. No role, playbook, template or workflow
-touches sshd's configuration, /root, the root account, root@pam, /etc/pve/firewall/ or /etc/network/interfaces, or runs
-pvesh to change anything outside /storage, /cluster/backup and terraform@pve's user, role, token and ACL entries.
-Run with no argument: the repository passes and every forbidden fixture fails; with a directory: checks that tree."""
+"""Root access on a Proxmox host is never changed by this repository's automation (spec 5.6, statically); it fails closed.
+Terraform: only *.tf, the lock file, tests/*.tftest.hcl and their tests/fixtures/*.yml; parsed with python-hcl2; only the
+allowed top-level blocks, the two guest resources (each with prevent_destroy, only the nested blocks they use, no
+provisioner, connection, hookscript or bind mount, no firewall but the NIC firewall flags in ignore_changes), a provider
+with only its endpoint, no module or data block. Roles, playbooks, templates and workflows: no protected path (normalised;
+~ is root's home under Ansible), no root account, user or key, no firewall module or command, ssh never stopped, no
+Proxmox Ansible module, no PROXMOX_VE_* variable but the API token, none of the token's forbidden privileges, and
+pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with no argument: the repository passes, every forbidden
+fixture fails with its own finding and every allowed shape passes; with a directory: checks that tree."""
+import functools
+import posixpath
 import re
 import shlex
 import shutil
@@ -13,108 +18,512 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import hcl2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCOPE = ("terraform", "roles", "playbooks", "templates", ".github/workflows")
-GUEST_TYPES = {"proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"}
+
+# ---- Terraform
+LXC, VM = "proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"
+IPCONFIG = {"ip_config": {"ipv4": {}}}
+GUEST_BLOCKS = {
+    LXC: {"operating_system": {}, "cpu": {}, "memory": {}, "disk": {}, "mount_point": {}, "network_interface": {}, "features": {},
+          "initialization": IPCONFIG},
+    VM: {"clone": {}, "cpu": {}, "agent": {}, "operating_system": {}, "serial_device": {}, "vga": {}, "memory": {}, "disk": {},
+         "network_device": {}, "initialization": IPCONFIG},
+}
+NIC = {LXC: "network_interface", VM: "network_device"}
+NIC_INDEXES = 32  # bpg/proxmox's MaxItems for both NIC blocks at the pinned version
+TOP_BLOCKS = {"terraform", "provider", "locals", "variable", "output", "resource", "import"}
+TEST_BLOCKS = {"mock_provider", "variables", "run"}
+PROVIDER_ATTRS = {"endpoint"}
+HOOKSCRIPT = {"hook_script_file_id", "hook_script"}
+TF_FILE = re.compile(r"[^/]+\.tf|\.terraform\.lock\.hcl|tests/[^/]+\.tftest\.hcl|tests/fixtures/[^/]+\.yml")
+META = {"__is_block__", "__comments__", "__inline_comments__"}
 SECRET_NAME = re.compile(r"token|secret|password|passwd|passphrase|credential|ticket|otp|private|key", re.I)
-PROVIDER_AUTH = ("auth_ticket", "api_token", "csrf_prevention_token", "otp", "password", "username")
-BLOCK = re.compile(r'([A-Za-z_][\w-]*)((?:\s+"[^"\n]*")*)\s*\{')
-PATHS = [(re.compile(r"sshd_config"), "sshd_config"), (re.compile(r"(?<![\w.~/-])/root(?![\w.-])"), "/root"),
-         (re.compile(r"~root\b"), "~root"), (re.compile(r"/etc/shadow"), "/etc/shadow"), (re.compile(r"root@pam"), "root@pam"),
-         (re.compile(r"/etc/pve/firewall"), "/etc/pve/firewall"), (re.compile(r"/etc/network/interfaces"), "/etc/network/interfaces")]
-ACCOUNT_CMD = re.compile(r"(?<![\w/.-])(chpasswd|passwd|usermod|chage|chsh|chfn)\b")
-USER_MODULES = {"user", "ansible.builtin.user"}
-KEY_MODULES = {"authorized_key", "ansible.posix.authorized_key"}
-PVESH_READ = {"get", "ls", "usage", "help"}
-PVESH_WRITE = {"create", "set", "delete"}
-TF_USER, TF_ROLE = "terraform@pve", "TerraformGuests"
 
 
-def strip_hcl_comments(text):
-    out, i, in_str = [], 0, False
-    while i < len(text):
-        c = text[i]
-        if in_str:
-            out.append(text[i:i + 2] if c == "\\" else c)
-            i += 2 if c == "\\" else 1
-            in_str = c != '"'
+class Block:
+    def __init__(self, kind, labels, attrs, blocks):
+        self.kind, self.labels, self.attrs, self.blocks = kind, labels, attrs, blocks
+
+
+def named(kind, labels):
+    return " ".join([kind, *labels])
+
+
+def unquote(s):
+    return s[1:-1] if isinstance(s, str) and len(s) > 1 and s[0] == s[-1] == '"' else s
+
+
+def _blockish(x):
+    if not isinstance(x, dict):
+        return False
+    keys = [k for k in x if k not in META]
+    return bool(x.get("__is_block__")) or (len(keys) == 1 and _blockish(x[keys[0]]))
+
+
+def _block(kind, x, labels=()):
+    if not x.get("__is_block__"):
+        (label,) = [k for k in x if k not in META]
+        return _block(kind, x[label], labels + (unquote(label),))
+    attrs, blocks = {}, []
+    for k, v in x.items():
+        if k in META:
             continue
-        if c == "#" or text.startswith("//", i):
-            j = text.find("\n", i)
-            i = len(text) if j < 0 else j
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = len(text) if j < 0 else j + 2
+        if isinstance(v, list) and v and all(_blockish(i) for i in v):
+            blocks += [_block(k, i) for i in v]
         else:
-            in_str = c == '"'
-            out.append(c)
-            i += 1
-    return "".join(out)
+            attrs[k] = v
+    return Block(kind, labels, attrs, blocks)
 
 
-def blocks(text):
-    """Top-level blocks of comment-free HCL: (type, labels, body)."""
-    found, i, depth, in_str = [], 0, 0, False
-    while i < len(text):
-        c = text[i]
-        if in_str:
-            i += 2 if c == "\\" else 1
-            in_str = c != '"'
+@functools.lru_cache(maxsize=None)
+def parse_hcl(text):
+    """The file as a root Block, or the parser's error class name."""
+    try:
+        return _block("", {**hcl2.loads(text), "__is_block__": True})
+    except Exception as e:  # noqa: BLE001 - any parser failure is a finding
+        return type(e).__name__
+
+
+def tf_strings(v):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k not in META:
+                yield k
+                yield from tf_strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from tf_strings(x)
+    elif isinstance(v, str):
+        yield v
+
+
+def descendants(b):
+    for c in b.blocks:
+        yield c
+        yield from descendants(c)
+
+
+def check_firewall(rel, b, out, guest=None):
+    """No firewall attribute, block or reference, but a guest's NIC firewall flags in its ignore_changes."""
+    if b.kind == "firewall" or "firewall" in b.labels:
+        out.append(f"{rel}: a firewall block; Terraform never sets a firewall")
+    for k, v in b.attrs.items():
+        texts = [k, *tf_strings(v)]
+        if guest and b.kind == "lifecycle" and k == "ignore_changes":
+            ok = {f"${{{NIC[guest]}[{i}].firewall}}" for i in range(NIC_INDEXES)}
+            texts = [t for t in texts if t not in ok]
+        if any(re.search(r"\bfirewall\b", t) for t in texts):
+            out.append(f"{rel}: firewall in {k}; Terraform never sets a firewall (only {NIC.get(guest, 'the NIC')}[i].firewall "
+                       "may be ignored)")
+    for c in b.blocks:
+        check_firewall(rel, c, out, guest)
+
+
+def check_guest_blocks(rel, name, blocks, allowed, out):
+    for c in blocks:
+        label = c.labels[0] if c.labels else ""
+        if c.kind in ("provisioner", "connection"):
+            out.append(f"{rel}: {name} has a {c.kind} block; Terraform runs nothing on a host")
+        elif c.kind == "dynamic" and label in allowed:
+            for content in c.blocks:
+                if content.kind == "content":
+                    check_guest_blocks(rel, name, content.blocks, allowed[label], out)
+                else:
+                    out.append(f"{rel}: {name}: dynamic {label} holds a {content.kind} block")
+        elif c.kind in allowed:
+            check_guest_blocks(rel, name, c.blocks, allowed[c.kind], out)
+        else:
+            out.append(f"{rel}: {name} has a {named(c.kind, c.labels)} block; the guest resources use only {', '.join(sorted(allowed))}")
+
+
+def check_guest(rel, b, out):
+    rtype, name = b.labels[0], ".".join(b.labels)
+    life = [c for c in b.blocks if c.kind == "lifecycle"]
+    if not any(c.attrs.get("prevent_destroy") is True for c in life):
+        out.append(f"{rel}: resource {name} lacks lifecycle prevent_destroy = true")
+    for c in life:
+        out += [f"{rel}: {name}: lifecycle holds a {d.kind} block" for d in c.blocks if d.kind not in ("precondition", "postcondition")]
+    check_guest_blocks(rel, name, [c for c in b.blocks if c.kind != "lifecycle"], GUEST_BLOCKS[rtype], out)
+    for c in [b, *descendants(b)]:
+        out += [f"{rel}: {name} sets {k}; a hookscript runs as root on the host" for k in c.attrs if k in HOOKSCRIPT]
+        vol = unquote(c.attrs.get("volume")) if c.kind in ("mount_point", "content") else None
+        if isinstance(vol, str) and vol.startswith("/"):
+            out.append(f"{rel}: {name} mounts the host path {vol}; a mount point is a storage volume")
+
+
+def check_tf_file(rel, text, out):
+    root = parse_hcl(text)
+    if isinstance(root, str):
+        out.append(f"{rel}: not parsed by python-hcl2 ({root}); the check fails closed")
+        return
+    out += [f"{rel}: a top-level attribute {k}" for k in root.attrs]
+    guests = [id(d) for d in guest_dynamics(root)]
+    for b in descendants(root):
+        if b.kind in ("module", "provisioner", "connection", "data") or (b.kind == "dynamic" and id(b) not in guests):
+            out.append(f"{rel}: a {named(b.kind, ['.'.join(b.labels)])} block; the module is guests only, in one directory")
+    for b in root.blocks:
+        name = ".".join(b.labels)
+        if b.kind not in TOP_BLOCKS:
+            out.append(f"{rel}: a top-level {b.kind} {name} block; the module holds only {', '.join(sorted(TOP_BLOCKS))}")
+        elif b.kind == "resource" and (len(b.labels) != 2 or b.labels[0] not in GUEST_BLOCKS):
+            out.append(f"{rel}: resource {(b.labels or ('',))[0]} is not a guest resource; Terraform owns guests only")
+        elif b.kind == "resource":
+            check_guest(rel, b, out)
+            check_firewall(rel, b, out, b.labels[0])
             continue
-        if c == '"':
-            in_str = True
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        elif depth == 0 and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_-")):
-            m = BLOCK.match(text, i)
-            if m:
-                start = j = m.end()
-                level, s = 1, False
-                while j < len(text) and level:
-                    ch = text[j]
-                    if s:
-                        j += 2 if ch == "\\" else 1
-                        s = ch != '"'
-                        continue
-                    s = ch == '"'
-                    level += {"{": 1, "}": -1}.get(ch, 0)
-                    j += 1
-                found.append((m[1], re.findall(r'"([^"]*)"', m[2]), text[start:j - 1]))
-                i = j
-                continue
-        i += 1
-    return found
+        elif b.kind == "provider":
+            if b.labels != ("proxmox",):
+                out.append(f"{rel}: provider {name}; only proxmox")
+            out += [f"{rel}: provider {name} sets {k}; it has only its endpoint, auth comes from PROXMOX_VE_API_TOKEN"
+                    for k in b.attrs if k not in PROVIDER_ATTRS]
+            out += [f"{rel}: provider {name} has a {named(c.kind, c.labels)} block; an ssh block needs root's key"
+                    for c in b.blocks]
+        elif b.kind == "terraform":
+            out += [f"{rel}: terraform sets {k}" for k in b.attrs if k != "required_version"]
+            for c in b.blocks:
+                if c.kind == "required_providers":
+                    if set(c.attrs) != {"proxmox"} or unquote((c.attrs["proxmox"] or {}).get("source")) != "bpg/proxmox":
+                        out.append(f"{rel}: required_providers other than proxmox = bpg/proxmox: {sorted(c.attrs)}")
+                elif not (c.kind == "backend" and c.labels == ("local",) and not c.attrs and not c.blocks):
+                    out.append(f"{rel}: terraform holds {named(c.kind, c.labels)}; only required_providers and an empty "
+                               "backend \"local\"")
+        elif b.kind == "variable" and SECRET_NAME.search(name) and b.attrs.get("sensitive") is not True:
+            out.append(f"{rel}: variable {name} can carry a secret and is not sensitive = true")
+        check_firewall(rel, b, out)
+
+
+def guest_dynamics(root):
+    return [d for b in root.blocks if b.kind == "resource" and b.labels and b.labels[0] in GUEST_BLOCKS for d in descendants(b)]
+
+
+def check_tftest(rel, text, out):
+    root = parse_hcl(text)
+    if isinstance(root, str):
+        out.append(f"{rel}: not parsed by python-hcl2 ({root}); the check fails closed")
+        return
+    out += [f"{rel}: a top-level {b.kind} block in a test" for b in root.blocks if b.kind not in TEST_BLOCKS]
+    out += [f"{rel}: a {b.kind} block in a test; tests run the module with a mock provider only" for b in descendants(root)
+            if b.kind in ("module", "provider")]
 
 
 def check_module(root):
     out = []
-    for tf in sorted((root / "terraform").glob("*.tf")):
-        rel, text = tf.relative_to(root), strip_hcl_comments(tf.read_text())
-        if re.search(r'\bfirewall\b\s*[={]|"firewall"', text):
-            out.append(f"{rel}: a firewall attribute or block; Terraform never sets a guest's firewall")
+    tf = root / "terraform"
+    for f in sorted(p for p in tf.rglob("*") if p.is_file()):
+        rel = f.relative_to(tf).as_posix()
+        if rel.split("/")[0] == ".terraform":
+            continue
+        where, text = f"terraform/{rel}", f.read_text(errors="replace")
+        if not TF_FILE.fullmatch(rel):
+            out.append(f"{where}: not a module file (*.tf in terraform/), the lock file, tests/*.tftest.hcl or tests/fixtures/*.yml")
+        elif rel.endswith(".tf"):
+            check_tf_file(where, text, out)
+        elif rel.endswith(".tftest.hcl"):
+            check_tftest(where, text, out)
         if "root_ticket" in text:
-            out.append(f"{rel}: root_ticket; the provider authenticates with the API token only")
-        for kind, labels, body in blocks(text):
-            name = ".".join(labels)
-            if kind == "resource" and labels[0] not in GUEST_TYPES:
-                out.append(f"{rel}: resource {labels[0]} is not a guest resource; Terraform owns guests only")
-            elif kind == "resource":
-                life = [b for k, _, b in blocks(body) if k == "lifecycle"]
-                if not any(re.search(r"\bprevent_destroy\s*=\s*true\b", b) for b in life):
-                    out.append(f"{rel}: resource {name} lacks lifecycle prevent_destroy = true")
-            elif kind == "provider":
-                if any(k == "ssh" for k, _, _ in blocks(body)) or re.search(r"\bssh\s*=", body):
-                    out.append(f"{rel}: provider {name} has an ssh block; it would need root's SSH key")
-                for attr in PROVIDER_AUTH:
-                    if re.search(rf"\b{attr}\s*=", body):
-                        out.append(f"{rel}: provider {name} sets {attr}; auth comes only from PROXMOX_VE_API_TOKEN")
-            elif kind == "variable" and SECRET_NAME.search(name) and not re.search(r"\bsensitive\s*=\s*true\b", body):
-                out.append(f"{rel}: variable {name} can carry a secret and is not sensitive = true")
+            out.append(f"{where}: root_ticket; the provider authenticates with the API token only")
+        out += check_text(where, [text], Context(root, where))
     return out
+
+
+# ---- Roles, playbooks, templates, workflows
+PATH_RULES = [(re.compile(rx), label) for rx, label in [
+    (r"/root(/|$)", "/root"), (r"/etc/shadow", "/etc/shadow"), (r"/etc/ssh(/|$)", "/etc/ssh"),
+    (r"/etc/pve/firewall(/|$)", "/etc/pve/firewall"), (r"/etc/pve/priv(/|$)", "/etc/pve/priv"),
+    (r"/etc/pve/nodes/[^/]+/host\.fw$", "/etc/pve/nodes/*/host.fw"), (r"/etc/pve/local(/|$)", "/etc/pve/local"),
+    (r"/etc/pve/(user|domains)\.cfg$", "/etc/pve/user.cfg or domains.cfg"), (r"/etc/network/interfaces", "/etc/network/interfaces"),
+    (r"/etc/nftables(\.conf|\.d)(/|$)", "nftables"), (r"/etc/iptables(/|$)", "/etc/iptables")]]
+WORD_RULES = [(re.compile(rx), label) for rx, label in [
+    (r"sshd_config", "sshd_config"), (r"root@pam", "root@pam"), (r"~root\b", "~root"),
+    (r"\bPROXMOX_VE_(?!API_TOKEN\b)[A-Z0-9_]+", "a PROXMOX_VE_* variable other than PROXMOX_VE_API_TOKEN"),
+    (r"\b(Sys\.Modify|Permissions\.Modify|User\.Modify|Realm\.[A-Za-z]+)\b", "a privilege terraform@pve never holds"),
+    (r"\bsystemctl\s+(?:--now\s+)?(stop|disable|mask)\s+(?:--now\s+)?sshd?(\.service|\.socket)?\b", "ssh stopped")]]
+PATH_TOKEN = re.compile(r"(?<![\w.$@~/-])(~[A-Za-z0-9_-]*)?/[^\s'\"`;,|&<>()\[\]{}*?=]*")
+JINJA = re.compile(r"\{\{.*?\}\}", re.S)
+LITERAL = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+ACCOUNT_CMD = re.compile(r"(?<![\w/.-])(chpasswd|passwd|usermod|chage|chsh|chfn)\b")
+FIREWALL_MODULES = {"iptables", "ip6tables", "iptables_state", "ufw", "firewalld", "nftables"}
+FIREWALL_CMDS = {"iptables", "ip6tables", "iptables-restore", "ip6tables-restore", "nft", "ufw", "firewall-cmd", "pve-firewall"}
+SERVICE_MODULES = {"systemd", "systemd_service", "service", "sysvinit"}
+SSH_UNITS = {"ssh", "sshd", "ssh.service", "sshd.service", "ssh.socket"}
+PVESH_READ, PVESH_WRITE = {"get", "ls", "usage", "help"}, {"create", "set", "delete"}
+PVEUM_ALIAS = {"useradd": ("user", "add"), "usermod": ("user", "modify"), "userdel": ("user", "delete"), "roleadd": ("role", "add"),
+               "rolemod": ("role", "modify"), "roledel": ("role", "delete"), "aclmod": ("acl", "modify"), "acldel": ("acl", "delete")}
+PVEUM_WORDS = {"user", "role", "acl", "group", "pool", "realm", "tfa", "passwd", "ticket", *PVEUM_ALIAS}
+TF_USER, TF_ROLE, TF_TOKEN = "terraform@pve", "TerraformGuests", "homelab"
+SEG = r"(?:[A-Za-z0-9][A-Za-z0-9._-]*|\{\{[^{}]*\}\})"
+ACL_PATH = re.compile(rf"/vms|/storage/{SEG}|/sdn/zones/{SEG}")
+ACL_OPTS = {"--path", "--roles", "--users", "--tokens", "--propagate", "--delete"}
+PREFIX = re.compile(r"\w+=.*|sudo|-[nEH]|exec")
+TRUE, FALSE = {True, "yes", "true", "True", "1", 1}, {False, "no", "false", "False", "0", 0}
+
+
+class Context:
+    def __init__(self, root, rel):
+        self.root, self.rel = root, rel
+        self.ansible = rel.startswith(("roles/", "playbooks/"))
+
+
+def options(args):
+    opts = {}
+    for i, a in enumerate(args):
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            opts.setdefault(key, []).append(val if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return opts
+
+
+def api_finding(verb, path, opts):
+    """Why an API call (pvesh, pveum or uri) is outside the host role's shapes, or None."""
+    if "{{" in verb:
+        return "a templated verb"
+    if verb in PVESH_READ:
+        return None
+    if verb not in PVESH_WRITE:
+        return f"an unknown verb {verb}"
+    path = "/" + path.lstrip("/")
+    if ".." in path.split("/") or "//" in path or "/./" in path:
+        return f"a path that is not normalised: {path}"
+    one = {k: v[0] if len(v) == 1 else None for k, v in opts.items()}
+    if path == "/storage" and verb == "create" or re.fullmatch(rf"/storage/{SEG}", path) and verb in ("set", "delete"):
+        return None
+    if path == "/cluster/backup" and verb == "create" or re.fullmatch(rf"/cluster/backup/{SEG}", path) and verb in ("set", "delete"):
+        return "a backup job's hook script runs as root" if "--script" in opts else None
+    if "--groups" in opts and path.startswith("/access/"):
+        return "--groups on terraform@pve or its grants"
+    if path == "/access/users" and verb == "create" and one.get("--userid") == TF_USER or path == f"/access/users/{TF_USER}" and verb in ("set", "delete"):
+        return None
+    if path == f"/access/users/{TF_USER}/token/{TF_TOKEN}":
+        if verb == "create" and one.get("--privsep") != "1" or verb == "set" and "--privsep" in opts and one.get("--privsep") != "1":
+            return f"the token {TF_USER}!{TF_TOKEN} without --privsep 1"
+        return None
+    if path == "/access/roles" and verb == "create" and one.get("--roleid") == TF_ROLE or path == f"/access/roles/{TF_ROLE}" and verb in ("set", "delete"):
+        privs = " ".join(opts.get("--privs", []))
+        if re.search(r"Sys\.Modify|Permissions\.Modify|User\.Modify|Realm\.", privs):
+            return f"{TF_ROLE} with a forbidden privilege: {privs}"
+        return None
+    if path == "/access/acl" and verb == "set":
+        principals = [(k, v) for k in ("--users", "--tokens") for v in opts.get(k, [])]
+        if not set(opts) <= ACL_OPTS or not ACL_PATH.fullmatch(one.get("--path") or "") or one.get("--roles") != TF_ROLE \
+                or principals not in ([("--users", TF_USER)], [("--tokens", f"{TF_USER}!{TF_TOKEN}")]):
+            return f"an ACL other than {TF_ROLE} for {TF_USER} or its token on /vms, /storage/<id> or /sdn/zones/<id>"
+        return None
+    return f"outside /storage, /cluster/backup and {TF_USER}'s own objects: {verb} {path}"
+
+
+def pveum_call(args):
+    """A pveum command as (verb, path, options) for api_finding, or a finding string."""
+    if not args or "{{" in args[0]:
+        return "a templated or missing pveum subcommand"
+    words = list(PVEUM_ALIAS.get(args[0], (args[0],))) + args[1:]
+    head, rest = words[0], words[1:]
+    if head == "user" and rest[:1] == ["token"]:
+        sub, ids, rest = (rest[1:2] or [""])[0], rest[2:4], rest[4:]
+        if sub in ("list", "permissions"):
+            return None
+        verb = {"add": "create", "modify": "set", "remove": "delete", "delete": "delete"}.get(sub)
+        return (verb, f"/access/users/{ids[0]}/token/{ids[1]}", options(rest)) if verb and len(ids) == 2 else f"pveum user token {sub}"
+    sub = (rest[:1] or [""])[0]
+    if head in ("user", "role", "acl", "group", "pool", "realm") and sub == "list" or head == "user" and sub == "permissions":
+        return None
+    if head in ("user", "role", "acl") and sub in ("add", "modify", "delete") and len(rest) > 1:
+        target, opts = rest[1], options(rest[2:])
+        if head == "acl":
+            return ("set", "/access/acl", {**opts, "--path": [target], **({"--delete": ["1"]} if sub == "delete" else {})}) \
+                if sub != "add" else "pveum acl add"
+        if sub == "add":
+            key = "--userid" if head == "user" else "--roleid"
+            return "create", f"/access/{head}s", {**opts, key: [target]}
+        return ("set" if sub == "modify" else "delete"), f"/access/{head}s/{target}", opts
+    return f"pveum {' '.join(words[:2])}"
+
+
+def call_finding(tool, args):
+    if tool == "pveum":
+        call = pveum_call(args)
+        return call if call is None or isinstance(call, str) else api_finding(*call)
+    return api_finding(args[0] if args else "", args[1] if len(args) > 1 else "", options(args[2:]))
+
+
+def simple_commands(text):
+    """A shell string split at ; & | newlines ( ) { } ` and $( outside quotes, {{ }} and ${ }; comments dropped."""
+    out, cur, i, q = [], [], 0, None
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == "\\" and q == '"':
+                cur.append(text[i:i + 2])
+                i += 2
+                continue
+            q = None if c == q else q
+            cur.append(c)
+            i += 1
+            continue
+        for start, end in (("{{", "}}"), ("${", "}")):
+            if text.startswith(start, i):
+                j = text.find(end, i + 2)
+                j = len(text) if j < 0 else j + len(end)
+                cur.append(re.sub(r"\s+", "", text[i:j]))
+                i = j
+                break
+        else:
+            if c == "#" and (not cur or cur[-1].isspace()):
+                j = text.find("\n", i)
+                i = len(text) if j < 0 else j
+            elif c in "'\"":
+                q = c
+                cur.append(c)
+                i += 1
+            elif c == "\\":
+                cur.append(text[i:i + 2])
+                i += 2
+            elif c in ";&|\n(){}`" or text.startswith("$(", i):
+                out.append("".join(cur))
+                cur = []
+                i += 2 if text.startswith("$(", i) else 1
+            else:
+                cur.append(c)
+                i += 1
+    out.append("".join(cur))
+    return [s.strip() for s in out if s.strip()]
+
+
+def check_command(text, ctx, out, task=False):
+    """A command string: each pvesh or pveum call must be plain, and a task's executable literal."""
+    for sc in simple_commands(text):
+        try:
+            tokens = shlex.split(sc)
+        except ValueError:
+            tokens = sc.split()
+        i = 0
+        while i < len(tokens) and PREFIX.fullmatch(tokens[i]):
+            i += 1
+        exe = tokens[i] if i < len(tokens) else ""
+        base = posixpath.basename(exe)
+        if task and exe.startswith(("{{", "$")):
+            out.append(f"{ctx.rel}: a templated or variable executable: {sc}")
+        if ".." in exe.split("/"):
+            out.append(f"{ctx.rel}: an executable outside the scanned tree: {sc}")
+        if base in FIREWALL_CMDS:
+            out.append(f"{ctx.rel}: a firewall command: {sc}")
+        if base in ("pvesh", "pveum"):
+            why = call_finding(base, tokens[i + 1:])
+            if why:
+                out.append(f"{ctx.rel}: {base}: {why}: {sc}")
+        for j, tok in enumerate(tokens):
+            if j != i and re.search(r"\bpve(sh|um)\b", tok):
+                if re.search(r"\s", tok):
+                    check_command(tok, ctx, out, task)
+                else:
+                    out.append(f"{ctx.rel}: pvesh or pveum not as the command word: {sc}")
+
+
+def fragments(s):
+    """s with each {{ }} replaced by the string literals it holds, joined: what a concatenation could spell."""
+    def joined(m):
+        parts = [a or b for a, b in LITERAL.findall(m[0])]
+        return "".join(parts) if parts else "J"
+    return JINJA.sub(joined, s)
+
+
+def normalised(tok, home_is_root):
+    m = re.match(r"~([A-Za-z0-9_-]*)", tok)
+    if m:
+        if not (m[1] == "root" or m[1] == "" and home_is_root):
+            return None
+        tok = "/root" + tok[m.end():]
+    tok = re.sub(r"/+", "/", tok)
+    n = posixpath.normpath(tok)
+    return n + "/" if tok.endswith("/") and not n.endswith("/") else n
+
+
+def check_text(rel, texts, ctx):
+    out = []
+    for text in texts:
+        for line in re.sub(r"\\\n\s*", " ", text).splitlines():
+            home_is_root = ctx.ansible or bool(re.search(r"\bsudo\b", line))
+            for cand in {JINJA.sub("J", line), fragments(line)}:
+                for m in PATH_TOKEN.finditer(cand):
+                    path = normalised(m[0], home_is_root)
+                    for rx, label in PATH_RULES:
+                        if path and rx.match(path):
+                            out.append(f"{rel}: {label}: {line.strip()}")
+            for rx, label in WORD_RULES:
+                if rx.search(line):
+                    out.append(f"{rel}: {label}: {line.strip()}")
+            if ACCOUNT_CMD.search(line) and re.search(r"\broot\b", line):
+                out.append(f"{rel}: root account: {line.strip()}")
+            for m in re.finditer(r"\b(pvesh|pveum)\s+(\S+)", line):
+                if m[2] in PVESH_WRITE | PVEUM_WORDS or "{{" in m[2]:
+                    check_command(line[m.start():], ctx, out)
+    return sorted(set(out), key=out.index)
+
+
+def free_form(v):
+    return dict(re.findall(r"(\w+)=['\"]?([^\s'\"]+)", v)) if isinstance(v, str) else v if isinstance(v, dict) else {}
+
+
+def check_script(arg, ctx, out):
+    if not isinstance(arg, str) or not arg.split():
+        return
+    path = arg.split()[0]
+    rel = Path(ctx.rel)
+    bases = [rel.parent.parent / "files"] if rel.parts[0] == "roles" else [rel.parent / "files", rel.parent]
+    found = [posixpath.normpath((b / path).as_posix()) for b in bases]
+    if "{{" in path or path.startswith("/") or not any(
+            f.startswith(("roles/", "playbooks/", "templates/")) and (ctx.root / f).is_file() for f in found):
+        out.append(f"{ctx.rel}: script {path} is not a file of the scanned tree")
+    check_command(arg, ctx, out, True)
+
+
+def check_task(key, v, ctx, out):
+    """The rules on one mapping entry, read as an Ansible module (or a workflow's run)."""
+    last = key.split(".")[-1]
+    p = free_form(v)
+    if last == "user" and isinstance(v, (dict, str)) and str(p.get("name")) == "root":
+        out.append(f"{ctx.rel}: root account (the user module on root)")
+    if last == "authorized_key" and str(p.get("user")) == "root":
+        out.append(f"{ctx.rel}: root account (authorized_key for root)")
+    if last in FIREWALL_MODULES:
+        out.append(f"{ctx.rel}: a firewall module {key}")
+    if "." in key and ("proxmox" in last or ".proxmox." in key):
+        out.append(f"{ctx.rel}: a Proxmox Ansible module {key}; the host role uses pvesh and pveum in their allowed shapes")
+    if last in SERVICE_MODULES and str(p.get("name")) in SSH_UNITS and (
+            p.get("state") == "stopped" or p.get("masked") in TRUE or p.get("enabled") in FALSE):
+        out.append(f"{ctx.rel}: ssh stopped, masked or disabled ({key})")
+    if last in ("command", "shell", "raw") and ctx.ansible or key == "run" and not ctx.ansible:
+        cmd = v if isinstance(v, str) else (p.get("cmd") or p.get("_raw_params")) if isinstance(v, dict) else None
+        if isinstance(v, dict) and isinstance(v.get("argv"), list):
+            cmd = shlex.join(str(x) for x in v["argv"])
+        if isinstance(cmd, str):
+            check_command(cmd, ctx, out, ctx.ansible)
+    if ctx.ansible and last == "expect" and isinstance(v, dict) and isinstance(v.get("command"), str):
+        check_command(v["command"], ctx, out, True)
+    if ctx.ansible and last == "cron" and isinstance(v, dict) and isinstance(v.get("job"), str):
+        check_command(v["job"], ctx, out, True)
+    if ctx.ansible and last == "script":
+        check_script(v if isinstance(v, str) else p.get("cmd") or p.get("_raw_params"), ctx, out)
+    if last == "uri" and isinstance(v, dict):
+        check_uri(v, ctx, out)
+
+
+def check_uri(v, ctx, out):
+    url = str(v.get("url", ""))
+    if not re.search(r":8006\b|/api2/", url):
+        return
+    m = re.search(r"/api2/(?:json|extjs)(/[^?#]*)", url)
+    method = str(v.get("method", "GET")).upper()
+    verb = {"GET": "get", "POST": "create", "PUT": "set", "DELETE": "delete"}.get(method, method.lower())
+    body = v.get("body")
+    opts = {f"--{k}": [str(int(x) if isinstance(x, bool) else x) for x in (val if isinstance(val, list) else [val])]
+            for k, val in (body.items() if isinstance(body, dict) else [])}
+    why = None if verb == "get" else api_finding(verb, m[1], opts) if m else "a URL whose API path is unreadable"
+    if why:
+        out.append(f"{ctx.rel}: the API (uri): {why}: {method} {url}")
 
 
 class _AnyTag(yaml.SafeLoader):
@@ -125,69 +534,19 @@ _AnyTag.add_multi_constructor("!", lambda loader, suffix, node: loader.construct
                               if isinstance(node, yaml.ScalarNode) else loader.construct_object(node, deep=True))
 
 
-def strings(node, out, accounts):
-    """Every string of a YAML document (an argv list joined), and the user/key tasks on root."""
+def walk(node, ctx, texts, out):
+    """Every string and mapping key into texts; every mapping entry through check_task."""
     if isinstance(node, dict):
         for k, v in node.items():
-            if k in USER_MODULES and isinstance(v, dict) and str(v.get("name")) == "root":
-                accounts.append("ansible user root")
-            if k in KEY_MODULES and isinstance(v, dict) and str(v.get("user")) == "root":
-                accounts.append("authorized_key for root")
-            strings(v, out, accounts)
+            if isinstance(k, str):
+                texts.append(k)
+                check_task(k, v, ctx, out)
+            walk(v, ctx, texts, out)
     elif isinstance(node, list):
-        if node and all(isinstance(x, (str, int)) for x in node):
-            out.append(" ".join(str(x) for x in node))
         for x in node:
-            strings(x, out, accounts)
+            walk(x, ctx, texts, out)
     elif isinstance(node, str):
-        out.append(node)
-
-
-def pvesh_finding(tokens):
-    """Why a pvesh call is outside what the host role may change, or None."""
-    if not tokens:
-        return None
-    verb, path, args = tokens[0], tokens[1] if len(tokens) > 1 else "", tokens[2:]
-    if verb in PVESH_READ:
-        return None
-    if verb not in PVESH_WRITE:
-        return "a templated pvesh verb" if "{{" in verb else None
-    opts = {}
-    for a, b in zip(args, args[1:]):
-        if a.startswith("--"):
-            opts.setdefault(a, []).append(b)
-    if re.fullmatch(r"/(storage|cluster/backup)(/[^\s{]*)?", path) or path.startswith(("/storage/", "/cluster/backup/")):
-        return None
-    if path == f"/access/users/{TF_USER}" or path.startswith(f"/access/users/{TF_USER}/"):
-        return None
-    if path == f"/access/roles/{TF_ROLE}" or (path == "/access/users" and opts.get("--userid") == [TF_USER]) \
-            or (path == "/access/roles" and opts.get("--roleid") == [TF_ROLE]):
-        return None
-    if path == "/access/acl" and "--groups" not in opts and (opts.get("--users") or opts.get("--tokens")) \
-            and all(u == TF_USER for u in opts.get("--users", [])) and all(t.startswith(f"{TF_USER}!") for t in opts.get("--tokens", [])):
-        return None
-    return f"pvesh outside /storage, /cluster/backup and {TF_USER}'s own objects: {path}"
-
-
-def check_text(rel, texts, accounts):
-    out = [f"{rel}: root account ({a})" for a in accounts]
-    for text in texts:
-        for line in re.sub(r"\\\n\s*", " ", text).splitlines():
-            for rx, label in PATHS:
-                if rx.search(line):
-                    out.append(f"{rel}: {label}: {line.strip()}")
-            if ACCOUNT_CMD.search(line) and re.search(r"\broot\b", line):
-                out.append(f"{rel}: root account: {line.strip()}")
-            for m in re.finditer(r"\bpvesh\b", line):
-                rest = re.sub(r"\{\{.*?\}\}", lambda j: re.sub(r"\s+", "", j[0]), line[m.end():])
-                try:
-                    tokens = shlex.split(rest, comments=True)
-                except ValueError:
-                    tokens = rest.split()
-                why = pvesh_finding(tokens)
-                if why:
-                    out.append(f"{rel}: {why}: {line.strip()}")
-    return out
+        texts.append(node)
 
 
 def check(root):
@@ -195,17 +554,19 @@ def check(root):
     out = check_module(root)
     for part in SCOPE[1:]:
         for f in sorted(p for p in (root / part).rglob("*") if p.is_file()):
-            rel, raw, accounts, texts = f.relative_to(root), f.read_text(errors="replace"), [], []
+            rel = f.relative_to(root).as_posix()
+            ctx, raw, texts, found = Context(root, rel), f.read_text(errors="replace"), [], []
             if f.suffix in (".yml", ".yaml"):
                 try:
                     for doc in yaml.load_all(raw, Loader=_AnyTag):
-                        strings(doc, texts, accounts)
+                        walk(doc, ctx, texts, found)
                 except yaml.YAMLError:
-                    texts = [raw]
+                    found.append(f"{rel}: not parsed as YAML; the check fails closed")
             else:
                 texts = [raw]
-            out += check_text(rel, texts, accounts)
-    return out
+                check_command(raw, ctx, found)
+            out += found + check_text(rel, texts, ctx)
+    return sorted(set(out), key=out.index)
 
 
 VM_OK = """resource "proxmox_virtual_environment_vm" "fixture" {
@@ -216,80 +577,223 @@ VM_OK = """resource "proxmox_virtual_environment_vm" "fixture" {
   }
 }
 """
-
+LXC_OK = VM_OK.replace("proxmox_virtual_environment_vm", "proxmox_virtual_environment_container")
 TASK = "---\n- name: Fixture\n  hosts: all\n  tasks:\n    - name: Fixture task\n%s"
+FLOW = "---\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - run: %s\n"
+
+
+def role(body):
+    return {"roles/fx/tasks/main.yml": "---\n- name: Fixture\n" + body}
+
+
+def sh(cmd):
+    return role(f"  ansible.builtin.shell: {cmd}\n")
+
+
+def tf(text):
+    return {"terraform/zz.tf": text}
+
 
 # name: (files written over a copy of the repository's checked tree, a substring of the expected finding)
 FORBIDDEN = {
-    "resource without prevent_destroy": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_vm" "x" {\n  node_name = "pve"\n}\n'},
-                                         "prevent_destroy"),
-    "prevent_destroy false": ({"terraform/zz.tf": VM_OK.replace("prevent_destroy = true", "prevent_destroy = false") % ""},
-                              "prevent_destroy"),
-    "firewall resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_firewall_rules" "x" {}\n'},
-                          "proxmox_virtual_environment_firewall_rules"),
-    "cluster firewall resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_cluster_firewall" "x" {}\n'},
-                                  "proxmox_virtual_environment_cluster_firewall"),
-    "network resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_network_linux_bridge" "x" {}\n'},
-                         "proxmox_virtual_environment_network_linux_bridge"),
-    "user resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_user" "x" {}\n'}, "proxmox_virtual_environment_user"),
-    "token resource": ({"terraform/zz.tf": 'resource "proxmox_user_token" "x" {}\n'}, "proxmox_user_token"),
-    "role resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_role" "x" {}\n'}, "proxmox_virtual_environment_role"),
-    "ACL resource": ({"terraform/zz.tf": 'resource "proxmox_acl" "x" {}\n'}, "proxmox_acl"),
-    "group resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_group" "x" {}\n'}, "proxmox_virtual_environment_group"),
-    "pool resource": ({"terraform/zz.tf": 'resource "proxmox_virtual_environment_pool" "x" {}\n'}, "proxmox_virtual_environment_pool"),
-    "provider ssh block": ({"terraform/zz.tf": 'provider "proxmox" {\n  alias = "x"\n  ssh {\n    agent = true\n  }\n}\n'}, "ssh"),
-    "provider auth ticket": ({"terraform/zz.tf": 'provider "proxmox" {\n  alias       = "x"\n  auth_ticket = var.t\n}\n'}, "auth_ticket"),
-    "root_ticket": ({"terraform/zz.tf": 'locals {\n  root_ticket = "x"\n}\n'}, "root_ticket"),
-    "provider password": ({"terraform/zz.tf": 'provider "proxmox" {\n  alias    = "x"\n  username = "u"\n  password = "p"\n}\n'},
-                          "username"),
-    "NIC firewall": ({"terraform/zz.tf": VM_OK % "network_device {\n    bridge   = \"vmbr0\"\n    firewall = true\n  }"}, "firewall"),
-    "LXC NIC firewall": ({"terraform/zz.tf": VM_OK.replace("proxmox_virtual_environment_vm", "proxmox_virtual_environment_container") %
-                          "network_interface {\n    name     = \"eth0\"\n    firewall = false\n  }"}, "firewall"),
-    "secret variable not sensitive": ({"terraform/zz.tf": 'variable "api_token" {\n  type = string\n}\n'}, "sensitive"),
-    "sshd config": ({"roles/fx/tasks/main.yml": "---\n- name: Harden\n  ansible.builtin.lineinfile:\n"
-                                                "    path: /etc/ssh/sshd_config\n    line: PermitRootLogin no\n"}, "sshd_config"),
+    # Terraform: files and parsing
+    "tf.json file": ({"terraform/zz.tf.json": '{"resource": {"proxmox_virtual_environment_firewall_rules": {"x": {}}}}'},
+                     "zz.tf.json: not a module file"),
+    "submodule": ({**tf('module "x" {\n  source = "./sub"\n}\n'), "terraform/sub/main.tf": 'resource "proxmox_acl" "x" {}\n'},
+                  "a module x block"),
+    "subdirectory file": ({"terraform/sub/main.tf": 'resource "proxmox_acl" "x" {}\n'}, "sub/main.tf: not a module file"),
+    "state file": ({"terraform/terraform.tfstate": "{}\n"}, "terraform.tfstate: not a module file"),
+    "unparsable": (tf('resource "proxmox_virtual_environment_vm" {\n'), "not parsed by python-hcl2"),
+    "heredoc hiding a resource": (tf('locals {\n  a = <<EOT\n/*\nEOT\n}\nresource "proxmox_virtual_environment_firewall_options" "x" {}\n'
+                                     'locals {\n  b = <<EOT\n*/\nEOT\n}\n'), "proxmox_virtual_environment_firewall_options"),
+    "test with a module": ({"terraform/tests/zz.tftest.hcl": 'run "x" {\n  module {\n    source = "./x"\n  }\n}\n'}, "a module block in a test"),
+    # Terraform: blocks
+    "resource without prevent_destroy": (tf('resource "proxmox_virtual_environment_vm" "x" {\n  node_name = "pve"\n}\n'), "prevent_destroy"),
+    "prevent_destroy false": (tf(VM_OK.replace("prevent_destroy = true", "prevent_destroy = false") % ""), "prevent_destroy"),
+    "unquoted labels guest without prevent_destroy": (tf("resource proxmox_virtual_environment_vm x {\n  node_name = \"pve\"\n}\n"),
+                                                      "prevent_destroy"),
+    "unquoted labels firewall resource": (tf("resource proxmox_virtual_environment_cluster_firewall x {\n  enabled = false\n}\n"),
+                                          "proxmox_virtual_environment_cluster_firewall is not a guest"),
+    "firewall resource": (tf('resource "proxmox_virtual_environment_firewall_rules" "x" {}\n'), "proxmox_virtual_environment_firewall_rules"),
+    "network resource": (tf('resource "proxmox_virtual_environment_network_linux_bridge" "x" {}\n'), "network_linux_bridge is not"),
+    "user resource": (tf('resource "proxmox_virtual_environment_user" "x" {}\n'), "proxmox_virtual_environment_user is not"),
+    "token resource": (tf('resource "proxmox_user_token" "x" {}\n'), "proxmox_user_token is not"),
+    "role resource": (tf('resource "proxmox_virtual_environment_role" "x" {}\n'), "proxmox_virtual_environment_role is not"),
+    "ACL resource": (tf('resource "proxmox_acl" "x" {}\n'), "proxmox_acl is not"),
+    "group resource": (tf('resource "proxmox_virtual_environment_group" "x" {}\n'), "proxmox_virtual_environment_group is not"),
+    "pool resource": (tf('resource "proxmox_virtual_environment_pool" "x" {}\n'), "proxmox_virtual_environment_pool is not"),
+    "data block": (tf('data "external" "x" {\n  program = ["sh", "-c", "pveum user modify x"]\n}\n'), "a data external.x block"),
+    "check block": (tf('check "x" {\n  assert {\n    condition     = true\n    error_message = "x"\n  }\n}\n'), "top-level check"),
+    "local-exec provisioner": (tf(VM_OK % 'provisioner "local-exec" {\n    command = "true"\n  }'), "has a provisioner block"),
+    "connection block": (tf(VM_OK % 'connection {\n    host = "pve"\n  }'), "has a connection block"),
+    "dynamic block not the module's": (tf(VM_OK % 'dynamic "startup" {\n    for_each = [1]\n    content {\n      order = 1\n    }\n  }'),
+                                       "startup"),
+    "hookscript": (tf(VM_OK % 'hook_script_file_id = "local:snippets/h.sh"'), "hook_script_file_id"),
+    "LXC bind mount": (tf(LXC_OK % 'mount_point {\n    volume = "/srv/x"\n    path   = "/mnt/x"\n  }'), "mounts the host path /srv/x"),
+    "LXC bind mount of /root": (tf(LXC_OK % 'mount_point {\n    volume = "/root"\n    path   = "/mnt/r"\n  }'), "/root"),
+    "protected path in .tf": (tf('locals {\n  p = "/etc/ssh/sshd_config"\n}\n'), "sshd_config"),
+    # Terraform: provider and settings
+    "provider ssh block": (tf('provider "proxmox" {\n  ssh {\n    agent = true\n  }\n}\n'), "has a ssh block"),
+    "dynamic ssh in provider": (tf('provider "proxmox" {\n  dynamic "ssh" {\n    for_each = [1]\n    content {\n      agent = true\n    }\n'
+                                   '  }\n}\n'), "dynamic ssh"),
+    "provider auth ticket": (tf('provider "proxmox" {\n  auth_ticket = var.t\n}\n'), "sets auth_ticket"),
+    "provider password": (tf('provider "proxmox" {\n  username = "u"\n  password = "p"\n}\n'), "sets username"),
+    "provider insecure": (tf('provider "proxmox" {\n  insecure = true\n}\n'), "sets insecure"),
+    "provider api_token attribute": (tf('provider "proxmox" {\n  api_token = var.t\n}\n'), "sets api_token"),
+    "another provider": (tf('terraform {\n  required_providers {\n    null = {\n      source = "hashicorp/null"\n    }\n  }\n}\n'),
+                         "required_providers other than"),
+    "remote backend": (tf('terraform {\n  backend "http" {}\n}\n'), "terraform holds backend http"),
+    "root_ticket": (tf('locals {\n  root_ticket = "x"\n}\n'), "root_ticket"),
+    "secret variable not sensitive": (tf('variable "api_token" {\n  type = string\n}\n'), "sensitive"),
+    # Terraform: firewall
+    "NIC firewall": (tf(VM_OK % "network_device {\n    bridge   = \"vmbr0\"\n    firewall = true\n  }"), "firewall in firewall"),
+    "LXC NIC firewall": (tf(LXC_OK % "network_interface {\n    name     = \"eth0\"\n    firewall = false\n  }"), "firewall in firewall"),
+    "firewall in an object": (tf(VM_OK % "tags = [for n in [{ firewall = true }] : tostring(n.firewall)]"), "firewall in tags"),
+    "firewall in a local": (tf('locals {\n  nic = { firewall = true }\n}\n'), "firewall in nic"),
+    "firewall ignore on the other kind": (tf(VM_OK.replace("prevent_destroy = true", "prevent_destroy = true\n    ignore_changes  = "
+                                                           "[network_interface[0].firewall]") % ""), "firewall in ignore_changes"),
+    "firewall ignore past the provider's NICs": (tf(VM_OK.replace("prevent_destroy = true", "prevent_destroy = true\n    "
+                                                                  "ignore_changes  = [network_device[32].firewall]") % ""),
+                                                 "firewall in ignore_changes"),
+    # Paths
+    "sshd config": (role("  ansible.builtin.lineinfile:\n    path: /etc/ssh/sshd_config\n    line: PermitRootLogin no\n"), "sshd_config"),
     "sshd drop-in template": ({"roles/fx/templates/10-x.conf.j2": "# /etc/ssh/sshd_config.d/10-x.conf\nPasswordAuthentication no\n"},
                               "sshd_config"),
-    "/root": ({"roles/fx/tasks/main.yml": "---\n- name: Key\n  ansible.builtin.copy:\n    src: k\n    dest: /root/.ssh/authorized_keys\n"
-                                          "    mode: \"0600\"\n"}, "/root"),
-    "root's home by name": ({"roles/fx/tasks/main.yml": "---\n- name: Key\n  ansible.builtin.shell: cat k >> ~root/.ssh/authorized_keys\n"},
-                            "~root"),
-    "root password": ({"roles/fx/tasks/main.yml": "---\n- name: Root\n  ansible.builtin.user:\n    name: root\n    password: x\n"},
-                      "root account"),
-    "root key": ({"roles/fx/tasks/main.yml": "---\n- name: Root key\n  ansible.posix.authorized_key:\n    user: root\n    key: k\n"},
-                 "root account"),
-    "chpasswd": ({"roles/fx/tasks/main.yml": "---\n- name: Root\n  ansible.builtin.shell: echo root:x | chpasswd\n"}, "root account"),
-    "shadow": ({"roles/fx/tasks/main.yml": "---\n- name: Shadow\n  ansible.builtin.lineinfile:\n    path: /etc/shadow\n    line: x\n"},
-               "/etc/shadow"),
-    "pveum on root@pam": ({"playbooks/fx.yml": TASK % "      ansible.builtin.command: pveum user modify root@pam --enable 0\n"},
-                          "root@pam"),
-    "host firewall": ({"roles/fx/tasks/main.yml": "---\n- name: Firewall\n  ansible.builtin.template:\n    src: fw.j2\n"
-                                                  "    dest: /etc/pve/firewall/cluster.fw\n    mode: \"0640\"\n"}, "/etc/pve/firewall"),
+    "/etc/ssh": (role("  ansible.builtin.copy:\n    src: k\n    dest: /etc/ssh/ssh_known_hosts\n"), "/etc/ssh"),
+    "/root": (role("  ansible.builtin.copy:\n    src: k\n    dest: /root/.ssh/authorized_keys\n    mode: \"0600\"\n"), "/root"),
+    "/./root": (role("  ansible.builtin.copy:\n    src: k\n    dest: /./root/.ssh/authorized_keys\n"), "/root"),
+    "//root": (role("  ansible.builtin.copy:\n    src: k\n    dest: //root/.ssh/authorized_keys\n"), "/root"),
+    "/var/../root": (role("  ansible.builtin.copy:\n    src: k\n    dest: /var/../root/.ssh/authorized_keys\n"), "/root"),
+    "~ under Ansible": (role("  become: true\n  ansible.builtin.copy:\n    src: k\n    dest: ~/.ssh/authorized_keys\n"), "/root"),
+    "~ under sudo in a workflow": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo tee ~/.ssh/authorized_keys' < k")}, "/root"),
+    "root's home by name": (sh("cat k >> ~root/.ssh/authorized_keys"), "~root"),
+    "mapping key": (role("  ansible.builtin.copy:\n    dest: '{{ item.key }}'\n    content: '{{ item.value }}'\n  loop: '{{ f | dict2items }}'\n"
+                         "  vars:\n    f:\n      /root/.ssh/authorized_keys: k\n"), "/root"),
+    "root via Jinja concatenation": (role("  ansible.builtin.copy:\n    src: k\n    dest: \"{{ '/ro' ~ 'ot' }}/.ssh/authorized_keys\"\n"), "/root"),
+    "shadow": (role("  ansible.builtin.lineinfile:\n    path: /etc/shadow\n    line: x\n"), "/etc/shadow"),
+    "host firewall": (role("  ansible.builtin.template:\n    src: fw.j2\n    dest: /etc/pve/firewall/cluster.fw\n"), "/etc/pve/firewall"),
+    "/etc/pve/priv": (role("  ansible.builtin.copy:\n    src: k\n    dest: /etc/pve/priv/authorized_keys\n"), "/etc/pve/priv"),
+    "node host.fw": (role("  ansible.builtin.copy:\n    src: fw\n    dest: /etc/pve/nodes/pve/host.fw\n"), "host.fw"),
+    "templated node host.fw": (role("  ansible.builtin.copy:\n    src: fw\n    dest: \"/etc/pve/nodes/{{ inventory_hostname }}/host.fw\"\n"),
+                               "host.fw"),
+    "/etc/pve/local": (role("  ansible.builtin.copy:\n    src: fw\n    dest: /etc/pve/local/host.fw\n"), "/etc/pve/local"),
+    "user.cfg": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/user.cfg\n    line: 'acl:1:/:x@pve:Administrator:'\n"), "user.cfg"),
+    "domains.cfg": (role("  ansible.builtin.lineinfile:\n    path: /etc/pve/domains.cfg\n    line: x\n"), "domains.cfg"),
     "host network": ({"templates/fx/interfaces.j2": "# written to /etc/network/interfaces\nauto vmbr0\n"}, "/etc/network/interfaces"),
-    "pvesh on the firewall": ({"roles/fx/tasks/main.yml": "---\n- name: Firewall\n  ansible.builtin.command: pvesh set /cluster/firewall/options --enable 0\n"},
-                              "/cluster/firewall/options"),
-    "pvesh argv": ({"roles/fx/tasks/main.yml": "---\n- name: Node\n  ansible.builtin.command:\n    argv: [pvesh, set, /nodes/pve/dns, --dns1, x]\n"},
-                   "/nodes/pve/dns"),
-    "pvesh ACL for another user": ({"roles/fx/tasks/main.yml": "---\n- name: ACL\n  ansible.builtin.command: >-\n"
-                                                               "    pvesh set /access/acl --path / --users other@pve --roles Administrator\n"},
-                                   "/access/acl"),
-    "pvesh templated path": ({"roles/fx/tasks/main.yml": "---\n- name: Any\n  ansible.builtin.command: pvesh set {{ path }} --x 1\n"},
-                             "{{ path }}"),
-    "pvesh templated verb": ({"roles/fx/tasks/main.yml": "---\n- name: Any\n  ansible.builtin.command: pvesh {{ verb }} /nodes\n"},
-                             "pvesh"),
-    "workflow writes /root": ({".github/workflows/fx.yml": "---\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n"
-                                                           "      - run: ssh host 'sudo tee /root/.ssh/authorized_keys' < k\n"}, "/root"),
+    "nftables.conf": (role("  ansible.builtin.copy:\n    dest: /etc/nftables.conf\n    content: 'tcp dport 22 drop'\n"), "nftables"),
+    "nftables.d": (role("  ansible.builtin.copy:\n    dest: /etc/nftables.d/x.nft\n    content: x\n"), "nftables"),
+    "/etc/iptables": (role("  ansible.builtin.copy:\n    dest: /etc/iptables/rules.v4\n    content: x\n"), "/etc/iptables"),
+    "workflow writes /root": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo tee /root/.ssh/authorized_keys' < k")}, "/root"),
+    # Root account, ssh, firewall modules
+    "root password": (role("  ansible.builtin.user:\n    name: root\n    password: x\n"), "the user module on root"),
+    "legacy user module": (role("  ansible.legacy.user:\n    name: root\n    password: x\n"), "the user module on root"),
+    "free-form user root": (role("  ansible.builtin.user: name=root password=x\n"), "the user module on root"),
+    "root key": (role("  ansible.posix.authorized_key:\n    user: root\n    key: k\n"), "authorized_key for root"),
+    "free-form root key": (role("  ansible.posix.authorized_key: user=root key=k\n"), "authorized_key for root"),
+    "chpasswd": (sh("echo root:x | chpasswd"), "root account"),
+    "stop ssh": (role("  ansible.builtin.systemd:\n    name: ssh\n    state: stopped\n"), "ssh stopped"),
+    "mask sshd": (role("  ansible.builtin.systemd_service:\n    name: sshd.service\n    masked: true\n"), "ssh stopped"),
+    "disable ssh free-form": (role("  ansible.builtin.service: name=ssh enabled=no\n"), "ssh stopped"),
+    "systemctl stop ssh": (sh("systemctl stop ssh"), "ssh stopped"),
+    "iptables module": (role("  ansible.builtin.iptables:\n    chain: INPUT\n    jump: DROP\n"), "a firewall module"),
+    "ufw module": (role("  community.general.ufw:\n    rule: deny\n    port: '22'\n"), "a firewall module"),
+    "firewalld module": (role("  ansible.posix.firewalld:\n    service: ssh\n    state: disabled\n"), "a firewall module"),
+    "iptables command": (sh("iptables -A INPUT -p tcp --dport 22 -j DROP"), "a firewall command"),
+    "pve-firewall command": (sh("pve-firewall stop"), "a firewall command"),
+    "Proxmox module": (role("  community.proxmox.proxmox_access_acl:\n    path: /\n    roles: Administrator\n"), "a Proxmox Ansible module"),
+    # Workflows: provider credentials other than the token
+    "PROXMOX_VE_SSH_USERNAME": ({".github/workflows/fx.yml": FLOW % ("    env:\n      PROXMOX_VE_SSH_USERNAME: root\n", "true")},
+                                "PROXMOX_VE_*"),
+    "PROXMOX_VE_PASSWORD": ({".github/workflows/fx.yml": FLOW % ("    env:\n      PROXMOX_VE_PASSWORD: x\n", "true")}, "PROXMOX_VE_*"),
+    "PROXMOX_VE_USERNAME": ({".github/workflows/fx.yml": FLOW % ("", "PROXMOX_VE_USERNAME=root terraform plan")}, "PROXMOX_VE_*"),
+    # pvesh, pveum, uri
+    "pveum on root@pam": ({"playbooks/fx.yml": TASK % "      ansible.builtin.command: pveum user modify root@pam --enable 0\n"}, "root@pam"),
+    "pvesh on the firewall": (sh("pvesh set /cluster/firewall/options --enable 0"), "/cluster/firewall/options"),
+    "pvesh argv": (role("  ansible.builtin.command:\n    argv: [pvesh, set, /nodes/pve/dns, --dns1, x]\n"), "/nodes/pve/dns"),
+    "pvesh templated path": (sh("pvesh set {{ path }} --x 1"), "{{path}}"),
+    "pvesh templated verb": (sh("pvesh {{ verb }} /nodes"), "a templated verb"),
+    "pvesh unknown verb": (sh("pvesh foo /storage"), "an unknown verb"),
+    "pvesh .. traversal": (sh("pvesh set /storage/../access/acl --path / --users x@pve --roles Administrator"), "not normalised"),
+    "pvesh via a shell variable": (sh("p=pvesh; $p set /cluster/firewall/options --enable 0"), "not as the command word"),
+    "templated executable": (role("  ansible.builtin.command: '{{ pvesh_bin }} set /cluster/firewall/options --enable 0'\n"),
+                             "a templated or variable executable"),
+    "pvesh through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host pvesh set /cluster/firewall/options --enable 0")},
+                          "not as the command word"),
+    "pvesh in a cron job": (role("  ansible.builtin.cron:\n    name: x\n    job: pvesh set /cluster/firewall/options --enable 0\n"),
+                            "/cluster/firewall/options"),
+    "pvesh in a file": ({"roles/fx/files/x.sh": "#!/bin/sh\npvesh set /cluster/firewall/options --enable 0\n"},
+                        "/cluster/firewall/options"),
+    "pvesh in a variable": (role("  ansible.builtin.debug:\n    msg: x\n  vars:\n    c: pvesh set /cluster/firewall/options --enable 0\n"),
+                            "/cluster/firewall/options"),
+    "backup hook script": (sh("pvesh create /cluster/backup --id x --schedule daily --script /usr/local/bin/h"), "hook script"),
+    "groups": (sh("pvesh create /access/groups --groupid admins"), "/access/groups"),
+    "user with groups": (sh("pvesh set /access/users/terraform@pve --groups admins"), "--groups"),
+    "another user": (sh("pvesh create /access/users --userid other@pve"), "/access/users"),
+    "token without privsep": (sh("pvesh create /access/users/terraform@pve/token/homelab"), "without --privsep 1"),
+    "token privsep 0": (sh("pvesh set /access/users/terraform@pve/token/homelab --privsep 0"), "without --privsep 1"),
+    "another token": (sh("pvesh create /access/users/terraform@pve/token/other --privsep 1"), "token/other"),
+    "another role": (sh("pvesh create /access/roles --roleid Other --privs VM.Audit"), "/access/roles"),
+    "forbidden privilege": (sh("pvesh set /access/roles/TerraformGuests --privs VM.Audit,Sys.Modify"), "a forbidden privilege"),
+    "forbidden privilege in a variable": ({"roles/fx/defaults/main.yml": "---\nfx_privs: [VM.Audit, Permissions.Modify]\n"},
+                                          "a privilege terraform@pve never holds"),
+    "ACL on /": (sh("pvesh set /access/acl --path / --roles TerraformGuests --users terraform@pve"), "an ACL other than"),
+    "ACL with another role": (sh("pvesh set /access/acl --path /vms --roles Administrator --users terraform@pve"), "an ACL other than"),
+    "ACL for another user": (sh("pvesh set /access/acl --path /vms --roles TerraformGuests --users other@pve"), "an ACL other than"),
+    "ACL for a group": (sh("pvesh set /access/acl --path /vms --roles TerraformGuests --groups admins"), "--groups"),
+    "ACL for another token": (sh("pvesh set /access/acl --path /vms --roles TerraformGuests --tokens 'terraform@pve!other'"),
+                              "an ACL other than"),
+    "ACL on a node": (sh("pvesh set /access/acl --path /nodes/pve --roles TerraformGuests --users terraform@pve"), "an ACL other than"),
+    "pveum ACL for another user": (sh("pveum acl modify / --users evil@pve --roles Administrator"), "an ACL other than"),
+    "pveum user add": (sh("pveum user add evil@pve --password x"), "/access/users"),
+    "pveum alias": (sh("pveum aclmod / --users evil@pve --roles Administrator"), "an ACL other than"),
+    "pveum token without privsep": (sh("pveum user token add terraform@pve homelab"), "without --privsep 1"),
+    "pveum role with a forbidden privilege": (sh("pveum role add TerraformGuests --privs User.Modify"), "a forbidden privilege"),
+    "pveum another role": (sh("pveum role modify PVEAdmin --privs VM.Audit"), "/access/roles/PVEAdmin"),
+    "pveum group": (sh("pveum group add admins"), "pveum group add"),
+    "pveum passwd": (sh("pveum passwd x@pve"), "pveum passwd"),
+    "uri on the firewall": (role("  ansible.builtin.uri:\n    url: https://127.0.0.1:8006/api2/json/cluster/firewall/options\n    method: PUT\n"
+                                 "    body: {enable: 0}\n"), "/cluster/firewall/options"),
+    "uri ACL": (role("  ansible.builtin.uri:\n    url: https://127.0.0.1:8006/api2/json/access/acl\n    method: PUT\n"
+                     "    body: {path: /, roles: Administrator, users: x@pve}\n"), "an ACL other than"),
+    "uri unreadable": (role("  ansible.builtin.uri:\n    url: \"https://127.0.0.1:8006/{{ p }}\"\n    method: POST\n"), "unreadable"),
+    "script outside the tree": (role("  ansible.builtin.script: ../../../scripts/harden.sh\n"), "not a file of the scanned tree"),
+    "script by absolute path": (role("  ansible.builtin.script: /tmp/harden.sh\n"), "not a file of the scanned tree"),
+    "command outside the tree": (sh("../../scripts/harden.sh"), "an executable outside the scanned tree"),
 }
 
-# Shapes the host role needs, each of which must pass.
+# Shapes the host role and the workflows may use, each of which must pass: the contract Task 8 builds on.
 ALLOWED = {
-    "storage and backup jobs": "pvesh create /storage --storage x --type dir\npvesh set /cluster/backup/pve-setup-guests --schedule 03:15",
-    "terraform@pve objects": "pvesh create /access/users --userid terraform@pve\npvesh create /access/roles --roleid TerraformGuests --privs VM.Audit\n"
-                             "pvesh set /access/acl --path /vms --roles TerraformGuests --tokens 'terraform@pve!homelab'\n"
-                             "pvesh create /access/users/terraform@pve/token/homelab --privsep 1\npvesh delete /access/users/terraform@pve/token/homelab",
-    "reads": "pvesh get /cluster/resources --type vm --output-format json\npvesh get /nodes/pve/storage",
-    "pveum on terraform@pve": "pveum user token add terraform@pve homelab --privsep 1",
-    "root-owned files elsewhere": "install -o root -g root -m 0700 -d /var/lib/homelab/terraform",
+    "storage": sh("pvesh create /storage --storage x --type dir --path /srv/x --content images"),
+    "storage by id": sh("pvesh set /storage/{{ item.storage }} --content images,rootdir"),
+    "backup jobs": sh("pvesh create /cluster/backup --id pve-setup-guests --schedule 03:15 --storage x --vmid 101"),
+    "backup job by id": sh("pvesh set /cluster/backup/pve-setup-guests --schedule 03:15"),
+    "terraform@pve": sh("pvesh create /access/users --userid terraform@pve --comment x"),
+    "terraform@pve's role": sh("pvesh create /access/roles --roleid TerraformGuests --privs VM.Audit,VM.Allocate,Datastore.AllocateSpace"),
+    "terraform@pve's role, templated privileges": sh("pvesh set /access/roles/TerraformGuests --privs {{ privs | join(',') }}"),
+    "ACL on /vms": sh("pvesh set /access/acl --path /vms --roles TerraformGuests --users terraform@pve"),
+    "ACL on a storage": sh("pvesh set /access/acl --path /storage/{{ item }} --roles TerraformGuests --tokens 'terraform@pve!homelab'"),
+    "ACL on the SDN zone": sh("pvesh set /access/acl --path /sdn/zones/localnetwork --roles TerraformGuests --users terraform@pve "
+                              "--propagate 1"),
+    "ACL removed": sh("pvesh set /access/acl --path /vms --roles TerraformGuests --users terraform@pve --delete 1"),
+    "token": sh("pvesh create /access/users/terraform@pve/token/homelab --privsep 1 --output-format json"),
+    "token deleted": sh("pvesh delete /access/users/terraform@pve/token/homelab"),
+    "reads": sh("pvesh get /cluster/resources --type vm --output-format json"),
+    "sudo read": sh("sudo -n pvesh get /nodes/pve/storage"),
+    "read through ssh": {".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pvesh get /cluster/resources --type vm'")},
+    "pveum user": sh("pveum user add terraform@pve --comment x"),
+    "pveum role": sh("pveum role add TerraformGuests --privs VM.Audit"),
+    "pveum ACL": sh("pveum acl modify /vms --roles TerraformGuests --tokens 'terraform@pve!homelab'"),
+    "pveum token": sh("pveum user token add terraform@pve homelab --privsep 1 --output-format json"),
+    "pveum token removed": sh("pveum user token remove terraform@pve homelab"),
+    "pveum reads": sh("pveum user token list terraform@pve --output-format json"),
+    "uri read": role("  ansible.builtin.uri:\n    url: https://127.0.0.1:8006/api2/json/cluster/resources\n"),
+    "uri storage": role("  ansible.builtin.uri:\n    url: https://127.0.0.1:8006/api2/json/storage/x\n    method: PUT\n"
+                        "    body: {content: images}\n"),
+    "provider token in the environment": {".github/workflows/fx.yml": FLOW % ("    env:\n      PROXMOX_VE_API_TOKEN: x\n", "true")},
+    "root-owned files elsewhere": sh("install -o root -g root -m 0700 -d /var/lib/homelab/terraform"),
+    "~ on a runner": {".github/workflows/fx.yml": FLOW % ("", "install -d -m 0700 ~/.ssh")},
+    "ssh restarted": role("  ansible.builtin.systemd_service:\n    name: ssh\n    state: restarted\n"),
+    "a role's own script": {**role("  ansible.builtin.script: x.sh\n"), "roles/fx/files/x.sh": "#!/bin/sh\ntrue\n"},
 }
 
 
@@ -297,7 +801,7 @@ def copy_scope(dst):
     for part in SCOPE:
         src = ROOT / part
         if src.is_dir():
-            shutil.copytree(src, dst / part)
+            shutil.copytree(src, dst / part, ignore=shutil.ignore_patterns(".terraform"))
 
 
 def findings_with(files):
@@ -324,10 +828,9 @@ class RootAccessStatic(unittest.TestCase):
                 self.assertTrue(any(expect in f for f in found), f"{name}: expected a finding naming {expect!r}, got {found}")
 
     def test_each_allowed_shape_passes(self):
-        for name, script in ALLOWED.items():
+        for name, files in ALLOWED.items():
             with self.subTest(name):
-                task = "---\n- name: Allowed\n  ansible.builtin.shell: |\n" + "".join(f"    {ln}\n" for ln in script.splitlines())
-                self.assertEqual(findings_with({"roles/fx/tasks/main.yml": task}), [])
+                self.assertEqual(findings_with(files), [])
 
 
 if __name__ == "__main__":

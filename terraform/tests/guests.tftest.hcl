@@ -276,7 +276,7 @@ run "cluster_member_ignored" {
   }
 }
 
-run "reboot_flag_default" {
+run "reboot_flag_left_unset" {
   command = plan
 
   variables {
@@ -293,7 +293,7 @@ run "reboot_flag_default" {
 
   assert {
     condition     = alltrue([for g in proxmox_virtual_environment_vm.guest : g.reboot_after_update == null])
-    error_message = "reboot_after_update is set; the provider's default (true) must apply"
+    error_message = "reboot_after_update is set in the module; it must stay unset so the provider's default applies"
   }
 }
 

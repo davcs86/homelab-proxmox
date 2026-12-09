@@ -49,6 +49,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r platform/requirements.txt
+      - run: pip install -r home/requirements.txt
       - run: cd platform && scripts/install-collections.sh
       - name: yamllint
         working-directory: home
@@ -124,8 +125,10 @@ jobs:
       - name: Init without a backend (the provider by the lock file's hashes)
         run: terraform init -backend=false -input=false
       - run: terraform validate
-      - name: Guests managed, imported, waiting, retired, unmanaged, targeted; member ignored; reboot default (mock provider)
+      - name: Guests managed, imported, waiting, retired, unmanaged, targeted; member ignored; reboot flag unset (mock provider)
         run: terraform test
+      - name: An adopted NIC's firewall flag is never planned (the real provider, offline, on a written state)
+        run: python3 ../scripts/nic-firewall-test.py
 
   history-scan:
     runs-on: ubuntu-24.04

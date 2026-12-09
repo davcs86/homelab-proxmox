@@ -99,7 +99,17 @@ resource "proxmox_virtual_environment_vm" "guest" {
   lifecycle {
     prevent_destroy = true
     # reboot_after_update stays at the provider's default (true): a change that needs a reboot gets one.
-    ignore_changes = [clone, initialization, started, node_name, hostpci]
+    # A NIC's firewall flag is the owner's, at every index the provider allows (32).
+    ignore_changes = [clone, initialization, started, node_name, hostpci,
+      network_device[0].firewall, network_device[1].firewall, network_device[2].firewall, network_device[3].firewall,
+      network_device[4].firewall, network_device[5].firewall, network_device[6].firewall, network_device[7].firewall,
+      network_device[8].firewall, network_device[9].firewall, network_device[10].firewall, network_device[11].firewall,
+      network_device[12].firewall, network_device[13].firewall, network_device[14].firewall, network_device[15].firewall,
+      network_device[16].firewall, network_device[17].firewall, network_device[18].firewall, network_device[19].firewall,
+      network_device[20].firewall, network_device[21].firewall, network_device[22].firewall, network_device[23].firewall,
+      network_device[24].firewall, network_device[25].firewall, network_device[26].firewall, network_device[27].firewall,
+      network_device[28].firewall, network_device[29].firewall, network_device[30].firewall, network_device[31].firewall,
+    ]
 
     precondition {
       condition     = alltrue([for d in each.value.disks : length(setsubtract(keys(d), ["storage", "size", "interface", "discard", "ssd"])) == 0])

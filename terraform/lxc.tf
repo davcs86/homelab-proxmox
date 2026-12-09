@@ -80,8 +80,18 @@ resource "proxmox_virtual_environment_container" "guest" {
 
   lifecycle {
     prevent_destroy = true
-    # Root-only settings (root_only) are applied from the host, never by this token.
-    ignore_changes = [clone, template, initialization, started, node_name, operating_system, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough]
+    # Root-only settings (root_only) are applied from the host, never by this token; a NIC's firewall flag is the
+    # owner's, at every index the provider allows (32).
+    ignore_changes = [clone, template, initialization, started, node_name, operating_system, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough,
+      network_interface[0].firewall, network_interface[1].firewall, network_interface[2].firewall, network_interface[3].firewall,
+      network_interface[4].firewall, network_interface[5].firewall, network_interface[6].firewall, network_interface[7].firewall,
+      network_interface[8].firewall, network_interface[9].firewall, network_interface[10].firewall, network_interface[11].firewall,
+      network_interface[12].firewall, network_interface[13].firewall, network_interface[14].firewall, network_interface[15].firewall,
+      network_interface[16].firewall, network_interface[17].firewall, network_interface[18].firewall, network_interface[19].firewall,
+      network_interface[20].firewall, network_interface[21].firewall, network_interface[22].firewall, network_interface[23].firewall,
+      network_interface[24].firewall, network_interface[25].firewall, network_interface[26].firewall, network_interface[27].firewall,
+      network_interface[28].firewall, network_interface[29].firewall, network_interface[30].firewall, network_interface[31].firewall,
+    ]
 
     precondition {
       condition = alltrue(concat(

@@ -29,6 +29,14 @@ def hotplug(after, feature):
     return value == "1" or feature in {f.strip() for f in value.split(",")}
 
 
+def unknown_anywhere(value):
+    if isinstance(value, dict):
+        return any(unknown_anywhere(v) for v in value.values())
+    if isinstance(value, list):
+        return any(unknown_anywhere(v) for v in value)
+    return value is True
+
+
 def changed_keys(old, new, keys):
     return {k for k in keys if old.get(k) != new.get(k)}
 
@@ -71,7 +79,7 @@ def notice(plan):
             continue
         before, after = change.get("before") or {}, change.get("after") or {}
         unknown = change.get("after_unknown") or {}
-        attrs = sorted(k for k in set(before) | set(after) | set(unknown) if before.get(k) != after.get(k) or unknown.get(k) is True)
+        attrs = sorted(k for k in set(before) | set(after) | set(unknown) if before.get(k) != after.get(k) or unknown_anywhere(unknown.get(k)))
         rule = lxc_restarts if rc["type"] == LXC else vm_restarts
         marked = any(rule(a, before, after) for a in attrs)
         kind = "lxc" if rc["type"] == LXC else "vm"

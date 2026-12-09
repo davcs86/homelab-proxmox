@@ -55,6 +55,13 @@ class RestartNotice(unittest.TestCase):
         self.assertIn("`mount_point`", db)
         self.assertIn("restarts", db)
 
+    def test_nested_unknown_counts_as_changed(self):
+        r = run([change(LXC, "db", lxc(101), lxc(101), after_unknown={"mount_point": [{"volume": True}], "tags": []})])
+        db = line(r.stdout, "db")
+        self.assertIn("`mount_point`", db)
+        self.assertNotIn("`tags`", db)
+        self.assertIn("restarts", db)
+
     def test_memory_increase_listed_unmarked(self):
         hp = "network,disk,usb,memory"
         r = run([change(VM, "app", vm(111, hotplug=hp), vm(111, memory=4096, hotplug=hp))])
