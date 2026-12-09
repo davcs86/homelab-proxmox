@@ -3,4 +3,4 @@
 platform: ">=v0.3.0 <v1.0.0"
 ci_platform: v0.3.0
 # The full commit of ci_platform's tag; CI checks the platform out at this commit only.
-ci_platform_sha: TODO(release)
+ci_platform_sha: 579cfacb5cf00a5a53533ddf928b2df0eb632a9decad2bd0995da1a90f4a8ac8
