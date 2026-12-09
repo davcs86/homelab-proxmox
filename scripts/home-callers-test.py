@@ -106,6 +106,44 @@ def play_step(name):
     return next(s for s in job(name)["steps"] if "ansible-playbook" in s.get("run", ""))
 
 
+def github_shell(doc, job_, s):
+    """The command GitHub runs a run: step with: an explicit `shell: bash` (the step's, the job's or the workflow's
+    default) adds pipefail; no shell at all is `bash -e`, without it."""
+    shells = [s.get("shell")] + [(x.get("defaults") or {}).get("run", {}).get("shell") for x in (job_, doc)]
+    shell = next((x for x in shells if x is not None), None)
+    if shell == "bash":
+        return ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]]
+    if shell is None:
+        return ["bash", "-e", "-c", s["run"]]
+    raise ValueError(f"no stand-in for shell {shell!r}")
+
+
+def argv(name, s, job_id=None):
+    doc = workflow(name)
+    return github_shell(doc, doc["jobs"][job_id] if job_id else job(name), s)
+
+
+class Shell(unittest.TestCase):
+    def test_every_home_job_with_run_steps_runs_them_with_bash_and_pipefail(self):
+        for path in sorted(WF.glob("home-*.yml")):
+            doc = yaml.safe_load(path.read_text())
+            for job_id, j in doc["jobs"].items():
+                if not any("run" in s for s in j.get("steps") or []):
+                    continue
+                with self.subTest(workflow=path.name, job=job_id):
+                    self.assertEqual((j.get("defaults") or {}).get("run", {}).get("shell"), "bash")
+                    for s in j["steps"]:
+                        if "run" in s:
+                            self.assertEqual(s.get("shell", "bash"), "bash", s.get("name"))
+                            self.assertEqual(github_shell(doc, j, s)[:5], ["bash", "--noprofile", "--norc", "-eo", "pipefail"])
+
+    def test_no_shell_is_bash_without_pipefail(self):
+        s = {"run": "false | true"}
+        self.assertEqual(github_shell({}, {}, s), ["bash", "-e", "-c", "false | true"])
+        self.assertEqual(subprocess.run(github_shell({}, {}, s), check=False).returncode, 0)
+        self.assertEqual(subprocess.run(github_shell({}, {"defaults": {"run": {"shell": "bash"}}}, s), check=False).returncode, 1)
+
+
 FINGERPRINT = "../home/scripts/root-fingerprint.sh"
 COMPARE_IF = "always() && steps.before.outcome == 'success'"
 
@@ -178,7 +216,7 @@ class Trees(unittest.TestCase):
                 self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
                 self.assertEqual([s["with"] for s in checkouts], TREES)
                 self.assertEqual([s.get("uses") for s in j["steps"]].count(CHECKOUT), 3)
-                self.assertEqual(j["defaults"], {"run": {"working-directory": "platform"}})
+                self.assertEqual(j["defaults"], {"run": {"working-directory": "platform", "shell": "bash"}})
                 self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
                 self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
                 self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
@@ -216,9 +254,8 @@ class Trees(unittest.TestCase):
 
 
 class Mode(unittest.TestCase):
-    def run_script(self, script, env, cwd):
-        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=cwd,
-                              env=child_env(env), capture_output=True, text=True, check=False)
+    def run_script(self, name, s, env, cwd):
+        return subprocess.run(argv(name, s), cwd=cwd, env=child_env(env), capture_output=True, text=True, check=False)
 
     def test_the_mode_is_checked_before_any_secret(self):
         for name in [*HOME, PROXMOX]:
@@ -234,7 +271,7 @@ class Mode(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as d:
                     for given, rc in (("check", 0), ("converge", 0), ("update", 0 if name in HOME else 1), ("", 1), ("Check", 1),
                                       ("plan", 1), ("check\nconverge", 1)):
-                        r = self.run_script(mode["run"], {"MODE": given}, d)
+                        r = self.run_script(name, mode, {"MODE": given}, d)
                         self.assertEqual(r.returncode, rc, given)
                         self.assertEqual(r.stdout, "" if rc == 0 else f"::error::mode is not {modes}; nothing ran.\n", given)
 
@@ -252,7 +289,7 @@ class Mode(unittest.TestCase):
                     env = {**{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}, "MODE": mode, "HOST": "vm-1",
                            "ENVIRONMENT": "production",
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}"}
-                    r = self.run_script(s["run"], env, d)
+                    r = self.run_script(name, s, env, d)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     args = Path(d, "args").read_text().splitlines()
                     self.assertEqual(args[0], f"../home/playbooks/{play}.yml")
@@ -297,7 +334,8 @@ n=$(($(cat "$D/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$D/n"
 printf '%s\\n' "$*" >> "$D/ssh.args"
 cat > "$D/stdin.$n"
 printf '%s\\n' "$SSH_SAYS"
-exit "${SSH_RC:-0}"
+eval "rc=\\${SSH_RC_$n:-\\${SSH_RC:-0}}"
+exit "$rc"
 """
 
 
@@ -316,10 +354,11 @@ class Upgrade(unittest.TestCase):
         (d / "home/scripts").symlink_to(ROOT / "scripts")
         (d / "bin/ssh").write_text(FAKE_SSH)
         (d / "bin/ssh").chmod(0o755)
-        (d / "tmp/addresses.json").write_text('{"proxmox_host_addresses": {"pve-a": "100.64.0.1", "pve-b": "100.64.0.2"}}')
+        (d / "tmp/addresses.json").write_text('{"proxmox_host_addresses": {"pve-a": "100.64.0.1", "pve-b": "100.64.0.2", '
+                                              '"pve-c": "100.64.0.3"}}')
         (d / "summary").write_text("")
         s = step(UPGRADE, title)
-        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d / "platform",
+        r = subprocess.run(argv(UPGRADE, s), cwd=d / "platform",
                            env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "HOSTS": hosts,
                                           "RUNNER_TEMP": str(d / "tmp"), "GITHUB_STEP_SUMMARY": str(d / "summary"),
                                           "PLATFORM_INSTANCE_DIR": "../inst", **env}),
@@ -342,7 +381,7 @@ class Upgrade(unittest.TestCase):
         j = self.job
         self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}")
         self.assertEqual(j["concurrency"], {"group": "proxmox-${{ inputs.site }}", "cancel-in-progress": False})
-        self.assertEqual(j["defaults"], {"run": {"working-directory": "platform"}})
+        self.assertEqual(j["defaults"], {"run": {"working-directory": "platform", "shell": "bash"}})
         self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
         checkouts = [self.steps[i] for i in (0, 1, 3)]
         self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
@@ -372,7 +411,7 @@ class Upgrade(unittest.TestCase):
                 (Path(d) / "inst/nodes").mkdir(parents=True)
                 (Path(d) / "inst/nodes/example.yml").write_text("site: example\n")
                 (Path(d) / "platform").mkdir()
-                r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=Path(d) / "platform",
+                r = subprocess.run(argv(UPGRADE, s), cwd=Path(d) / "platform",
                                    env=child_env({"SITE": site, "KERNEL": kernel, "PLATFORM_INSTANCE_DIR": "../inst"}),
                                    capture_output=True, text=True, check=False)
                 self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
@@ -404,6 +443,14 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("refused: a kernel change", (d / "summary").read_text())
 
+    def test_a_failed_host_stops_the_run_at_that_host(self):
+        title = next(s["name"] for s in self.steps if "host-upgrade.sh" in s.get("run", ""))
+        r, calls, d = self.run_step(title, {"KERNEL": "", "SSH_RC_2": "100", "SSH_SAYS": "apt-get failed"}, hosts="pve-a pve-b pve-c")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual([re.search(r"homelab@\S+", c).group() for c in calls], ["homelab@100.64.0.1", "homelab@100.64.0.2"])
+        self.assertIn("::error::pve-b: the upgrade was refused or failed", r.stdout)
+        self.assertNotIn("pve-c", (d / "summary").read_text())
+
     def test_a_root_access_difference_is_reported_and_the_run_passes(self):
         s = next(s for s in self.steps if f"bash -s report < {FINGERPRINT}" in s.get("run", ""))
         said = "root access changed (reported, not latched):\n  sshd.permitrootlogin"
@@ -423,15 +470,15 @@ class Upgrade(unittest.TestCase):
 class PlatformPin(unittest.TestCase):
     def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
         sha = "a" * 40
-        for name, s in [(n, step(n, PIN_STEP)) for n in (*HOME, PROXMOX, UPGRADE, BUMP, CHECK_WF)] + [
-                (f"{n} {j}", next(x for x in steps if x.get("name") == PIN_STEP)) for n, j, steps in terraform_jobs()]:
+        for name, wf, j, s in [(n, n, None, step(n, PIN_STEP)) for n in (*HOME, PROXMOX, UPGRADE, BUMP, CHECK_WF)] + [
+                (f"{n} {j}", n, j, next(x for x in steps if x.get("name") == PIN_STEP)) for n, j, steps in terraform_jobs()]:
             self.assertEqual(s["env"], {"REPO": "${{ inputs.platform_repository }}", "REF": "${{ inputs.platform_ref }}"})
             cases = (("o/platform", sha, 0), ("o/platform", "c" * 64, 0), ("o/platform", "main", 1), ("o/platform", "v1.2.3", 1),
                      ("o/platform", sha[:7], 1), ("o/platform", sha.upper(), 1), ("o/platform", f"{sha}\nmain", 1),
                      ("platform", sha, 1), ("o/p/q", sha, 1), ("", sha, 1), ("o/platform", "", 1))
             for repo, ref, rc in cases:
                 with self.subTest(name=name, repo=repo, ref=ref), tempfile.TemporaryDirectory() as d:
-                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
+                    r = subprocess.run(argv(wf, s, j), cwd=d,
                                        env=child_env({"REPO": repo, "REF": ref}), capture_output=True, text=True, check=False)
                     self.assertEqual(r.returncode, rc, r.stdout)
 
@@ -492,7 +539,7 @@ class PlanApply(unittest.TestCase):
             with self.subTest(name=name, job=j):
                 self.assertEqual(job_["environment"], "proxmox-${{ inputs.site }}")
                 self.assertEqual(job_["concurrency"], {"group": "proxmox-${{ inputs.site }}", "cancel-in-progress": False})
-                self.assertEqual(job_["defaults"], {"run": {"working-directory": "platform"}})
+                self.assertEqual(job_["defaults"], {"run": {"working-directory": "platform", "shell": "bash"}})
                 self.assertEqual(job_["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
                 self.assertEqual([steps[i]["uses"] for i in (0, 1, 3)], [CHECKOUT] * 3)
                 self.assertEqual([steps[i]["with"] for i in (0, 1, 3)], TREES)
@@ -524,7 +571,7 @@ class PlanApply(unittest.TestCase):
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
                     env = {"SITE": site, "TARGET": target, "FIRST_CONTACT": first, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}
                     env = {k: v for k, v in env.items() if k in (s.get("env") or {}) or k == "PLATFORM_INSTANCE_DIR"}
-                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
+                    r = subprocess.run(argv(name, s, j), cwd=d,
                                        env=child_env(env), capture_output=True, text=True, check=False)
                     if "TARGET" not in env and (target or first == "true"):
                         continue  # home-proxmox-plan.yml takes no target
@@ -681,7 +728,7 @@ class HomeJobs(unittest.TestCase):
                 with self.subTest(name=name, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
-                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]], cwd=d,
+                    r = subprocess.run(argv(name, s), cwd=d,
                                        env=child_env({"ENVIRONMENT": env_, "SITE": site, "HOST": host,
                                                       "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}),
                                        capture_output=True, text=True, check=False)

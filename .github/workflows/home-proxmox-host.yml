@@ -53,6 +53,7 @@ jobs:
     defaults:
       run:
         working-directory: platform
+        shell: bash
     env:
       ANSIBLE_FORCE_COLOR: "1"
       ANSIBLE_ROLES_PATH: roles:../home/roles

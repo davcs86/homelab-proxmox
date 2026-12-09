@@ -54,6 +54,7 @@ jobs:
     defaults:
       run:
         working-directory: platform
+        shell: bash
     env:
       PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
@@ -202,6 +203,7 @@ jobs:
     defaults:
       run:
         working-directory: platform
+        shell: bash
     env:
       PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
@@ -384,6 +386,7 @@ jobs:
     defaults:
       run:
         working-directory: platform
+        shell: bash
     env:
       PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
