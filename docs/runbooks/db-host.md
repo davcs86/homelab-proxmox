@@ -50,10 +50,23 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    off (`pgbackrest_backups_enabled: false`).
 3. **Container.** The `db` guest of the site file (`nodes/<site>.yml`): an existing container is adopted, a new one is added with
    **add-guest**, both as `proxmox-nodes.md` § Guests says. Its shape: `kind: lxc`, a Debian 13 `template`, `cores: 2`,
-   `memory: 3072`, `options.swap: 0`, no `nesting`, `root_only: [tun]`, and two `disks`: the root (`8`) and the data volume
-   (`64`, `path: /var/lib/postgresql`). Before the first **db-host** run, on the PVE host, tune the data volume's dataset
-   (`pct config <vmid>` names it): `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. The data volume is a
-   separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
+   `memory: 3072`, `options.swap: 0`, no `nesting`, `root_only: [tun]`, and two `disks`: the root (`storage: <a zfspool
+   storage>`, `size: 8`) and the data volume (`storage: <a zfspool storage>`, `size: 64`, `path: /var/lib/postgresql`). The
+   data volume is a separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
+   **Its ZFS tuning** (`recordsize=16K`, `compression=lz4`, `atime=off`) is by hand on the PVE host; no job sets it. Find
+   the data volume's dataset from its volume ID, the value of the `mp` line with `mp=/var/lib/postgresql` in
+   `pct config <vmid>` (for example `local-zfs:subvol-<vmid>-disk-1`):
+   ```sh
+   zfs list -H -o name "$(pvesm path <volume id>)"
+   ```
+   (`pvesm path` prints the subvolume's mountpoint, and `zfs list` names the dataset mounted there.) Never run the
+   `zfs set` below on the storage's pool or parent dataset (for example `rpool/data`): every guest's new data would take
+   it. A volume on a `dir` storage has no dataset of its own: there is nothing to tune.
+   - **An adopted db:** the properties were set when the container was made; check them with
+     `zfs get recordsize,compression,atime <dataset>`.
+   - **A new db from add-guest:** as soon as add-guest's apply job has created the volume,
+     `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. `recordsize` and `compression` apply only to what is
+     written afterwards: files the first **db-host** converge wrote before keep the old values until they are rewritten.
 4. **Host key**, under the alias `db`. A db guest added with **add-guest** has it read at first contact (the apply job's
    `host_key` output) and pinned into `inventory/known_hosts_guests` by **node-admin → pin-host-key**, within that run. An
    adopted db guest with no `db` line in `known_hosts` or `known_hosts_guests` has it in **proxmox-apply**'s summary: pin it
