@@ -1,0 +1,47 @@
+---
+# Stage `bootstrap` (operator, once, as root over the LAN): users, sshd, Tailscale. Stage `full` (CI, over the tailnet): the rest.
+- name: Base system, users, sshd, Tailscale and (bootstrap) join
+  ansible.builtin.import_role:
+    name: tailnet_host
+  vars:
+    tailnet_host_stage: "{{ db_stage }}"
+    tailnet_host_hostname: "{{ db_tailnet_hostname }}"
+    tailnet_host_tag: tag:db
+    tailnet_host_authkey_env: DB_TAILSCALE_AUTHKEY
+    tailnet_host_workflow: db-host
+
+- name: Stop after the bootstrap stage
+  ansible.builtin.meta: end_play
+  when: db_stage == 'bootstrap'
+
+- name: Tailnet address of this host
+  ansible.builtin.command: tailscale ip -4
+  register: _tsip
+  changed_when: false
+  check_mode: false
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    db_tailnet_ipv4: "{{ _tsip.stdout | trim }}"
+
+- name: Packages (pinned, held)
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Backups with pgBackRest
+  ansible.builtin.import_tasks: pgbackrest.yml
+  when: pgbackrest_repo_enabled | bool
+
+- name: Archiving only once the stanza exists
+  ansible.builtin.import_tasks: archive.yml
+
+- name: PostgreSQL configuration
+  ansible.builtin.import_tasks: postgres.yml
+
+- name: Roles, databases and extensions
+  ansible.builtin.import_tasks: workloads.yml
+
+- name: PgBouncer
+  ansible.builtin.import_tasks: pgbouncer.yml
+
+- name: Verify
+  ansible.builtin.import_tasks: verify.yml

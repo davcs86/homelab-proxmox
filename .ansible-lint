@@ -1,0 +1,7 @@
+---
+profile: production
+exclude_paths:
+  - .github/
+  - "**/*.sops.yaml"
+skip_list:
+  - var-naming[no-role-prefix]   # shared inventory vars are deliberately unprefixed

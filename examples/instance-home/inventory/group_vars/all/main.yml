@@ -1,0 +1,250 @@
+---
+# The example instance: invented names on example.com and documentation address ranges; see ../../../README.md.
+# ---------- Naming ----------
+domain: example.com
+headscale_hostname: "hs.{{ domain }}"
+magicdns_base_domain: "ts.{{ domain }}"
+edge_derp_region_name: Edge (embedded)
+acme_zone: "acme.{{ domain }}"
+public_zone: "public.{{ domain }}"
+private_zone: "private.{{ domain }}"
+public_app_hostname: "app.{{ public_zone }}"
+acme_email: ops@example.com
+status_private_hostname: "status.{{ private_zone }}"
+ntfy_private_hostname: "ntfy.{{ private_zone }}"
+
+# ---------- DigitalOcean ----------
+do_region: ams3
+do_size: s-1vcpu-1gb
+do_droplet_name: edge-01
+do_tag: example-edge
+do_firewall_name: example-edge
+do_monitoring: true
+do_backups: false
+do_ipv6: true
+
+# ---------- Host access ----------
+admin_user: ops_admin
+deploy_user: deploy
+admin_ssh_public_keys:
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKTye1S3KFWRrc/+ZVbRqZKB7dr/dMe4tLzlV+ncXjxj ops_admin@workstation"
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN7dW51gZvXk3efvAiUXztDbguPfsVpDKmHL6eWrJ2D1 ops_admin@laptop"
+deploy_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEVYWez8yt0YNoUf5yR08Gc1BXxTcvSW/yLLjsNKbSqO deploy@ci"
+ssh_public_allow_cidrs: []
+
+# ---------- Tailnet ----------
+headscale_users: [member, ops_admin]
+edge_tailnet_hostname: edge
+tailnet_v4_prefix: 100.64.0.0/10
+tailnet_v6_prefix: fd7a:115c:a1e0::/48
+ephemeral_inactivity_timeout: 5m
+app_tailnet_host: "app.{{ magicdns_base_domain }}"
+staging_tailnet_host: "app-staging.{{ magicdns_base_domain }}"
+staging_public_hostname: "app-staging.{{ public_zone }}"
+staging_vm_ips: []
+pve_tailnet_host: "pve.{{ magicdns_base_domain }}"
+backup_tailnet_hostname: backup
+backup_tailnet_host: "{{ backup_tailnet_hostname }}.{{ magicdns_base_domain }}"
+
+# ---------- App upstreams ----------
+app_ui_port: 3000
+app_agent_port: 9000
+
+# ---------- Rate limits (per client IP) ----------
+ratelimit:
+  login: {events: 5, window: 1m}
+  login_hourly: {events: 30, window: 1h}
+  register: {events: 10, window: 1h}
+  oauth: {events: 30, window: 1m}
+  mcp: {events: 120, window: 1m}
+  general: {events: 3000, window: 1m}
+  authelia_login: {events: 10, window: 1m}
+  authelia_backchannel: {events: 600, window: 1m}
+body_limits:
+  mcp: 1MB
+  login: 8KB
+  register: 16KB
+  default: 64KB
+
+# ---------- Monitoring ----------
+ntfy_alert_topic: example-alerts
+ntfy_admin_user: admin
+gatus_port: 8081
+
+edge_sites:
+  - {name: app-portal, kind: app, hostname: "{{ public_app_hostname }}", upstream: "{{ app_tailnet_host }}",
+     ui_public: true, zone: public}
+  - {name: app-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
+     ui_public: true, zone: public}
+edge_monitors:
+  - name: mcp-oauth-metadata
+    group: public
+    url: "https://{{ public_app_hostname }}/.well-known/oauth-protected-resource/agent"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ public_app_hostname }}/agent", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: mcp-requires-auth
+    group: public
+    url: "https://{{ public_app_hostname }}/agent"
+    method: POST
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 401"]
+  - name: xstockstrat-ui-public
+    group: public
+    url: "https://{{ public_app_hostname }}/trader/api/health"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].status == ok", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: xstockstrat-staging-ui-public
+    group: public
+    url: "https://{{ staging_public_hostname }}/trader/api/health"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].status == ok", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: staging-mcp-oauth-metadata
+    group: public
+    url: "https://{{ staging_public_hostname }}/.well-known/oauth-protected-resource/agent"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ staging_public_hostname }}/agent", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: staging-mcp-requires-auth
+    group: public
+    url: "https://{{ staging_public_hostname }}/agent"
+    method: POST
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 401"]
+  - name: xstockstrat-ui-vm
+    group: machines
+    url: "http://{{ app_tailnet_host }}:{{ app_ui_port }}/trader/api/health"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].status == ok"]
+  - name: xstockstrat-agent-vm
+    group: machines
+    url: "http://{{ app_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ public_app_hostname }}/agent"]
+  - name: xstockstrat-staging-ui-vm
+    group: machines
+    url: "http://{{ staging_tailnet_host }}:{{ app_ui_port }}/trader/api/health"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].status == ok"]
+  - name: xstockstrat-staging-agent-vm
+    group: machines
+    url: "http://{{ staging_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ staging_public_hostname }}/agent"]
+  - name: proxmox-host
+    group: machines
+    url: "tcp://{{ pve_tailnet_host }}:8006"
+    interval: 1m
+    client: tailnet
+    conditions: ["[CONNECTED] == true"]
+  - name: proxmox-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_pve_token
+    env: HEARTBEAT_PVE_TOKEN
+    interval: "{{ heartbeat_pve_interval }}"
+  - name: db-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_db_token
+    env: HEARTBEAT_DB_TOKEN
+    interval: "{{ heartbeat_db_interval }}"
+heartbeat_pve_interval: 3m
+heartbeat_backup_interval: 14h
+heartbeat_pgbackrest_interval: 26h
+heartbeat_db_interval: 11m
+
+# ---------- SSO ----------
+lldap_ui_private_hostname: "lldap.{{ private_zone }}"
+lldap_ui_port: 17170
+authelia_public_hostname: "auth.{{ public_zone }}"
+authelia_port: 9091
+lldap_base_dn: "dc=example,dc=com"
+authelia_ldap_bind_user: authelia
+authelia_ldap_bind_email: authelia@ldap.invalid
+sso_smtp:
+  address: 172.16.201.58
+  port: 9203
+  username: authelia
+  password: "{{ tenant_secrets['ok-files'].app_key_a }}"
+  sender: "{{ tenant_secrets['ok-files'].senders.a.default_sender }}"
+  tls_server_name: smtp.ok-files.invalid
+  ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
+sso_groups: [sso_people, app, app-staging]
+authelia_oidc_clients:
+  - {id: app-web, kind: web, group: app, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
+     key: authelia_client_secret_app_web_pbkdf2}
+  - {id: app-staging-web, kind: web, group: app-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
+     key: authelia_client_secret_app_staging_web_pbkdf2}
+  - {id: app-mcp-claude, kind: mcp, group: app, audience: "https://{{ public_app_hostname }}/agent",
+     scopes: [app.read, app.write, offline_access]}
+  - {id: app-staging-mcp-claude, kind: mcp, group: app-staging, audience: "https://{{ staging_public_hostname }}/agent",
+     scopes: [app.read, app.write, offline_access]}
+  - {id: app-mcp-claude-ro, kind: mcp, group: app, audience: "https://{{ public_app_hostname }}/agent",
+     scopes: [app.read, offline_access]}
+  - {id: app-staging-mcp-claude-ro, kind: mcp, group: app-staging, audience: "https://{{ staging_public_hostname }}/agent",
+     scopes: [app.read, offline_access]}
+
+# ---------- Backups ----------
+backup_schedule: "*-*-* 00,12:00:00 UTC"
+reboot_schedule: "*-*-* 02:00:00 UTC"
+backup_local_retention_days: 7
+backup_remote_enabled: true    # push the archive to the backup host; false keeps the local copy and drill only
+backup_remote_user: edge-backup
+backup_remote_path: headscale
+backup_age_recipients:
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDr33Ez55V5NCcvbhVT7AxWn1qWA/djZs4HugmfaNXZg backup@offline"
+backup_host_known_hosts: "backup.ts.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEwORkiTgD8hodTNeyskze4h4obD2/cVn53vFglzUjhO"
+
+# ---------- pgBackRest offsite repo ----------
+pgbackrest_repo_enabled: true    # the edge's pgBackRest repository for the database host
+pgbackrest_tls_port: 8432
+pgbackrest_stanza: main
+pgbackrest_repo_path: /var/lib/pgbackrest
+pgbackrest_client_cn: db-pgbackrest
+pgbackrest_edge_client_cn: edge-pgbackrest
+pgbackrest_retention_full: 2
+pgbackrest_retention_diff: 6
+pgbackrest_backups_enabled: true
+pgbackrest_full_schedule: "Sun *-*-* 03:00:00 UTC"
+pgbackrest_diff_schedule: "Mon..Sat *-*-* 03:00:00 UTC"
+
+# ---------- Database host (tag:db) ----------
+db_tailnet_hostname: db
+db_tailnet_host: "{{ db_tailnet_hostname }}.{{ magicdns_base_domain }}"
+db_postgres_major: 18
+db_data_dir: "/var/lib/postgresql/{{ db_postgres_major }}/main"
+db_archive_enabled: true
+db_cluster_locale: C.UTF-8
+db_workload_locale: C.UTF-8
+db_pgbouncer_pool_size: 20
+db_admin_tailnet_hosts: []
+db_superadmin_tailnet_hosts: [laptop]
+db_admin_connection_limit: 3
+db_superadmin_connection_limit: 3
+db_workloads:
+  - env: production
+    database: app-production
+    role: app_production
+    password_key: db_role_app_production_password
+    tailnet_host: "{{ app_tailnet_host.split('.')[0] }}"
+    connection_limit: 40
+    settings: {idle_in_transaction_session_timeout: 10min}
+  - env: staging
+    database: app-staging
+    role: app_staging
+    password_key: db_role_app_staging_password
+    tailnet_host: "{{ staging_tailnet_host.split('.')[0] }}"
+    connection_limit: 40
+    settings: {idle_in_transaction_session_timeout: 10min}
+
+# ---------- Paths ----------
+edge_root: /opt/edge

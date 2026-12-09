@@ -1,0 +1,47 @@
+// The example's tailnet policy (grants syntax). Default deny: anything not granted below is blocked.
+// The home variant: the example plus the home tags (app, app-staging, db, backup, pve); see ../instance/README.md.
+{
+  "groups": {
+    "group:admins": ["ops_admin@"],
+    "group:members": ["member@"],
+  },
+
+  "tagOwners": {
+    "tag:edge":        ["group:admins"],
+    "tag:ci":          ["group:admins"],
+    "tag:deploy":      ["group:admins"],
+    "tag:app":         ["group:admins"],
+    "tag:app-staging": ["group:admins"],
+    "tag:db":          ["group:admins"],
+    "tag:backup":      ["group:admins"],
+    "tag:pve":         ["group:admins"],
+  },
+
+  "grants": [
+    {"src": ["group:admins"], "dst": ["*"], "ip": ["*"]},
+    {"src": ["group:members"], "dst": ["tag:edge"], "ip": ["tcp:443"]},
+
+    {"src": ["tag:edge"], "dst": ["tag:app", "tag:app-staging"], "ip": ["tcp:3000", "tcp:9000"]},
+    {"src": ["tag:edge"], "dst": ["tag:pve"], "ip": ["tcp:8006"]},
+    {"src": ["tag:edge"], "dst": ["tag:backup"], "ip": ["tcp:22"]},
+    {"src": ["tag:edge"], "dst": ["tag:db"], "ip": ["tcp:8432"]},
+
+    {"src": ["tag:app", "tag:app-staging"], "dst": ["tag:edge"], "ip": ["tcp:443"]},
+    {"src": ["tag:app", "tag:app-staging"], "dst": ["tag:db"], "ip": ["tcp:5432", "tcp:6432"]},
+    {"src": ["tag:db"], "dst": ["tag:edge"], "ip": ["tcp:8432", "tcp:443"]},
+    {"src": ["tag:pve"], "dst": ["tag:edge"], "ip": ["tcp:443"]},
+
+    {"src": ["tag:ci"], "dst": ["tag:app", "tag:app-staging", "tag:db"], "ip": ["tcp:22"]},
+    {"src": ["tag:deploy"], "dst": ["tag:edge"], "ip": ["tcp:22"]},
+  ],
+
+  "tests": [
+    {"src": "tag:edge",   "accept": ["tag:app:3000", "tag:app:9000", "tag:app-staging:3000", "tag:app-staging:9000", "tag:db:8432"], "deny": ["tag:app:22", "tag:db:5432", "tag:db:22"]},
+    {"src": "tag:ci",     "accept": ["tag:app:22", "tag:app-staging:22", "tag:db:22"], "deny": ["tag:app:3000", "tag:edge:22", "tag:db:5432"]},
+    {"src": "tag:deploy", "accept": ["tag:edge:22"], "deny": ["tag:app:22", "tag:edge:443", "tag:db:5432"]},
+    {"src": "tag:app",    "accept": ["tag:db:5432", "tag:db:6432", "tag:edge:443"], "deny": ["tag:db:22", "tag:edge:22", "tag:app-staging:3000"]},
+    {"src": "tag:db",     "accept": ["tag:edge:8432", "tag:edge:443"], "deny": ["tag:edge:22", "tag:app:3000"]},
+    {"src": "member@",    "accept": ["tag:edge:443"], "deny": ["tag:db:5432", "tag:edge:22", "tag:app:22"]},
+    {"src": "ops_admin@", "accept": ["tag:db:5432", "tag:edge:22", "tag:pve:8006"]},
+  ],
+}

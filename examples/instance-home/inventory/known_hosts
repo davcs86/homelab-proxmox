@@ -1,0 +1,5 @@
+# Throwaway host keys of the example's hosts; no private half exists.
+db ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO+HHDP+CzURtAnbBmHkplzfA+4gfSE9HyGV3Mzhu354
+app-staging ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBnNKjGLQ5RyA6NSIQHJ3hzudBd/tgWpZBqXwzBujRlB
+app ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKrIJ5MgGN9Cliq93NhEriq2Fbo+tBFjHWgjmyeT5cer
+edge-01 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB6RLouoPlFUh449/WBtZxnT444Zl/mgJB0Xj1zp+274

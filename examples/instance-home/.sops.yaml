@@ -1,0 +1,5 @@
+---
+# The only recipient is the committed test key (examples/instance/secrets/test-age-key.txt): every value here is fake.
+creation_rules:
+  - path_regex: secrets/.*\.sops\.yaml$
+    age: age1rz90uc0y4m4gc8d6tvx78t75pwcag5nwy22vjtakatztc73k038s22ea7l

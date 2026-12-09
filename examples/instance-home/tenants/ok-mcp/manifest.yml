@@ -1,0 +1,33 @@
+---
+schema: 1
+name: ok-mcp
+roles: [reader]
+images:
+  app: {repository: ghcr.io/example/ok-mcp}
+routes:
+  mcp:
+    service: app
+    port: 9100
+    kind: mcp
+    path: /mcp
+    body_limit: 1MB
+    flush: true
+    rate_limits:
+      - {name: mcp}
+  ingest: {service: app, port: 9101, staging_vm: allow, body_limit: 262144}
+oidc:
+  - {client: mcp, name: claude, route: mcp, scopes: [ok-mcp, offline_access], access_token: 5m, refresh_token: 720h}
+  - {client: mcp, name: claude-roles, route: mcp, scopes: [ok-mcp, offline_access], groups: true}
+services:
+  app:
+    image: app
+    env:
+      OAUTH_ISSUER: "${platform.sso_issuer}"
+      OAUTH_RESOURCE: "${route.mcp.origin}/mcp"
+      INGEST_BASE_URLS: {json: {default: "${route.ingest.origin}"}}
+    volumes: {data: /data}
+    needs_sso_issuer: true
+    mem_limit: 192m
+probes:
+  - {name: portal-requires-auth, route: mcp, path: /mcp, method: POST, status: 401, interval: 2m}
+  - {name: ingest-private, route: ingest, path: /healthz, status: 200}

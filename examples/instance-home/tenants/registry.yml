@@ -1,0 +1,37 @@
+---
+# The example's tenant registry: the platform's fixture tenants. schemas/tenant-registry.schema.json is the shape.
+edge_tenants:
+  - name: ok
+    source: example/ok
+    manifest: tenants/ok/manifest.yml
+    images: {api: {pin: ok_api_image, repository: ghcr.io/example/ok-api}, ui: {pin: ok_ui_image, repository: ghcr.io/example/ok-ui}}
+    subnet: 172.16.201.0/28
+    routes:
+      ui: {zone: public, label: ok, host_port: 9312}
+    settings: {npi_search: true, auth_mode: oidc}
+    adopt_volumes: {data: edge_ok-data}
+    secret_keys: {admin_username: ok_admin_login}
+  - name: ok-mcp
+    source: example/ok-mcp
+    manifest: tenants/ok-mcp/manifest.yml
+    images: {app: {pin: ok_mcp_image, repository: ghcr.io/example/ok-mcp}}
+    subnet: 172.16.201.16/28
+    routes:
+      mcp: {zone: public, label: ok-mcp, host_port: 9300}
+      ingest: {zone: private, label: hooks, host_port: 9301}
+  - name: ok-files
+    source: example/ok-files
+    manifest: tenants/ok-files/manifest.yml
+    images: {api: {pin: ok_files_image, repository: ghcr.io/example/ok-files}}
+    subnet: 172.16.201.32/28
+    routes:
+      enqueue: {zone: private, label: files, host_port: 9302}
+    settings:
+      config:
+        apps:
+          - {id: a, key: "${secret.app_key_a}", senders: "${secret.senders.a.senders}"}
+        providers: {email: {name: example, per_minute: 60}}
+
+# The core project owns a link network (edge_<name>) and joins core_service to it; the tenant declares it external.
+edge_links:
+  - {name: core-smtp, subnet: 172.16.201.48/28, core_service: authelia, tenant: ok-files, provides: smtp, address: 172.16.201.58}
