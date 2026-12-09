@@ -1,0 +1,126 @@
+---
+# terraform@pve: no group, a privilege-separated token, grants on /vms, the guest storages and the bridges' SDN zone only.
+- name: Users and their tokens
+  ansible.builtin.command: pvesh get /access/users --full 1 --output-format json
+  register: _pve_users
+  check_mode: false
+  changed_when: false
+
+- name: Roles
+  ansible.builtin.command: pvesh get /access/roles --output-format json
+  register: _pve_roles
+  check_mode: false
+  changed_when: false
+
+- name: What exists of terraform@pve and TerraformGuests
+  ansible.builtin.set_fact:
+    _tf_user: "{{ _pve_users.stdout | ansible.builtin.from_json | selectattr('userid', 'equalto', 'terraform@pve') | list }}"
+    _tf_role: "{{ _pve_roles.stdout | ansible.builtin.from_json | selectattr('roleid', 'equalto', 'TerraformGuests') | list }}"
+
+- name: The Terraform user
+  ansible.builtin.command:
+    cmd: pvesh create /access/users --userid terraform@pve --comment homelab-proxmox
+  when: _tf_user | length == 0
+  changed_when: true
+
+- name: Its role
+  ansible.builtin.command:
+    cmd: pvesh create /access/roles --roleid TerraformGuests --privs {{ pve_host_terraform_privileges | join(',') }}
+  when: _tf_role | length == 0
+  changed_when: true
+
+- name: Its role's privileges, as the defaults state them
+  ansible.builtin.command:
+    cmd: pvesh set /access/roles/TerraformGuests --privs {{ pve_host_terraform_privileges | join(',') }}
+  when: _tf_role | length > 0 and (_tf_role[0].privs | split(',') | sort) != (pve_host_terraform_privileges | sort)
+  changed_when: true
+
+- name: Whether the token's file exists
+  ansible.builtin.stat:
+    path: /etc/homelab/terraform.env
+  register: _tf_env
+
+- name: Whether the token exists, and whether to (re)create it
+  ansible.builtin.set_fact:
+    _tf_token_exists: "{{ 'homelab' in (_tf_user[0].tokens | default([]) | map(attribute='tokenid')) if _tf_user else false }}"
+    _tf_token_new: "{{ pve_host_rotate_token | bool or not _tf_env.stat.exists }}"
+
+- name: Delete the token to rotate it, or because its value is lost
+  ansible.builtin.command:
+    cmd: pvesh delete /access/users/terraform@pve/token/homelab
+  when: _tf_token_exists and _tf_token_new
+  changed_when: true
+
+- name: Create the token
+  ansible.builtin.command:
+    cmd: pvesh create /access/users/terraform@pve/token/homelab --privsep 1 --output-format json
+  register: _tf_token
+  when: _tf_token_new or not _tf_token_exists
+  changed_when: true
+  no_log: true
+
+- name: Directory for the host's own settings
+  ansible.builtin.file:
+    path: /etc/homelab
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The token, root-only, as the environment Terraform reads
+  ansible.builtin.copy:
+    dest: /etc/homelab/terraform.env
+    content: "PROXMOX_VE_API_TOKEN='terraform@pve!homelab={{ (_tf_token.stdout | ansible.builtin.from_json).value }}'\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: _tf_token is not skipped
+  no_log: true
+
+- name: ACL entries
+  ansible.builtin.command: pvesh get /access/acl --output-format json
+  register: _pve_acl
+  check_mode: false
+  changed_when: false
+
+- name: Who holds TerraformGuests where
+  ansible.builtin.set_fact:
+    _tf_grants: "{{ _pve_acl.stdout | ansible.builtin.from_json | selectattr('roleid', 'equalto', 'TerraformGuests') | list }}"
+
+- name: Guests, for the user
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /vms --roles TerraformGuests --users terraform@pve
+  when: _tf_grants | selectattr('path', 'equalto', '/vms') | selectattr('ugid', 'equalto', 'terraform@pve') | list | length == 0
+  changed_when: true
+
+- name: Guests, for its token
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /vms --roles TerraformGuests --tokens terraform@pve!homelab
+  when: _tf_grants | selectattr('path', 'equalto', '/vms') | selectattr('ugid', 'equalto', 'terraform@pve!homelab') | list | length == 0
+  changed_when: true
+
+- name: The guest storages, for the user
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /storage/{{ item }} --roles TerraformGuests --users terraform@pve
+  loop: "{{ pve_host_guest_storages }}"
+  when: _tf_grants | selectattr('path', 'equalto', '/storage/%s' % item) | selectattr('ugid', 'equalto', 'terraform@pve') | list | length == 0
+  changed_when: true
+
+- name: The guest storages, for its token
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /storage/{{ item }} --roles TerraformGuests --tokens terraform@pve!homelab
+  loop: "{{ pve_host_guest_storages }}"
+  when: _tf_grants | selectattr('path', 'equalto', '/storage/%s' % item) | selectattr('ugid', 'equalto', 'terraform@pve!homelab') | list | length == 0
+  changed_when: true
+
+- name: The zone of the host's own bridges, for the user
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /sdn/zones/localnetwork --roles TerraformGuests --users terraform@pve
+  when: _tf_grants | selectattr('path', 'equalto', '/sdn/zones/localnetwork') | selectattr('ugid', 'equalto', 'terraform@pve') | list | length == 0
+  changed_when: true
+
+- name: The zone of the host's own bridges, for its token
+  ansible.builtin.command:
+    cmd: pvesh set /access/acl --path /sdn/zones/localnetwork --roles TerraformGuests --tokens terraform@pve!homelab
+  when: _tf_grants | selectattr('path', 'equalto', '/sdn/zones/localnetwork') | selectattr('ugid', 'equalto', 'terraform@pve!homelab') | list | length == 0
+  changed_when: true

@@ -1,0 +1,27 @@
+---
+# Every new VM gets both (terraform/vm.tf): the guest agent, and no user, which replaces the template's own user and key.
+- name: Directory for snippets
+  ansible.builtin.file:
+    path: "{{ _pve_local_path }}/snippets"
+    state: directory
+    mode: "0755"
+
+- name: Cloud-init snippets
+  ansible.builtin.copy:
+    dest: "{{ _pve_local_path }}/snippets/{{ item.name }}"
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: homelab-vendor.yaml
+      content: |
+        #cloud-config
+        packages:
+          - qemu-guest-agent
+        runcmd:
+          - [systemctl, enable, --now, qemu-guest-agent]
+    - name: homelab-nouser.yaml
+      content: |
+        #cloud-config
+        users: []
+  loop_control:
+    label: "{{ item.name }}"

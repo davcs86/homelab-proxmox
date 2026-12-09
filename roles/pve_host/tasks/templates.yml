@@ -1,0 +1,61 @@
+---
+# An existing template is only checked; a new one is built from its image with no user and no key (first contact adds deploy).
+- name: Existing templates are present, as templates
+  ansible.builtin.assert:
+    that:
+      - _vm | length == 1
+      - _vm[0].name | default('') == item.name
+      - _vm[0].template | default(0) | int == 1
+    fail_msg: "vmid {{ item.vmid }} is not the template {{ item.name }}"
+    quiet: true
+  vars:
+    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list }}"
+  loop: "{{ pve_host_site.templates | default([]) | selectattr('existing') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: The templates to build, and the storages that hold disks
+  ansible.builtin.set_fact:
+    _new: "{{ pve_host_site.templates | default([]) | rejectattr('existing') | list }}"
+    _disk_storages: >-
+      {{ pve_host_site.storage | default([]) | selectattr('content', 'defined') | selectattr('content', 'search', 'images')
+         | map(attribute='storage') | list }}
+
+- name: A new template has a free vmid, a cloud image and a storage for its disk
+  ansible.builtin.assert:
+    that:
+      - _vm | length == 0 or _vm[0].name | default('') == item.name
+      - item.image in (pve_host_site.images | default([]) | selectattr('content', 'equalto', 'iso') | map(attribute='name'))
+      - _disk_storages | length > 0
+    fail_msg: >-
+      template {{ item.name }}: vmid {{ item.vmid }} is taken, {{ item.image }} is not an iso image of the site file,
+      or no site storage holds images
+    quiet: true
+  vars:
+    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list }}"
+  loop: "{{ _new }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: New templates' VMs, their disk imported from the image
+  ansible.builtin.command:
+    cmd: >-
+      qm create {{ item.vmid }} --name {{ item.name }} --scsihw virtio-scsi-single
+      --scsi0 {{ _disk_storages | first }}:0,import-from=local:iso/{{ item.image }}
+      --ide2 {{ _disk_storages | first }}:cloudinit --boot order=scsi0
+  loop: "{{ _new }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list | length == 0
+  changed_when: true
+
+- name: Made templates
+  ansible.builtin.command:
+    cmd: qm template {{ item.vmid }}
+  loop: "{{ _new }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: _vm | length == 0 or _vm[0].template | default(0) | int != 1
+  changed_when: true
+  vars:
+    _vm: "{{ _pve_resources | selectattr('vmid', 'equalto', item.vmid) | list }}"

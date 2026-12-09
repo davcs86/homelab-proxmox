@@ -1,0 +1,22 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# A unit written for the first time does not exist under --check.
+- name: Restart pve heartbeat timer
+  ansible.builtin.systemd_service:
+    name: pve-heartbeat.timer
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Restart config backup timer
+  ansible.builtin.systemd_service:
+    name: homelab-config-backup.timer
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Rebuild the initramfs
+  ansible.builtin.command:
+    cmd: update-initramfs -u -k all
+  changed_when: true

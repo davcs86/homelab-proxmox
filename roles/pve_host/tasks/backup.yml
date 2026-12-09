@@ -1,0 +1,65 @@
+---
+# Weekly, encrypted to the owner's age recipient, into /var/backups/pve-config; pve-setup.py's own backup units go.
+- name: Whether pve-setup.py's config backup timer is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/pve-config-backup.timer
+  register: _old_backup_timer
+
+- name: Stop and disable it
+  ansible.builtin.systemd_service:
+    name: pve-config-backup.timer
+    state: stopped
+    enabled: false
+  when: _old_backup_timer.stat.exists
+
+- name: Remove its units
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/pve-config-backup.service
+    - /etc/systemd/system/pve-config-backup.timer
+  notify: Reload systemd
+
+- name: Directory for the backup script
+  ansible.builtin.file:
+    path: /usr/local/lib/homelab
+    state: directory
+    mode: "0755"
+
+- name: The backup script
+  ansible.builtin.copy:
+    src: pve-config-backup
+    dest: /usr/local/lib/homelab/pve-config-backup
+    mode: "0750"
+
+- name: The owner's age recipient
+  ansible.builtin.template:
+    src: pve-config-backup.recipients.j2
+    dest: /etc/homelab/pve-config-backup.recipients
+    mode: "0644"
+
+- name: Backup units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: homelab-config-backup.service.j2, dest: /etc/systemd/system/homelab-config-backup.service, mode: "0644"}
+    - {src: homelab-config-backup.timer.j2, dest: /etc/systemd/system/homelab-config-backup.timer, mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _backup_units
+  notify:
+    - Reload systemd
+    - Restart config backup timer
+
+- name: Apply unit changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the backup timer
+  ansible.builtin.systemd_service:
+    name: homelab-config-backup.timer
+    enabled: true
+    state: started
+  when: not (ansible_check_mode and _backup_units is changed)

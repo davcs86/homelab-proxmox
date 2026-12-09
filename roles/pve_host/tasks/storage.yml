@@ -1,0 +1,59 @@
+---
+# pvesh on /storage and /cluster/backup only; ids are the site file's, so the pve-setup-* jobs keep theirs.
+- name: Storage the site file defines and the host lacks
+  ansible.builtin.command:
+    cmd: pvesh create /storage {{ item | pve_host_args }}
+  loop: "{{ pve_host_site.storage | default([]) }}"
+  loop_control:
+    label: "{{ item.storage }}"
+  when: _pve_storage | selectattr('storage', 'equalto', item.storage) | list | length == 0
+  changed_when: true
+
+- name: Storage whose options differ from the site file's
+  ansible.builtin.command:
+    cmd: pvesh set /storage/{{ item.storage }} {{ _changes | pve_host_args }}
+  loop: "{{ pve_host_site.storage | default([]) }}"
+  loop_control:
+    label: "{{ item.storage }}"
+  vars:
+    _changes: "{{ item | pve_host_changes(_pve_storage, 'storage') }}"
+  when: _pve_storage | selectattr('storage', 'equalto', item.storage) | list | length > 0 and _changes | length > 0
+  changed_when: true
+
+- name: The local storage also holds images, snippets and LXC templates, its other content kept
+  ansible.builtin.command:
+    cmd: pvesh set /storage/local --content {{ _want | join(',') }}
+  vars:
+    _have: "{{ _pve_local.content | default('') | split(',') | reject('equalto', '') | list }}"
+    _want: "{{ _have | union(['iso', 'snippets', 'vztmpl']) | sort }}"
+  when: _want != (_have | sort) and 'local' not in (pve_host_site.storage | default([]) | map(attribute='storage'))
+  changed_when: true
+
+- name: Backup jobs
+  ansible.builtin.command: pvesh get /cluster/backup --output-format json
+  register: _pve_jobs_probe
+  check_mode: false
+  changed_when: false
+
+- name: Backup jobs the site file defines and the host lacks
+  ansible.builtin.command:
+    cmd: pvesh create /cluster/backup {{ item | pve_host_args }}
+  loop: "{{ pve_host_site.backup_jobs | default([]) }}"
+  loop_control:
+    label: "{{ item.id }}"
+  when: _jobs | selectattr('id', 'equalto', item.id) | list | length == 0
+  changed_when: true
+  vars:
+    _jobs: "{{ _pve_jobs_probe.stdout | ansible.builtin.from_json }}"
+
+- name: Backup jobs whose options differ from the site file's
+  ansible.builtin.command:
+    cmd: pvesh set /cluster/backup/{{ item.id }} {{ _changes | pve_host_args }}
+  loop: "{{ pve_host_site.backup_jobs | default([]) }}"
+  loop_control:
+    label: "{{ item.id }}"
+  vars:
+    _jobs: "{{ _pve_jobs_probe.stdout | ansible.builtin.from_json }}"
+    _changes: "{{ item | pve_host_changes(_jobs, 'id') }}"
+  when: _jobs | selectattr('id', 'equalto', item.id) | list | length > 0 and _changes | length > 0
+  changed_when: true

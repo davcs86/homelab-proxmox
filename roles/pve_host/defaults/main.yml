@@ -1,0 +1,36 @@
+---
+# Read from the instance's site file at use; pve_site names it. Inventory: pve_host_zfs_reserve_gib, pve_host_zfs_arc_max_gib.
+pve_host_site_file: "{{ instance_dir }}/nodes/{{ pve_site }}.yml"
+pve_host_site: "{{ lookup('ansible.builtin.file', pve_host_site_file) | ansible.builtin.from_yaml }}"
+pve_host_members: >-
+  {{ [pve_host_site.host] if pve_host_site.kind == 'standalone' else pve_host_site.members | map(attribute='name') | list }}
+pve_host_terraform_host: "{{ pve_host_site.host if pve_host_site.kind == 'standalone' else pve_host_site.state_host }}"
+pve_host_heartbeat: >-
+  {{ pve_host_site.heartbeat if pve_host_site.kind == 'standalone'
+     else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first).heartbeat }}
+# The storages Terraform's guests use, and local (images, LXC templates, snippets).
+pve_host_guest_storages: >-
+  {{ (pve_host_site.guests | default([]) | selectattr('disks', 'defined') | map(attribute='disks') | flatten
+      | map(attribute='storage') | list + ['local']) | unique | sort }}
+
+pve_host_rotate_token: false
+pve_host_config_backup_calendar: "Sun *-*-* 03:30:00"
+
+# Proxmox VE 9 names (VM.Monitor is gone there); none of the four spec 5.3 forbids (scripts/root-access-static-test.py).
+pve_host_terraform_privileges:
+  - Datastore.AllocateSpace
+  - Datastore.Audit
+  - SDN.Use
+  - VM.Allocate
+  - VM.Audit
+  - VM.Clone
+  - VM.Config.CDROM
+  - VM.Config.CPU
+  - VM.Config.Cloudinit
+  - VM.Config.Disk
+  - VM.Config.HWType
+  - VM.Config.Memory
+  - VM.Config.Network
+  - VM.Config.Options
+  - VM.GuestAgent.Audit
+  - VM.PowerMgmt

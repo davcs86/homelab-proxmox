@@ -1,0 +1,18 @@
+---
+# On the local storage, where Terraform's guests find them (terraform/main.tf image_storage).
+- name: Directories for cloud images and LXC templates
+  ansible.builtin.file:
+    path: "{{ _pve_local_path }}/template/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [iso, cache]
+
+- name: Images, checked by SHA-256
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ _pve_local_path }}/template/{{ 'iso' if item.content == 'iso' else 'cache' }}/{{ item.name }}"
+    checksum: sha256:{{ item.sha256 }}
+    mode: "0644"
+  loop: "{{ pve_host_site.images | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"

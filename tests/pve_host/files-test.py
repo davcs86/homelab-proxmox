@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""The files roles/pve_host writes on a Proxmox host: the heartbeat script's checks (today's pve-heartbeat, unchanged, for
+each pool and device), the rendered heartbeat and backup files for examples/instance-home (the heartbeat units byte for
+byte as pve-setup.py rendered them, homelab-edge 4791b9b), the config backup script end to end with a real age, and the
+filter that turns site-file options into pvesh arguments. Needs the platform checked out beside this repository."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+PLATFORM = ROOT.parent / "platform"  # the platform checkout beside this one (three-tree layout)
+sys.path.insert(0, str(PLATFORM / "scripts"))
+from child_env import caller_path, child_env  # noqa: E402
+
+ROLE = ROOT / "roles/pve_host"
+HEARTBEAT = ROLE / "files/pve-heartbeat"
+BACKUP = ROLE / "files/pve-config-backup"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+INSTANCE = ROOT / "examples/instance-home"
+RUNTIME = {"pve_site": "example", "edge_secrets": {"gatus_heartbeat_pve_token": "example-pve-heartbeat-token"},
+           "sops_owner_recipient": "fixture-owner"}
+ITEM = re.compile(r"\{\{\s*item\.(\w+)\s*\}\}")
+TEMPLATE_FILES = ("heartbeat.yml", "backup.yml")
+
+
+class HeartbeatScript(unittest.TestCase):
+    """files/pve-heartbeat with fake zpool, smartctl and curl; its absolute paths rewritten under a temporary root."""
+
+    def run_script(self, healthy=True, caps=None, smart=None, flag=False, pools=("rpool",), devices=("/dev/nvme0",)):
+        caps = caps if caps is not None else {"rpool": "40%"}
+        smart = smart or {}
+        with tempfile.TemporaryDirectory() as d:
+            root, bins = Path(d, "root"), Path(d, "bin")
+            (root / "etc").mkdir(parents=True)
+            bins.mkdir()
+            text = HEARTBEAT.read_text()
+            for p in ("/etc/pve-heartbeat", "/var/lib/homelab"):
+                self.assertIn(p, text)
+                text = text.replace(p, f"{root}{p}")
+            Path(d, "hb.sh").write_text(text)
+            (root / "etc/pve-heartbeat.env").write_text(
+                "STATUS_HOST=status.example\nENDPOINT=home_proxmox-heartbeat\n"
+                f"POOLS=({' '.join(pools)})\nSMART_DEVICES=({' '.join(devices)})\n")
+            if flag:
+                (root / "var/lib/homelab").mkdir(parents=True)
+                (root / "var/lib/homelab/root-access-changed").write_text("sshd.port\n")
+            Path(d, "caps.json").write_text(json.dumps(caps))
+            Path(d, "smart.json").write_text(json.dumps(smart))
+            fakes = {
+                "zpool": f"""#!/usr/bin/env python3
+import json, sys
+if sys.argv[1:3] == ["status", "-x"]:
+    print({'"all pools are healthy"' if healthy else '"pool: rpool state: DEGRADED"'})
+elif sys.argv[1:5] == ["list", "-H", "-o", "capacity"]:
+    cap = json.load(open("{d}/caps.json")).get(sys.argv[5])
+    sys.exit(1) if cap is None else print(cap)
+else:
+    sys.exit(2)
+""",
+                "smartctl": f"""#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1] == "-H"
+ok = json.load(open("{d}/smart.json")).get(sys.argv[2], True)
+print("SMART overall-health self-assessment test result: " + ("PASSED" if ok else "FAILED!"))
+""",
+                "curl": f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {d}/curl.args\n",
+            }
+            for name, body in fakes.items():
+                (bins / name).write_text(body)
+                (bins / name).chmod(0o755)
+            r = subprocess.run(["bash", str(Path(d, "hb.sh"))], env=child_env({"PATH": f"{bins}:{caller_path()}"}),
+                               capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            args = Path(d, "curl.args").read_text().splitlines()
+        self.assertIn("https://status.example/api/v1/endpoints/home_proxmox-heartbeat/external", args)
+        self.assertIn(f"{root}/etc/pve-heartbeat.curl", args)  # -K: the token never reaches argv
+        query = [args[i + 1] for i, a in enumerate(args) if a == "--url-query"]
+        return query
+
+    def test_all_fine(self):
+        self.assertEqual(self.run_script(), ["success=true"])
+
+    def test_capacity_85_is_full_and_84_is_not(self):
+        self.assertEqual(self.run_script(caps={"rpool": "85%"}), ["success=false", "error=pool-full"])
+        self.assertEqual(self.run_script(caps={"rpool": "84%"}), ["success=true"])
+
+    def test_unreadable_pool(self):
+        self.assertEqual(self.run_script(caps={}), ["success=false", "error=pool-unreadable"])
+
+    def test_smart_fail(self):
+        self.assertEqual(self.run_script(smart={"/dev/nvme0": False}), ["success=false", "error=smart"])
+
+    def test_unhealthy_pool(self):
+        self.assertEqual(self.run_script(healthy=False), ["success=false", "error=zpool"])
+
+    def test_every_pool_and_device_is_checked(self):
+        two = {"pools": ("rpool", "tank"), "devices": ("/dev/nvme0", "/dev/sda")}
+        self.assertEqual(self.run_script(caps={"rpool": "10%", "tank": "90%"}, **two), ["success=false", "error=pool-full"])
+        self.assertEqual(self.run_script(caps={"rpool": "10%"}, **two), ["success=false", "error=pool-unreadable"])
+        self.assertEqual(self.run_script(caps={"rpool": "10%", "tank": "10%"}, smart={"/dev/sda": False}, **two),
+                         ["success=false", "error=smart"])
+
+    def test_reasons_in_todays_order(self):
+        got = self.run_script(healthy=False, caps={"rpool": "99%"}, smart={"/dev/nvme0": False}, flag=True)
+        self.assertEqual(got, ["success=false", "error=zpool smart pool-full root-access-changed"])
+
+
+def template_tasks(name):
+    """(src, dest, mode, no_log) of every template task in tasks/<name>, loops unrolled."""
+    out = []
+    for task in yaml.safe_load((ROLE / "tasks" / name).read_text()):
+        args = task.get("ansible.builtin.template")
+        if not args:
+            continue
+        for item in task.get("loop") or [{}]:
+            field = {k: ITEM.sub(lambda m, i=item: str(i[m[1]]), str(v)) for k, v in args.items()}
+            out.append((field["src"], field["dest"], field["mode"], task.get("no_log") is True))
+    return out
+
+
+def render(site_edit=None):
+    """Renders every template task of heartbeat.yml and backup.yml as the example's host pve; {dest: (bytes, mode)}."""
+    with tempfile.TemporaryDirectory() as d:
+        instance = Path(d, "instance")
+        shutil.copytree(INSTANCE, instance, ignore=shutil.ignore_patterns("secrets"))
+        if site_edit:
+            site = instance / "nodes/example.yml"
+            doc = yaml.safe_load(site.read_text())
+            site_edit(doc)
+            site.write_text(yaml.safe_dump(doc))
+        root, items, tasks = Path(d, "root"), [], [t for f in TEMPLATE_FILES for t in template_tasks(f)]
+        for src, dest, mode, _ in tasks:
+            Path(root, dest.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+            items.append({"src": src, "dest": str(root) + dest, "mode": mode})
+        probe = Path(d, "roles/probe")
+        (probe / "tasks").mkdir(parents=True)
+        for part in ("defaults", "templates"):
+            (probe / part).symlink_to(ROLE / part)
+        (probe / "tasks/main.yml").write_text(yaml.safe_dump([{"ansible.builtin.template": {
+            "src": "{{ item.src }}", "dest": "{{ item.dest }}", "mode": "{{ item.mode }}"}, "loop": items}]))
+        Path(d, "hosts.yml").write_text(yaml.safe_dump({"all": {"hosts": {"pve": {"ansible_connection": "local"}}}}))
+        Path(d, "play.yml").write_text(yaml.safe_dump([{"hosts": "pve", "gather_facts": False, "roles": ["probe"]}]))
+        Path(d, "extra.json").write_text(json.dumps({**RUNTIME, "instance_dir": str(instance)}))
+        r = subprocess.run(["ansible-playbook", "-i", str(instance / "inventory/hosts.yml"), "-i", "hosts.yml", "play.yml",
+                            "-e", "@extra.json"], cwd=d, env=child_env({"ANSIBLE_ROLES_PATH": str(Path(d, "roles"))}),
+                           capture_output=True, text=True, check=False)
+        if r.returncode:
+            raise AssertionError(r.stdout[-3000:] + r.stderr[-2000:])
+        return {dest: (Path(root, dest.lstrip("/")).read_bytes(), f"{Path(root, dest.lstrip('/')).stat().st_mode & 0o7777:04o}")
+                for _, dest, _, _ in tasks}
+
+
+def fixture(case):
+    modes = dict(line.split()[::-1] for line in (FIXTURES / case / "MODES").read_text().splitlines())
+    return {dest: ((FIXTURES / case / dest.lstrip("/")).read_bytes(), mode) for dest, mode in modes.items()}
+
+
+class Rendered(unittest.TestCase):
+    def test_the_role_runs_them(self):
+        main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        imported = [t.get("ansible.builtin.import_tasks") for t in main]
+        for name in TEMPLATE_FILES:
+            self.assertIn(name, imported)
+
+    def test_the_example_renders_the_expected_files(self):
+        self.assertEqual(render(), fixture("example"))
+
+    def test_without_an_edge_address_the_curl_file_has_no_resolve_line(self):
+        def drop(doc):
+            del doc["heartbeat"]["edge_ip"]
+        got = render(drop)["/etc/pve-heartbeat.curl"]
+        self.assertEqual(got, (b'header = "Authorization: Bearer example-pve-heartbeat-token"\n', "0600"))
+
+    def test_a_cluster_member_renders_its_own_heartbeat(self):
+        def cluster(doc):
+            hb = dict(doc.pop("heartbeat"), endpoint="home_other-heartbeat", pools=["rpool", "tank"])
+            doc.pop("host")
+            doc.update(kind="cluster", state_host="other", members=[{"name": "other", "heartbeat": hb},
+                                                                    {"name": "pve", "heartbeat": dict(hb, endpoint="home_pve-heartbeat")}])
+            for g in doc["guests"]:
+                g["member"] = "pve"
+        env = render(cluster)["/etc/pve-heartbeat.env"][0].decode()
+        self.assertIn("ENDPOINT=home_pve-heartbeat\n", env)
+        self.assertIn("POOLS=(rpool tank)\n", env)
+
+    def test_only_the_token_file_is_secret_and_it_is_never_logged(self):
+        secret = [dest for f in TEMPLATE_FILES for _, dest, _, no_log in template_tasks(f) if no_log]
+        self.assertEqual(secret, ["/etc/pve-heartbeat.curl"])
+
+    def test_the_script_and_files_keep_todays_names(self):
+        tasks = yaml.safe_load((ROLE / "tasks/heartbeat.yml").read_text())
+        copies = [t["ansible.builtin.copy"] for t in tasks if "ansible.builtin.copy" in t]
+        self.assertIn({"src": "pve-heartbeat", "dest": "/usr/local/sbin/pve-heartbeat", "mode": "0750"}, copies)
+
+
+class OldBackupUnits(unittest.TestCase):
+    def test_pve_setups_units_are_stopped_and_removed(self):
+        tasks = yaml.safe_load((ROLE / "tasks/backup.yml").read_text())
+        removed = [t["loop"] for t in tasks if t.get("ansible.builtin.file", {}).get("state") == "absent"]
+        self.assertEqual(removed, [["/etc/systemd/system/pve-config-backup.service",
+                                    "/etc/systemd/system/pve-config-backup.timer"]])
+        stops = [t["ansible.builtin.systemd_service"] for t in tasks if "ansible.builtin.systemd_service" in t]
+        self.assertIn({"name": "pve-config-backup.timer", "state": "stopped", "enabled": False}, stops)
+
+
+def load_backup():
+    loader = importlib.machinery.SourceFileLoader("pve_config_backup", str(BACKUP))
+    spec = importlib.util.spec_from_loader("pve_config_backup", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class ConfigBackup(unittest.TestCase):
+    """The backup script with its paths pointed into a temporary tree and a throwaway age key made here."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        key = self.d / "key.txt"
+        subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+        recipient = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout
+        self.key = key
+        etc = self.d / "etc"
+        (etc / "pve/priv").mkdir(parents=True)
+        (etc / "pve/.version").write_text("virtual")
+        (etc / "pve/storage.cfg").write_text("dir: local\n")
+        (etc / "pve/priv/token.cfg").write_text("secret\n")
+        (etc / "pve/local").symlink_to(etc / "pve/priv")
+        (etc / "hosts").write_text("127.0.0.1 localhost\n")
+        (etc / "recipients").write_text(recipient)
+        db = self.d / "config.db"
+        import sqlite3
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE tree (name TEXT)")
+        con.execute("INSERT INTO tree VALUES ('storage.cfg')")
+        con.commit()
+        con.close()
+        m = load_backup()
+        m.RECIPIENTS, m.DEST, m.CLUSTER_DB = str(etc / "recipients"), str(self.d / "backups"), str(db)
+        m.FILES, m.DIRS, m.PMXCFS = [str(etc / "hosts"), str(etc / "missing")], [], str(etc / "pve")
+        self.m = m
+
+    def members(self, path):
+        plain = self.d / "plain.tgz"
+        subprocess.run(["age", "-d", "-i", str(self.key), "-o", str(plain), str(path)], check=True)
+        with tarfile.open(plain) as tar:
+            names = tar.getnames()
+            db = tar.extractfile([n for n in names if n.endswith("config.db")][0]).read()
+        plain.unlink()
+        return names, db
+
+    def test_an_encrypted_archive_of_host_files_pmxcfs_and_the_cluster_database(self):
+        self.m.main()
+        (archive,) = list((self.d / "backups").iterdir())
+        self.assertRegex(archive.name, r"^pve-config-[\w.-]+-\d{8}T\d{6}Z\.tar\.gz\.age$")
+        self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.d / "backups").stat().st_mode), 0o700)
+        self.assertTrue(archive.read_bytes().startswith(b"age-encryption.org/v1"))
+        names, db = self.members(archive)
+        etc = str(self.d / "etc")
+        self.assertEqual(sorted(names), sorted(["files" + etc + "/hosts", "files" + etc + "/pve/storage.cfg",
+                                                "files" + etc + "/pve/priv/token.cfg", "files" + str(self.d / "config.db")]))
+        self.assertTrue(db.startswith(b"SQLite format 3"))
+
+    def test_it_keeps_the_newest_and_leaves_no_plaintext(self):
+        dest = self.d / "backups"
+        dest.mkdir(mode=0o700)
+        node = os.uname().nodename
+        old = [dest / f"pve-config-{node}-2026010{i}T000000Z.tar.gz.age" for i in range(1, 9)]
+        for p in old:
+            p.write_bytes(b"age-encryption.org/v1\n")
+        (dest / "unrelated.txt").write_text("x")
+        self.m.main()
+        kept = sorted(p.name for p in dest.iterdir())
+        self.assertEqual(len(kept), self.m.KEEP + 1)
+        self.assertNotIn(old[0].name, kept)
+        self.assertIn("unrelated.txt", kept)
+        self.assertEqual([p for p in kept if not p.endswith(".age") and p != "unrelated.txt"], [])
+
+    def test_without_a_recipient_it_writes_nothing_and_fails(self):
+        Path(self.m.RECIPIENTS).write_text("")
+        with self.assertRaises(SystemExit) as e:
+            self.m.main()
+        self.assertNotEqual(e.exception.code, 0)
+        self.assertEqual(list((self.d / "backups").glob("*")) if (self.d / "backups").exists() else [], [])
+
+
+def load_filters():
+    spec = importlib.util.spec_from_file_location("pve_host_filters", ROLE / "filter_plugins/pve_host.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.FilterModule().filters()
+
+
+class PveshOptions(unittest.TestCase):
+    def setUp(self):
+        self.f = load_filters()
+
+    def test_a_new_definition_passes_every_option(self):
+        args = self.f["pve_host_args"]({"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data",
+                                        "content": "images,rootdir", "sparse": True})
+        self.assertEqual(args, "--storage local-zfs --type zfspool --pool rpool/data --content images,rootdir --sparse 1")
+
+    def test_values_are_quoted(self):
+        self.assertEqual(self.f["pve_host_args"]({"schedule": "sat 02:30", "notes-template": "$(x)"}),
+                         "--schedule 'sat 02:30' --notes-template '$(x)'")
+
+    def test_an_unchanged_definition_has_no_changes(self):
+        want = {"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data", "content": "images,rootdir", "sparse": True}
+        have = [{"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data", "content": "rootdir,images", "sparse": 1,
+                 "digest": "x"}]
+        self.assertEqual(self.f["pve_host_changes"](want, have, "storage"), {})
+
+    def test_changes_name_only_what_differs(self):
+        want = {"id": "pve-setup-guests", "schedule": "03:15", "all": True, "prune-backups": "keep-daily=7,keep-weekly=4"}
+        have = [{"id": "pve-setup-guests", "schedule": "03:30", "all": 1,
+                 "prune-backups": {"keep-weekly": "4", "keep-daily": "7"}}]
+        self.assertEqual(self.f["pve_host_changes"](want, have, "id"), {"schedule": "03:15"})
+
+    def test_an_absent_definition_differs_in_everything_but_its_id(self):
+        self.assertEqual(self.f["pve_host_changes"]({"id": "j", "schedule": "03:15"}, [], "id"), {"schedule": "03:15"})
+
+
+if __name__ == "__main__":
+    unittest.main()

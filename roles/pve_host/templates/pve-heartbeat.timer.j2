@@ -1,0 +1,10 @@
+[Unit]
+Description=Proxmox heartbeat every {{ pve_host_heartbeat.interval }}s
+
+[Timer]
+OnBootSec={{ pve_host_heartbeat.interval }}
+OnUnitActiveSec={{ pve_host_heartbeat.interval }}
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

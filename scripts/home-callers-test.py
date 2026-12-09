@@ -21,6 +21,7 @@ isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address")}
+PROXMOX = "home-proxmox-host.yml"
 CHECK_WF = "home-check.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -31,14 +32,15 @@ TREES = [{"ref": CALLER_REF, "persist-credentials": False},
           "persist-credentials": False}]
 MODE_STEP = "The mode is check or converge"
 PIN_STEP = "The platform is named by repository and full commit SHA"
-HOME_ROLES = {"db_host", "app_host"}
-HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml"]
+HOME_ROLES = {"db_host", "app_host", "pve_host"}
+HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 MODULE_KEYS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.raw", "ansible.builtin.script", "command",
                "shell", "raw", "script", "action", "local_action"}
 D = "roles/db_host/tasks/{}.yml".format
+P = "roles/pve_host/tasks/{}.yml".format
 VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
              "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
 # The only tasks check mode runs for real: each reviewed read-only; later tasks and templates read their results.
@@ -54,6 +56,16 @@ PROBES = {
         ("psql -X -tA -d postgres -c \"SELECT current_setting('ssl'), current_setting('max_locks_per_transaction'), "
          "current_setting('server_encoding'), (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)\"", None),
     ("roles/app_host/tasks/verify.yml", "Compose version"): ("docker compose version --short", None),
+    (P("preflight"), "Storage definitions"): ("pvesh get /storage --output-format json", None),
+    (P("preflight"), "Guests and templates"): ("pvesh get /cluster/resources --type vm --output-format json", None),
+    (P("preflight"), "Listening TCP sockets"): ("ss -ltnH", None),
+    (P("token"), "Users and their tokens"): ("pvesh get /access/users --full 1 --output-format json", None),
+    (P("token"), "Roles"): ("pvesh get /access/roles --output-format json", None),
+    (P("token"), "ACL entries"): ("pvesh get /access/acl --output-format json", None),
+    (P("packages"), "Tailscale's version and selection"): ("dpkg-query -W -f='${Version} ${db:Status-Want}' tailscale", None),
+    (P("packages"), "Tailscale's state"): ("tailscale status --json", None),
+    (P("storage"), "Backup jobs"): ("pvesh get /cluster/backup --output-format json", None),
+    (P("zfs"), "Kernels Proxmox boots"): ("proxmox-boot-tool kernel list", None),
 }
 
 
@@ -82,9 +94,9 @@ def play_step(name):
 
 
 class Trees(unittest.TestCase):
-    def test_there_are_two_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, CHECK_WF]))
-        for name in HOME:
+    def test_there_are_three_and_they_are_called_only(self):
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, CHECK_WF]))
+        for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
                 self.assertEqual(set(doc[True]), {"workflow_call"})
@@ -99,7 +111,7 @@ class Trees(unittest.TestCase):
                 self.assertNotIn("concurrency", doc)  # the caller's
 
     def test_three_trees_and_the_platform_first_on_the_roles_path(self):
-        for name in HOME:
+        for name in [*HOME, PROXMOX]:
             j = job(name)
             with self.subTest(name=name):
                 checkouts = [j["steps"][i] for i in (0, 1, 3)]
@@ -109,7 +121,7 @@ class Trees(unittest.TestCase):
                 self.assertEqual(j["defaults"], {"run": {"working-directory": "platform"}})
                 self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
                 self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
-                self.assertEqual(j["environment"], "${{ inputs.environment }}")
+                self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
                 local = [s["uses"] for s in j["steps"] if str(s.get("uses", "")).startswith("./")]
                 self.assertEqual(local, ["./platform/.github/actions/setup"])
                 guard = j["steps"][2]
@@ -129,6 +141,9 @@ class Trees(unittest.TestCase):
                 first = yaml.safe_load((ROOT / f"playbooks/{play}.yml").read_text())[0]
                 self.assertEqual(first["ansible.builtin.import_playbook"], INSTANCE_CHECK)
                 self.assertTrue((ROOT / "playbooks" / INSTANCE_CHECK).is_file())
+        self.assertIn("ansible-playbook ../home/playbooks/proxmox-host.yml ", play_step(PROXMOX)["run"])
+        first = yaml.safe_load((ROOT / "playbooks/proxmox-host.yml").read_text())[0]
+        self.assertEqual(first["ansible.builtin.import_playbook"], INSTANCE_CHECK)
 
 
 class Mode(unittest.TestCase):
@@ -137,7 +152,7 @@ class Mode(unittest.TestCase):
                               env=child_env(env), capture_output=True, text=True, check=False)
 
     def test_the_mode_is_checked_before_any_secret(self):
-        for name in HOME:
+        for name in [*HOME, PROXMOX]:
             steps = job(name)["steps"]
             titles = [s.get("name", s.get("uses")) for s in steps]
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
@@ -207,7 +222,7 @@ class Mode(unittest.TestCase):
 class PlatformPin(unittest.TestCase):
     def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
         sha = "a" * 40
-        for name in [*HOME, CHECK_WF]:
+        for name in [*HOME, PROXMOX, CHECK_WF]:
             s = step(name, PIN_STEP)
             self.assertEqual(s["env"], {"REPO": "${{ inputs.platform_repository }}", "REF": "${{ inputs.platform_ref }}"})
             cases = (("o/platform", sha, 0), ("o/platform", "c" * 64, 0), ("o/platform", "main", 1), ("o/platform", "v1.2.3", 1),

@@ -1,0 +1,29 @@
+---
+# Terraform's state and saved plan on their own dataset; its work directory outside it, so no snapshot holds what it holds.
+- name: The homelab directory (the root-access flag lives here)
+  ansible.builtin.file:
+    path: /var/lib/homelab
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The state dataset
+  community.general.zfs:
+    name: "{{ _pve_root_pool }}/homelab-terraform"
+    state: present
+    extra_zfs_properties:
+      mountpoint: /var/lib/homelab/terraform
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: State and work directories, root-only
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /var/lib/homelab/terraform
+    - /var/lib/homelab/tf-work
+  when: inventory_hostname == pve_host_terraform_host

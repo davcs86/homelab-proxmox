@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Proxmox config backup
+
+[Timer]
+OnCalendar={{ pve_host_config_backup_calendar }}
+Persistent=true
+RandomizedDelaySec=15m
+
+[Install]
+WantedBy=timers.target

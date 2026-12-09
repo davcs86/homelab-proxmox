@@ -29,3 +29,9 @@ terraform_zip_sha256: "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6
 # terraform/versions.tf and .terraform.lock.hcl: newest bpg/proxmox at least two weeks old on 2026-12-09 (published
 # 2026-11-18, Terraform registry); 0.124.0 is 13 days old. scripts/restart-notice.py's rules follow this version.
 terraform_bpg_proxmox_version: "0.123.1"
+
+# Proxmox hosts (pve_host), held: newest in Proxmox's pve-no-subscription trixie index on 2026-12-09, published 2026-05-11;
+# Proxmox's build replaces Debian's 7.4-3.
+pve_smartmontools_package_version: "7.5-pve2"
+# Proxmox hosts (pve_host), held: the only build in Debian trixie's main amd64 index on 2026-12-09, published 2025-06-22.
+pve_age_package_version: "1.2.1-1+b5"

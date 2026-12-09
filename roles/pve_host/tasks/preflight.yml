@@ -1,0 +1,105 @@
+---
+# Refusals from facts alone, before any probe: a host not of the site, a root not on ZFS, not Proxmox VE 8 or later, not Debian 13.
+- name: The host is a node of the site
+  ansible.builtin.assert:
+    that: inventory_hostname in pve_host_members
+    fail_msg: "{{ inventory_hostname }} is not a host of nodes/{{ pve_site }}.yml"
+    quiet: true
+
+- name: The root filesystem is ZFS
+  ansible.builtin.assert:
+    that: _root.fstype == 'zfs'
+    fail_msg: "the root filesystem is {{ _root.fstype }}, not ZFS"
+    quiet: true
+  vars:
+    _root: "{{ ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first }}"
+
+- name: Proxmox VE is installed
+  ansible.builtin.assert:
+    that: "'pve-manager' in ansible_facts.packages"
+    fail_msg: "pve-manager is not installed: not a Proxmox VE host"
+    quiet: true
+
+- name: Proxmox VE 8 or later
+  ansible.builtin.assert:
+    that: (_version.split('.') | first | int) >= 8
+    fail_msg: "Proxmox VE {{ _version }} is older than 8"
+    quiet: true
+  vars:
+    _version: "{{ ansible_facts.packages['pve-manager'][0].version }}"
+
+- name: Debian 13, the release of the package pins
+  ansible.builtin.assert:
+    that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+    fail_msg: >-
+      the host package pins (smartmontools, age) are Debian 13 builds; this host runs
+      {{ ansible_facts.distribution }} {{ ansible_facts.distribution_major_version }}
+    quiet: true
+
+- name: The inventory sizes the ZFS reserve and ARC cap
+  ansible.builtin.assert:
+    that:
+      - pve_host_zfs_reserve_gib is defined
+      - pve_host_zfs_arc_max_gib is defined
+    fail_msg: the inventory lacks pve_host_zfs_reserve_gib or pve_host_zfs_arc_max_gib for {{ inventory_hostname }}
+    quiet: true
+
+- name: Storage and job ids are plain names (they become pvesh paths)
+  ansible.builtin.assert:
+    that:
+      - _storages | reject('match', '^[a-z][a-z0-9_-]*$') | list | length == 0
+      - _jobs | reject('match', '^[A-Za-z][A-Za-z0-9_-]*$') | list | length == 0
+    fail_msg: "a storage or backup job id in nodes/{{ pve_site }}.yml is not a plain name: {{ _storages + _jobs }}"
+    quiet: true
+  vars:
+    _storages: "{{ pve_host_site.storage | default([]) | map(attribute='storage') | map('string') | list }}"
+    _jobs: "{{ pve_host_site.backup_jobs | default([]) | map(attribute='id') | map('string') | list }}"
+
+- name: A local storage the site file defines keeps the content new guests need
+  ansible.builtin.assert:
+    that: "['iso', 'snippets', 'vztmpl'] | difference(_local.content | default('') | split(',')) | length == 0"
+    fail_msg: "nodes/{{ pve_site }}.yml defines storage local without iso, snippets and vztmpl content"
+    quiet: true
+  vars:
+    _local: "{{ pve_host_site.storage | default([]) | selectattr('storage', 'equalto', 'local') | first | default({}) }}"
+  when: pve_host_site.storage | default([]) | selectattr('storage', 'equalto', 'local') | list | length > 0
+
+- name: Root pool
+  ansible.builtin.set_fact:
+    _pve_root_pool: "{{ (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first).device.split('/') | first }}"
+
+- name: Storage definitions
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: _pve_storage_probe
+  check_mode: false
+  changed_when: false
+
+- name: Guests and templates
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: _pve_resources_probe
+  check_mode: false
+  changed_when: false
+
+- name: Listening TCP sockets
+  ansible.builtin.command: ss -ltnH
+  register: _pve_listening
+  check_mode: false
+  changed_when: false
+
+- name: What the probes read
+  ansible.builtin.set_fact:
+    _pve_storage: "{{ _pve_storage_probe.stdout | ansible.builtin.from_json }}"
+    _pve_resources: "{{ _pve_resources_probe.stdout | ansible.builtin.from_json }}"
+    _pve_local: "{{ _pve_storage_probe.stdout | ansible.builtin.from_json | selectattr('storage', 'equalto', 'local') | first | default({}) }}"
+
+- name: A directory storage local, and the web UI listening on 8006
+  ansible.builtin.assert:
+    that:
+      - _pve_local.type | default('') == 'dir'
+      - _pve_listening.stdout_lines | map('split') | map(attribute=3) | select('match', '.*:8006$') | list | length > 0
+    fail_msg: the host has no directory storage local, or nothing listens on 8006
+    quiet: true
+
+- name: The local storage's path
+  ansible.builtin.set_fact:
+    _pve_local_path: "{{ _pve_local.path }}"

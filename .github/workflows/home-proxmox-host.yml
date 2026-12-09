@@ -1,0 +1,184 @@
+---
+name: home-proxmox-host
+
+# One site's Proxmox hosts (pve_host) over the tailnet as an ephemeral tag:ci-<site> node; check runs --check, converge
+# applies, tags images does images and templates only. Two root-access fingerprints wrap the play; a difference fails it.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      site:
+        description: The site, nodes/<site>.yml in the instance; its environment proxmox-<site> holds NODE_SSH_KEY and SOPS_AGE_SSH_PRIVATE_KEY
+        type: string
+        required: true
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+      mode:
+        description: check or converge
+        type: string
+        default: check
+      rotate_token:
+        description: Delete and re-create terraform@pve's API token
+        type: boolean
+        default: false
+      tags:
+        description: Empty (everything) or images (images and templates only)
+        type: string
+        default: ""
+      checkout:
+        description: The caller's tree at the commit that called (sha) or at the newest main (main)
+        type: string
+        default: sha
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    environment: proxmox-${{ inputs.site }}
+    concurrency:
+      group: proxmox-${{ inputs.site }}
+      cancel-in-progress: false
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      ANSIBLE_FORCE_COLOR: "1"
+      ANSIBLE_ROLES_PATH: roles:../home/roles
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-home-commit' }}
+          path: home
+          persist-credentials: false
+      - name: The platform is named by repository and full commit SHA
+        working-directory: .
+        env:
+          REPO: ${{ inputs.platform_repository }}
+          REF: ${{ inputs.platform_ref }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The mode is check or converge
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in check|converge) ;; *) echo "::error::mode is not check or converge; nothing ran."; exit 1 ;; esac
+      - name: The site has a site file, and tags are empty or images
+        env:
+          SITE: ${{ inputs.site }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
+          case "$TAGS" in ""|images) ;; *) echo "::error::tags is not empty or images; nothing ran."; exit 1 ;; esac
+          test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+      - name: Credentials (files only, never echoed)
+        env:
+          NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - name: The site's hosts
+        id: site
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, yaml
+          site = yaml.safe_load(open(sys.argv[1]))
+          hosts = [site["host"]] if site["kind"] == "standalone" else [m["name"] for m in site["members"]]
+          print("hosts=" + " ".join(hosts))
+          PY
+      - name: Join the tailnet as an ephemeral tag:ci-<site> node, and the hosts' addresses
+        env:
+          SITE: ${{ inputs.site }}
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "${HOSTS%% *}"
+          addresses='{}'
+          for h in $HOSTS; do
+            ip="$(sudo tailscale ip -4 "$h")"
+            [ -n "$ip" ] || { echo "::error::$h is not visible on the tailnet"; exit 1; }
+            addresses="$(jq -c --arg h "$h" --arg ip "$ip" '. + {($h): $ip}' <<< "$addresses")"
+          done
+          jq -n --argjson a "$addresses" '{proxmox_host_addresses: $a}' > "$RUNNER_TEMP/addresses.json"
+      - name: Root-access fingerprint before
+        id: before
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$ip" sudo bash -s save < ../home/scripts/root-fingerprint.sh
+          done
+      - name: What the hosts hold (Proxmox version, guests, storage, backup jobs)
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            { echo "### $h"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            for read in 'sudo pveversion' 'sudo pvesh get /cluster/resources --type vm' 'sudo pvesh get /storage' 'sudo pvesh get /cluster/backup'; do
+              ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+                "homelab@$ip" "$read" >> "$GITHUB_STEP_SUMMARY"
+            done
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Check or converge the site's Proxmox hosts
+        env:
+          MODE: ${{ inputs.mode }}
+          TAGS: ${{ inputs.tags }}
+          SITE: ${{ inputs.site }}
+          HOSTS: ${{ steps.site.outputs.hosts }}
+          ROTATE: ${{ inputs.rotate_token }}
+        run: |
+          check=(); [ "$MODE" = check ] && check=(--check)
+          tags=(); [ -z "$TAGS" ] || tags=(--tags "$TAGS")
+          ansible-playbook ../home/playbooks/proxmox-host.yml "${check[@]}" "${tags[@]}" --limit "${HOSTS// /,}" \
+            -e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml \
+            -e "pve_site=$SITE" -e "pve_host_rotate_token=$ROTATE" -e "@$RUNNER_TEMP/addresses.json"
+      - name: Root-access fingerprint after (even when the play failed); a difference is latched on the host and fails the run
+        if: always() && steps.before.outcome == 'success'
+        env:
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          rc=0
+          for h in $HOSTS; do
+            ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
+            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+              "homelab@$ip" sudo bash -s compare < ../home/scripts/root-fingerprint.sh || { echo "::error::root access on $h: see above"; rc=1; }
+          done
+          exit "$rc"
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down
