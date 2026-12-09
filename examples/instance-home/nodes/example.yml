@@ -1,0 +1,96 @@
+---
+# Every value is invented; the key is a throwaway public key with no private half. Schema: schemas/site.schema.json.
+site: example
+kind: standalone
+host: pve
+ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6anTO5b8bN1H4jLC70Irw1ZlZssotYdQ8YHWyTguhd homelab@pve"
+heartbeat:
+  endpoint: home_proxmox-heartbeat
+  pools: [rpool]
+  smart_devices: [/dev/nvme0]
+  interval: 60
+  edge_ip: 100.64.0.1
+storage:
+  - storage: local-zfs
+    type: zfspool
+    pool: rpool/data
+    content: images,rootdir
+    sparse: true
+backup_jobs:
+  - id: pve-setup-guests
+    schedule: "03:15"
+    storage: local
+    all: true
+    mode: snapshot
+    compress: zstd
+    prune-backups: keep-daily=7,keep-weekly=4
+images:
+  - name: debian-13-genericcloud-amd64.img
+    url: https://images.example.com/debian-13-genericcloud-amd64.img
+    sha256: 1ce2e7bfe73aa6f46492d7392fc98c8823b8b8785fa5b8388c1c4088199d75dc
+    content: iso
+  - name: debian-13-standard_13.1-2_amd64.tar.zst
+    url: https://images.example.com/debian-13-standard_13.1-2_amd64.tar.zst
+    sha256: cf33d637273754925e11ba2dcf272d88f0ae1b324fb059d786851265c2d3fcec
+    content: vztmpl
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: db
+    kind: lxc
+    vmid: 101
+    adopted: true
+    cores: 2
+    memory: 4096
+    disks:
+      - storage: local-zfs
+        size: 32
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: dhcp
+    features: [nesting]
+    root_only: [tun]
+    tags: [db]
+  - name: backup
+    kind: vm
+    vmid: 105
+    adopted: true
+    configure: false
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 64
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+    tags: [backup]
+  - name: app-staging
+    kind: vm
+    vmid: 110
+    adopted: true
+    cores: 2
+    memory: 4096
+    disks:
+      - storage: local-zfs
+        size: 40
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+    tags: [app]
+  - name: app
+    kind: vm
+    vmid: 111
+    adopted: true
+    cores: 4
+    memory: 8192
+    disks:
+      - storage: local-zfs
+        size: 80
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+    tags: [app]

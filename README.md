@@ -47,6 +47,11 @@ jobs:
 release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
 a `main` whose CI Gate is green and publishes the release.
 
+A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `platform_ref`; no secret). It runs
+`scripts/compat-check.py`: the config's platform pin must carry the `# vX.Y.Z` comment the bump workflows write, that tag
+must be the pinned commit's, and the release must be inside `platform:`; every `nodes/<site>.yml` must validate against
+`schemas/site.schema.json`, whose example is `examples/instance-home/nodes/example.yml`.
+
 ## Tests
 
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides

@@ -80,6 +80,19 @@ jobs:
         run: home/scripts/app-deploy-test.sh
       - name: DB heartbeat files equal the ones the Proxmox host installed
         run: python3 home/scripts/db-heartbeat-test.py
+      - name: Site schema and compat-check (pin comment, tag, range, every site file)
+        run: python3 home/scripts/site-schema-test.py
+      - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
+        env:
+          SHA: ${{ steps.pin.outputs.sha }}
+        run: |
+          tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
+          cfg="$RUNNER_TEMP/example-config"
+          cp -r home/examples/instance-home "$cfg"
+          mkdir -p "$cfg/.github/workflows"
+          printf -- '---\njobs:\n  deploy:\n    uses: %s/.github/workflows/platform-deploy.yml@%s  # %s\n' \
+            "$PLATFORM_REPOSITORY" "$SHA" "$tag" > "$cfg/.github/workflows/deploy.yml"
+          python3 home/scripts/compat-check.py "$cfg" home/compat.yml platform
 
   history-scan:
     runs-on: ubuntu-24.04
