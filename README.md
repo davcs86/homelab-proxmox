@@ -52,11 +52,19 @@ A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `
 the bump workflows write) must be the pinned commit's tag and inside `platform:`. `nodes/` may hold only `<site>.yml`
 files, each valid against `schemas/site.schema.json` (example: `examples/instance-home/nodes/example.yml`) and consistent:
 unique guest names and VMIDs, members and `state_host`, and every template and image a guest or template names. A guest
-Terraform creates (not adopted, retired or unmanaged) names its `template` and its `cores`, `memory`, `disks`, `network`.
+Terraform creates (not adopted, retired or unmanaged) names its `template` and its `cores`, `memory`, `disks`, `network`,
+`options`. `options` holds, in Proxmox config names, every setting the provider would otherwise default: every managed
+LXC states `unprivileged` (changing it replaces the container), a created one also `swap`; a created VM states `cpu`,
+`agent` (`true`: first contact runs `qm guest exec`), `scsihw`, `ostype`, `serial0` and `vga`. An adopted guest may omit
+the rest; Terraform then leaves them unset, and any whose live value is not the provider's default shows as a diff.
+Every disk's `storage` is a Proxmox storage ID (the `pve-storage-id` format), never a host path.
 
 ## Tests
 
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides
 yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.*`) and the platform's home-bound suites on
 `examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
-`history-scan.sh` on this tree. Locally, put a platform checkout at `../platform` and run the same commands.
+`history-scan.sh` on this tree; `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the
+platform's. In `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
+`init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
+provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.

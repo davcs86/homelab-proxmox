@@ -1,0 +1,38 @@
+---
+# Every value is invented. cluster.yml after an HA move of web to member pve-b.
+site: cluster
+kind: cluster
+members:
+  - name: pve-a
+    heartbeat: {endpoint: home_pve-a-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+  - name: pve-b
+    heartbeat: {endpoint: home_pve-b-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+state_host: pve-a
+storage: []
+backup_jobs: []
+images: []
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: web
+    kind: vm
+    vmid: 121
+    member: pve-b
+    template: tpl-debian13
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 20
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0

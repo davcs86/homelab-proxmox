@@ -1,0 +1,39 @@
+---
+# Every value is invented. Two adopted guests, each with one NIC; scripts/nic-firewall-test.py gives both NICs
+# firewall = true in state.
+site: nicfw
+kind: standalone
+host: pve
+heartbeat: {endpoint: home_proxmox-heartbeat, pools: [rpool], smart_devices: [/dev/nvme0], interval: 60}
+storage: []
+backup_jobs: []
+images: []
+templates: []
+guests:
+  - name: db
+    kind: lxc
+    vmid: 101
+    adopted: true
+    cores: 2
+    memory: 4096
+    disks:
+      - storage: local-zfs
+        size: 32
+    network:
+      - name: eth0
+        bridge: vmbr0
+    options:
+      unprivileged: true
+      swap: 512
+  - name: app
+    kind: vm
+    vmid: 111
+    adopted: true
+    cores: 4
+    memory: 8192
+    disks:
+      - storage: local-zfs
+        size: 80
+        interface: scsi0
+    network:
+      - bridge: vmbr0
