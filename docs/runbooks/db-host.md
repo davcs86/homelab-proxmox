@@ -1,8 +1,8 @@
 # Database host (`tag:db`)
 
 One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), PgBouncer and pgBackRest for every workload.
-`playbooks/db.yml` (role `db_host`) configures it; the container itself comes from `pve-setup.py lxc-create` on the Proxmox
-host. Paths below are the instance's (the config repository's) unless they say otherwise.
+`playbooks/db.yml` (role `db_host`) configures it; the container itself is a guest of the Proxmox site
+(`proxmox-nodes.md` § Guests). Paths below are the instance's (the config repository's) unless they say otherwise.
 
 | Port | Service | Reached by |
 |---|---|---|
@@ -48,9 +48,11 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    Nothing existing changes. A set that is only partly present is refused.
 2. **Edge.** Run **deploy** (tailnet). The edge now holds its client cert and the `[main]` stanza section; the backup timers stay
    off (`pgbackrest_backups_enabled: false`).
-3. **Container.** On the PVE host: `python3 pve-setup.py lxc-create`. Answers: Debian 13 template, hostname `db`, root disk
-   `8G`, 2 cores, memory `3072`, swap `0`, **no** Docker nesting, **yes** to the data volume (`64G`, mounted at
-   `/var/lib/postgresql`, tuned: `recordsize=16K`, `compression=lz4`, `atime=off`), **yes** to `/dev/net/tun`. The data volume is a
+3. **Container.** The `db` guest of the site file (`nodes/<site>.yml`): an existing container is adopted, a new one is added with
+   **add-guest**, both as `proxmox-nodes.md` § Guests says. Its shape: `kind: lxc`, a Debian 13 `template`, `cores: 2`,
+   `memory: 3072`, `options.swap: 0`, no `nesting`, `root_only: [tun]`, and two `disks`: the root (`8`) and the data volume
+   (`64`, `path: /var/lib/postgresql`). Before the first **db-host** run, on the PVE host, tune the data volume's dataset
+   (`pct config <vmid>` names it): `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. The data volume is a
    separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
 4. **Host key.** The playbook pins it under the alias `db` in `inventory/known_hosts`. On the PVE host:
    `pct exec <id> -- cat /etc/ssh/ssh_host_ed25519_key.pub`, compare its fingerprint with
