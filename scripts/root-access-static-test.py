@@ -6,10 +6,11 @@ provisioner, connection, hookscript or bind mount, no firewall but the NIC firew
 with only its endpoint, no module or data block, the lock at pins.yml's provider version, nothing under .terraform in
 git. Roles, playbooks, templates and workflows: no protected path (normalised; ~ is root's home under Ansible), no root
 account, user or key, no firewall module or command, ssh never stopped or removed, no Proxmox Ansible module, pvecm or
-HTTP client to the API, no PROXMOX_VE_* variable but the API token, no Terraform CLI override, none of the token's
-forbidden privileges, and pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with no argument: the repository
-passes, every forbidden fixture fails with its own finding and every allowed shape passes; with a directory: checks that
-tree."""
+HTTP client to the API, the API's address only in a uri url (and the provider's endpoint in terraform/main.tf), no qm or
+pct set of a hookscript, args or a host-path mount point, no PROXMOX_VE_* variable but the API token, no Terraform CLI
+override, none of the token's forbidden privileges, and pvesh, pveum and the API (uri) only in ALLOWED's shapes. Run with
+no argument: the repository passes, every forbidden fixture fails with its own finding and every allowed shape passes;
+with a directory: checks that tree."""
 import functools
 import posixpath
 import re
@@ -45,6 +46,7 @@ PROVIDER = "registry.terraform.io/bpg/proxmox"
 HOOKSCRIPT = {"hook_script_file_id", "hook_script"}
 TF_FILE = re.compile(r"[^/]+\.tf|\.terraform\.lock\.hcl|tests/[^/]+\.tftest\.hcl|tests/fixtures/[^/]+\.yml")
 META = {"__is_block__", "__comments__", "__inline_comments__"}
+API_ADDRESS = re.compile(r":8006\b|/api2/")
 SECRET_NAME = re.compile(r"token|secret|password|passwd|passphrase|credential|ticket|otp|private|key", re.I)
 
 
@@ -230,7 +232,11 @@ def tracked(root, sub):
 
 def check_lock(root, text, out):
     rel, want = "terraform/.terraform.lock.hcl", PROVIDER
-    pins = yaml.safe_load((root / "playbooks/group_vars/all/pins.yml").read_text()) or {}
+    try:
+        pins = yaml.safe_load((root / "playbooks/group_vars/all/pins.yml").read_text()) or {}
+    except (OSError, yaml.YAMLError) as e:
+        out.append(f"{rel}: playbooks/group_vars/all/pins.yml is missing or unreadable ({type(e).__name__}); the check fails closed")
+        return
     pin, lock = pins.get("terraform_bpg_proxmox_version"), parse_hcl(text)
     if isinstance(lock, str):
         out.append(f"{rel}: not parsed by python-hcl2 ({lock}); the check fails closed")
@@ -239,6 +245,14 @@ def check_lock(root, text, out):
             if b.kind != "provider" or b.labels != (want,)]
     if [unquote(b.attrs.get("version")) for b in lock.blocks] != [pin] or not isinstance(pin, str):
         out.append(f"{rel}: {want}'s version is not pins.yml's terraform_bpg_proxmox_version ({pin})")
+
+
+def provider_endpoint(text):
+    """True when the text's proxmox provider block sets endpoint to the API's address."""
+    top = parse_hcl(text)
+    return not isinstance(top, str) and any(
+        b.kind == "provider" and b.labels == ("proxmox",) and API_ADDRESS.search(str(unquote(b.attrs.get("endpoint"))))
+        for b in top.blocks)
 
 
 def check_module(root):
@@ -260,6 +274,9 @@ def check_module(root):
             check_tftest(where, text, out)
         elif rel == ".terraform.lock.hcl":
             check_lock(root, text, out)
+        allowed = 1 if rel == "main.tf" and provider_endpoint(text) else 0
+        if len(API_ADDRESS.findall(text)) > allowed:
+            out.append(f"{where}: the Proxmox API's address outside the proxmox provider's endpoint in terraform/main.tf")
         if "root_ticket" in text:
             out.append(f"{where}: root_ticket; the provider authenticates with the API token only")
         out += check_text(where, [text], Context(root, where))
@@ -267,6 +284,7 @@ def check_module(root):
 
 
 # ---- Roles, playbooks, templates, workflows
+ROOT_SETTING = "a guest setting only root may make (hookscript, args or a host-path mount point)"
 PATH_RULES = [(re.compile(rx), label) for rx, label in [
     (r"/root(/|$)", "/root"), (r"/etc/g?shadow", "/etc/shadow"), (r"/etc/ssh(/|$)", "/etc/ssh"),
     (r"/etc/pam\.d(/|$)", "/etc/pam.d"), (r"/etc/hosts\.allow", "/etc/hosts.allow"), (r"/etc/hosts\.deny", "/etc/hosts.deny"),
@@ -287,6 +305,7 @@ WORD_RULES = [(re.compile(rx), label) for rx, label in [
      "openssh-server removed"),
     (r"(?<![\w/.-])(curl|wget|https?)\s[^\n]*(:8006\b|/api2/)", "an HTTP client to the Proxmox API"),
     (r"(?<![\w/.-])pvecm\b", "pvecm"),
+    (r"\b(qm|pct)\s+set\b[^;&|\n]*\s(--(hookscript|args)\b|--mp\d+[= ]['\"]?(volume=)?/)", ROOT_SETTING),
     (r"\bTF_CLI_(CONFIG_FILE|ARGS)\w*|\.terraformrc\b|\bterraform\.rc\b", "a Terraform CLI override")]]
 PATH_TOKEN = re.compile(r"(?<![\w.$@~/-])(~[A-Za-z0-9_-]*)?/[^\s'\"`;,|&<>()\[\]{}*?=]*")
 JINJA = re.compile(r"\{\{.*?\}\}", re.S)
@@ -467,6 +486,8 @@ def check_command(text, ctx, out, task=False):
             out.append(f"{ctx.rel}: an HTTP client to the Proxmox API: {sc}")
         if base == "pvecm":
             out.append(f"{ctx.rel}: pvecm: {sc}")
+        if base in ("qm", "pct") and args[:1] == ["set"] and root_setting(args[1:]):
+            out.append(f"{ctx.rel}: {ROOT_SETTING}: {sc}")
         if base in ("systemctl", "service") and {"stop", "disable", "mask"} & set(args) and SSH_UNITS & set(args):
             out.append(f"{ctx.rel}: ssh stopped: {sc}")
         for j, tok in enumerate(tokens):
@@ -474,6 +495,15 @@ def check_command(text, ctx, out, task=False):
                 check_command(tok, ctx, out, task and bool(re.search(r"\bpve(sh|um)\b", bare[j])))
             elif j != i and re.search(r"\bpve(sh|um)\b", bare[j]):
                 out.append(f"{ctx.rel}: pvesh or pveum not as the command word: {sc}")
+
+
+def root_setting(args):
+    for j, a in enumerate(args):
+        key, eq, val = a.partition("=")
+        val = val if eq else (args[j + 1] if j + 1 < len(args) else "")
+        if key in ("--hookscript", "--args") or re.fullmatch(r"--mp\d+", key) and re.match(r"(volume=)?/", val):
+            return True
+    return False
 
 
 def fragments(s):
@@ -606,6 +636,22 @@ def walk(node, ctx, texts, out):
         texts.append(node)
 
 
+def api_address(node, rel, out):
+    """The API's address in any key or string of a YAML document but a uri module's url."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            api_address(k, rel, out)
+            if isinstance(k, str) and k.split(".")[-1] == "uri" and isinstance(v, dict):
+                api_address({x: y for x, y in v.items() if x != "url"}, rel, out)
+            else:
+                api_address(v, rel, out)
+    elif isinstance(node, list):
+        for x in node:
+            api_address(x, rel, out)
+    elif isinstance(node, str) and API_ADDRESS.search(node):
+        out.append(f"{rel}: the Proxmox API's address outside a uri url: {node.strip()}")
+
+
 def check(root):
     """Every finding in the tree at root; an empty list when it keeps root access unchanged."""
     out = check_module(root)
@@ -617,11 +663,13 @@ def check(root):
                 try:
                     for doc in yaml.load_all(raw, Loader=_AnyTag):
                         walk(doc, ctx, texts, found)
+                        api_address(doc, rel, found)
                 except yaml.YAMLError:
                     found.append(f"{rel}: not parsed as YAML; the check fails closed")
             else:
                 texts = [raw]
                 check_command(raw, ctx, found)
+                found += [f"{rel}: the Proxmox API's address: {line.strip()}" for line in raw.splitlines() if API_ADDRESS.search(line)]
             out += found + check_text(rel, texts, ctx)
     return sorted(set(out), key=out.index)
 
@@ -881,6 +929,26 @@ FORBIDDEN = {
     "TF_CLI_ARGS_plan": ({".github/workflows/fx.yml": FLOW % ("", "TF_CLI_ARGS_plan=-refresh=false terraform plan")},
                          "a Terraform CLI override"),
     ".terraformrc": ({".github/workflows/fx.yml": FLOW % ("", "printf x > ~/.terraformrc")}, "a Terraform CLI override"),
+    # The API's address outside a uri url, guest settings only root may make, the pins file
+    "API URL in a variable": ({"roles/fx/defaults/main.yml": "---\nfx_api: https://127.0.0.1:8006/api2/json\n"}, "the Proxmox API's address"),
+    "API port in a variable": (role("  ansible.builtin.uri:\n    url: \"https://{{ fx_host }}/x\"\n  vars:\n    fx_host: 127.0.0.1:8006\n"),
+                               "the Proxmox API's address"),
+    "API path in a workflow": ({".github/workflows/fx.yml": FLOW % ("    env:\n      U: /api2/json/access/acl\n", "true")},
+                               "the Proxmox API's address"),
+    "API URL in a role's file": ({"roles/fx/files/x.txt": "https://pve:8006/\n"}, "the Proxmox API's address"),
+    "API URL in the module outside the endpoint": (tf('locals {\n  api = "https://127.0.0.1:8006/api2/json"\n}\n'),
+                                                   "the Proxmox API's address"),
+    "API URL as another provider attribute": (tf('provider "proxmox" {\n  endpoint = "https://127.0.0.1:8006/"\n}\n'),
+                                              "the Proxmox API's address"),
+    "qm set hookscript": (sh("qm set 111 --hookscript local:snippets/h.sh"), "a guest setting only root may make"),
+    "pct set hookscript": (sh("pct set 101 --hookscript=local:snippets/h.sh"), "a guest setting only root may make"),
+    "qm set args": (sh("qm set 111 --args '-chardev socket,id=x'"), "a guest setting only root may make"),
+    "pct set host-path mount point": (sh("pct set 101 --mp0 /srv/x,mp=/mnt/x"), "a guest setting only root may make"),
+    "pct set host-path volume": (sh("pct set 101 --mp3 volume=/srv/x,mp=/mnt/x"), "a guest setting only root may make"),
+    "pct set host path through ssh": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pct set 101 --mp1 /tank,mp=/t'")},
+                                      "a guest setting only root may make"),
+    "qm set args in a role's file": ({"roles/fx/files/x.sh": "#!/bin/sh\nqm set 111 --args '-S'\n"}, "a guest setting only root may make"),
+    "pins.yml missing": ({"playbooks/group_vars/all/pins.yml": None}, "pins.yml is missing"),
 }
 
 # Shapes the host role and the workflows may use, each of which must pass: the contract Task 8 builds on.
@@ -920,6 +988,8 @@ ALLOWED = {
     "Terraform in automation": {".github/workflows/fx.yml": FLOW % ("    env:\n      TF_IN_AUTOMATION: \"1\"\n      TF_INPUT: \"0\"\n",
                                                                   "terraform plan")},
     "openssh-server present": role("  ansible.builtin.apt:\n    name: openssh-server\n    state: present\n"),
+    "pct set a storage mount point": sh("pct set 101 --mp0 local-zfs:8,mp=/srv/x"),
+    "pending changes read": {".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pct pending 101; sudo qm pending 111'")},
 }
 
 
@@ -935,6 +1005,9 @@ def findings_with(files):
         tree = Path(d)
         copy_scope(tree)
         for rel, text in files.items():
+            if text is None:
+                Path(tree, rel).unlink()
+                continue
             Path(tree, rel).parent.mkdir(parents=True, exist_ok=True)
             Path(tree, rel).write_text(text)
         return check(tree)
