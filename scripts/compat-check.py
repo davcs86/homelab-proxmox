@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""compat-check.py <config-dir> <compat.yml> <platform-dir>: what home-check runs on a config repository.
+
+The config's caller workflows pass the platform's check_instance caller rule (imported from <platform-dir>, the
+checkout at the pinned commit), and their platform pin, a commit, carries a `# vX.Y.Z` comment on its `uses:` line (the
+shape bump-platform writes) that is the tag <platform-dir> gives that commit, inside compat.yml's `platform:` range.
+<platform-dir> is checked out at the pinned commit. nodes/ holds only <site>.yml files, each valid against
+schemas/site.schema.json and consistent with itself (unique names and VMIDs, members, templates, images).
+Exit 0, or 1 naming each file and problem."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA = ROOT / "schemas/site.schema.json"
+TAG = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+?)(?:\s+#\s*(.*?))?\s*$")
+BOUND = re.compile(r"(>=|<=|>|<|==)(v[0-9]+\.[0-9]+\.[0-9]+)")
+OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b,
+       "==": lambda a, b: a == b}
+
+
+def version(tag):
+    return tuple(int(n) for n in TAG.fullmatch(tag).groups())
+
+
+def platform_pin(check_instance, workflows):
+    """(problems, (where, repository, commit, tag) or None) of the platform callers in workflows."""
+    problems, summary = check_instance.caller_pins(workflows) if workflows.is_dir() else ([], None)
+    if problems:
+        return problems, None
+    lines = []
+    for f in sorted(p for p in workflows.glob("*.y*ml") if p.is_file()) if summary else []:
+        for n, line in enumerate(f.read_text().splitlines(), 1):
+            m = USES.match(line)
+            call = m and check_instance.REMOTE_CALL.match(m[1])
+            if call and not call[2].startswith(check_instance.HOME):
+                lines.append((f"{f.name}:{n}", call[1], call[3], m[2] or ""))
+    if not lines:
+        return [f"{workflows}: no caller pins a platform workflow by commit"], None
+    for where, _, _, comment in lines:
+        if not TAG.fullmatch(comment):
+            problems.append(f"{where}: the platform pin has no `# vX.Y.Z` comment naming its release")
+    tags = sorted({c for *_, c in lines})
+    if not problems and len(tags) > 1:
+        problems.append("the platform pins name more than one release: " + ", ".join(tags))
+    return problems, (None if problems else (lines[0][0], lines[0][1], lines[0][2], tags[0]))
+
+
+def head_problems(platform, where, repository, commit):
+    r = subprocess.run(["git", "-C", str(platform), "rev-parse", "--verify", "--quiet", "HEAD"],
+                       capture_output=True, text=True, check=False)
+    head = r.stdout.strip() if r.returncode == 0 else "no commit"
+    if head != commit:
+        return [f"{where}: the platform checkout is at {head}, not at the pinned {repository}@{commit}"]
+    return []
+
+
+def tag_problems(platform, where, repository, commit, tag):
+    r = subprocess.run(["git", "-C", str(platform), "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+                       capture_output=True, text=True, check=False)
+    tagged = r.stdout.strip() if r.returncode == 0 else ""
+    if tagged != commit:
+        return [f"{where}: the platform pin {repository}@{commit} is commented {tag}, but {tag} is "
+                + (f"{tagged}" if tagged else "not a tag of the platform checkout")]
+    return []
+
+
+def range_problems(compat, where, tag):
+    spec = (yaml.safe_load(Path(compat).read_text()) or {}).get("platform")
+    bounds = [BOUND.fullmatch(b) for b in spec.split()] if isinstance(spec, str) else []
+    if not bounds or not all(bounds):
+        return [f"{compat}: platform: is not a space-separated list of <op>vX.Y.Z (op: >= > <= < ==)"]
+    if not all(OPS[b[1]](version(tag), version(b[2])) for b in bounds):
+        return [f"{where}: the platform pin is {tag}, outside {spec} ({compat} platform:)"]
+    return []
+
+
+def duplicates(items, key):
+    """(index, value) of each item whose key repeats an earlier item's."""
+    seen, out = set(), []
+    for i, item in enumerate(items):
+        if item[key] in seen:
+            out.append((i, item[key]))
+        seen.add(item[key])
+    return out
+
+
+def reference_problems(doc, stem):
+    """Key paths and problems the schema cannot express, for a schema-valid site file."""
+    problems = []
+    if doc["site"] != stem:
+        problems.append(("site", f"{doc['site']!r} is not the file's name, {stem}"))
+    guests, templates, images = doc["guests"], doc["templates"], {i["name"]: i for i in doc["images"]}
+    problems += [(f"guests/{i}/name", f"{v!r} names an earlier guest too") for i, v in duplicates(guests, "name")]
+    ids = [("templates", i, t["vmid"]) for i, t in enumerate(templates)] + [("guests", i, g["vmid"]) for i, g in enumerate(guests)]
+    taken = {}
+    for where, i, vmid in ids:
+        if vmid in taken:
+            problems.append((f"{where}/{i}/vmid", f"{vmid} is also {taken[vmid]}'s VMID"))
+        taken.setdefault(vmid, f"{where}/{i}")
+    if doc["kind"] == "cluster":
+        members = {m["name"] for m in doc["members"]}
+        problems += [(f"members/{i}/name", f"{v!r} names an earlier member too") for i, v in duplicates(doc["members"], "name")]
+        if doc["state_host"] not in members:
+            problems.append(("state_host", f"{doc['state_host']!r} is not one of members[].name"))
+        problems += [(f"guests/{i}/member", f"{g['member']!r} is not one of members[].name")
+                     for i, g in enumerate(guests) if g["member"] not in members]
+    for i, t in enumerate(templates):
+        if "image" in t and images.get(t["image"], {}).get("content") != "iso":
+            problems.append((f"templates/{i}/image", f"{t['image']!r} is not an images[].name of content iso"))
+    names = {t["name"] for t in templates}
+    for i, g in enumerate(guests):
+        if "template" not in g:
+            continue
+        if g["kind"] == "vm" and g["template"] not in names:
+            problems.append((f"guests/{i}/template", f"{g['template']!r} is not one of templates[].name"))
+        if g["kind"] == "lxc" and images.get(g["template"], {}).get("content") != "vztmpl":
+            problems.append((f"guests/{i}/template", f"{g['template']!r} is not an images[].name of content vztmpl"))
+    return problems
+
+
+def site_problems(config):
+    from jsonschema import Draft202012Validator
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+    nodes = config / "nodes"
+    entries = sorted(nodes.iterdir()) if nodes.is_dir() else []
+    files = [f for f in entries if f.is_file() and f.suffix == ".yml" and not f.name.startswith(".")]
+    problems = [f"nodes/{f.name}: nodes/ holds only <site>.yml files" for f in entries if f not in files]
+    for f in files:
+        name = f"nodes/{f.name}"
+        try:
+            doc = yaml.safe_load(f.read_text())
+        except yaml.YAMLError as e:
+            problems.append(f"{name}: not YAML ({e.__class__.__name__})")
+            continue
+        found = sorted(validator.iter_errors(doc), key=lambda e: [str(p) for p in e.absolute_path])
+        for e in found:
+            problems.append(f"{name}: {'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}")
+        if not found:
+            problems += [f"{name}: {path}: {why}" for path, why in reference_problems(doc, f.stem)]
+    return problems, files
+
+
+def main(argv):
+    if len(argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    config, compat, platform = (Path(a).resolve() for a in argv)
+    os.environ["PLATFORM_INSTANCE_DIR"] = str(config)  # check_instance loads the instance when imported
+    sys.path.insert(0, str(platform / "scripts"))
+    import check_instance
+
+    problems, pin = platform_pin(check_instance, config / ".github" / "workflows")
+    if pin:
+        problems += head_problems(platform, *pin[:3])
+        found = tag_problems(platform, *pin)
+        problems += found or range_problems(compat, pin[0], pin[3])
+    found, files = site_problems(config)
+    problems += found
+    for p in problems:
+        print(p)
+    if problems:
+        return 1
+    print(f"compat: the platform pin {pin[1]}@{pin[2]} is {pin[3]}, inside compat.yml's range; "
+          f"{len(files)} site file(s) valid: {', '.join(f'nodes/{f.name}' for f in files) or 'none'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

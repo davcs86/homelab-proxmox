@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Site files (schemas/site.schema.json) and scripts/compat-check.py, which home-check runs: every nodes/*.yml of a config
+validates, and the config's platform pin is a commit whose `# vX.Y.Z` comment is the tag the platform gives that commit,
+inside compat.yml's `platform:` range. The platform is a throwaway git repository whose scripts are the checkout beside
+this one, so its tags are the test's own. Needs the platform checked out beside this repository."""
+import copy
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+from jsonschema import Draft202012Validator
+
+ROOT = Path(__file__).resolve().parent.parent
+PLATFORM = ROOT.parent / "platform"  # the platform checkout beside this one (three-tree layout)
+sys.path.insert(0, str(PLATFORM / "scripts"))
+from child_env import child_env  # noqa: E402
+
+SCHEMA = ROOT / "schemas/site.schema.json"
+EXAMPLE = ROOT / "examples/instance-home"
+SITE = EXAMPLE / "nodes/example.yml"
+COMPAT = ROOT / "compat.yml"
+CHECK = ROOT / "scripts/compat-check.py"
+REPO = "o/homelab-platform"
+HOME_CALL = "o/homelab-proxmox/.github/workflows/home-check.yml@" + "e" * 40
+
+
+def example():
+    return yaml.safe_load(SITE.read_text())
+
+
+def errors(doc):
+    return sorted(Draft202012Validator(json.loads(SCHEMA.read_text())).iter_errors(doc), key=lambda e: list(e.absolute_path))
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], env=child_env(), capture_output=True, text=True, check=True).stdout.strip()
+
+
+def guest(doc, name):
+    return next(g for g in doc["guests"] if g["name"] == name)
+
+
+class Schema(unittest.TestCase):
+    def assert_fails(self, doc, *words):
+        found = errors(doc)
+        self.assertTrue(found, "the schema accepted it")
+        text = "\n".join(f"{list(e.absolute_path)} {e.message}" for e in found)
+        for w in words:
+            self.assertIn(w, text)
+
+    def test_the_example_passes(self):
+        self.assertEqual([e.message for e in errors(example())], [])
+
+    def test_a_cluster_passes_with_members_and_a_state_host(self):
+        doc = example()
+        hb = doc.pop("heartbeat")
+        doc.pop("host")
+        doc |= {"kind": "cluster", "state_host": "pve-a",
+                "members": [{"name": "pve-a", "heartbeat": hb}, {"name": "pve-b", "heartbeat": hb | {"pools": ["tank"]}}]}
+        for g in doc["guests"]:
+            g["member"] = "pve-a"
+        self.assertEqual([e.message for e in errors(doc)], [])
+        for g in doc["guests"]:
+            del g["member"]
+        self.assert_fails(doc, "'member' is a required property")
+
+    def test_a_standalone_site_has_no_members_and_its_guests_no_member(self):
+        for change in ({"members": []}, {"state_host": "pve"}):
+            self.assert_fails(example() | change, next(iter(change)))
+        doc = example()
+        doc["guests"][0]["member"] = "pve"
+        self.assert_fails(doc, "member")
+        doc = example()
+        del doc["heartbeat"]
+        self.assert_fails(doc, "'heartbeat' is a required property")
+
+    def test_an_unknown_key_fails_naming_it(self):
+        for where in ("site", "guest", "heartbeat", "image", "template"):
+            doc = example()
+            target = {"site": doc, "guest": doc["guests"][0], "heartbeat": doc["heartbeat"], "image": doc["images"][0],
+                      "template": doc["templates"][0]}[where]
+            target["colour"] = "blue"
+            with self.subTest(where=where):
+                self.assert_fails(doc, "'colour' was unexpected")
+
+    def test_secrets_is_shared_or_node(self):
+        for value, ok in (("shared", True), ("node", True), ("other", False)):
+            doc = example()
+            doc["guests"][0]["secrets"] = value
+            with self.subTest(value=value):
+                (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+
+    def test_unmanaged_reason_only_with_adopted_false(self):
+        for adopted, ok in ((False, True), (None, True), (True, False)):
+            doc = example()
+            g = doc["guests"][0]
+            g.pop("adopted", None)
+            if adopted is not None:
+                g["adopted"] = adopted
+            g["unmanaged_reason"] = "its raw lxc lines differ from what the API reports"
+            with self.subTest(adopted=adopted):
+                (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+
+    def test_root_only_items(self):
+        lxc = ["tun", "keyctl", "fuse", "mount:nfs", "bind:/tank/media:/srv/media", "bind:/etcetera:/srv", "bind:/tank/.media:/m"]
+        bad_lxc = ["hostpci:0000:01:00.0", "nesting", "TUN", "mount:", "bind:/tank", "bind:relative:/srv", "bind:/root/x:/srv",
+                   "bind:/etc/pve:/srv", "bind:/:/srv", "bind:/tank/../root:/srv", "bind:/etc:/srv", "bind:/root:/srv",
+                   "bind://:/srv", "bind:/.:/srv", "bind://etc:/srv", "bind:/./etc:/srv", "bind:/tank/.:/s", "bind:/tank/..:/s",
+                   "bind:/tank/:/srv", "bind:/tank//media:/srv", "bind:/tank:/srv/", "bind:/tank:/srv/./x", "bind:/tank:/srv/../x",
+                   "bind:/tank://srv", "bind:/tank:/", "bind:/tank:srv"]
+        for items, ok in [([i], True) for i in lxc] + [([i], False) for i in bad_lxc] + [(["tun", "tun"], False)]:
+            doc = example()
+            guest(doc, "db")["root_only"] = items
+            with self.subTest(kind="lxc", items=items):
+                (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+        for item, ok in (("hostpci:0000:01:00.0", True), ("hostpci:01:00", True), ("tun", False), ("hostpci:zz", False)):
+            doc = example()
+            guest(doc, "backup")["root_only"] = [item]
+            with self.subTest(kind="vm", item=item):
+                (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+
+    def test_a_guest_terraform_creates_names_its_template_and_shape(self):
+        new = {"name": "new", "kind": "vm", "vmid": 120, "template": "tpl-debian13", "cores": 1, "memory": 1024,
+               "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"bridge": "vmbr0"}]}
+        doc = example()
+        doc["guests"].append(new)
+        self.assertEqual(errors(doc), [])
+        for key in ("template", "cores", "memory", "disks", "network"):
+            for extra in ({}, {"adopted": False}, {"retired": False}):
+                doc = example()
+                doc["guests"].append({k: v for k, v in new.items() if k != key} | extra)
+                with self.subTest(missing=key, extra=extra):
+                    self.assert_fails(doc, f"'{key}' is a required property")
+        for extra in ({"adopted": True}, {"retired": True}, {"unmanaged_reason": "kept by hand"}):
+            doc = example()
+            doc["guests"].append({"name": "new", "kind": "vm", "vmid": 120} | extra)
+            with self.subTest(extra=extra):
+                self.assertEqual(errors(doc), [])
+
+    def test_features_are_what_a_token_may_set_and_lxc_only(self):
+        doc = example()
+        guest(doc, "db")["features"] = ["keyctl"]
+        self.assert_fails(doc, "keyctl")
+        doc = example()
+        guest(doc, "backup")["features"] = ["nesting"]
+        self.assert_fails(doc, "features")
+
+    def test_a_built_template_names_its_image(self):
+        doc = example()
+        doc["templates"].append({"name": "tpl-new", "vmid": 9001, "existing": False})
+        self.assert_fails(doc, "'image' is a required property")
+        doc["templates"][-1]["image"] = doc["images"][0]["name"]
+        self.assertEqual(errors(doc), [])
+
+    def test_heartbeat_holds_todays_values(self):
+        for change, ok in (({}, True), ({"edge_ip": "10.0.0.1"}, False), ({"interval": 5}, False), ({"pools": []}, False),
+                           ({"smart_devices": ["nvme0"]}, False), ({"endpoint": "no-group"}, False)):
+            doc = example()
+            doc["heartbeat"] |= change
+            with self.subTest(change=change):
+                (self.assertEqual if ok else self.assertNotEqual)(errors(doc), [])
+        doc = example()
+        del doc["heartbeat"]["edge_ip"]
+        self.assertEqual(errors(doc), [])
+
+
+class CompatCheck(unittest.TestCase):
+    """compat-check.py on a copy of the example with caller workflows, against a throwaway platform repository."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="compat-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.platform = self.tmp / "platform"
+        self.platform.mkdir()
+        (self.platform / "scripts").symlink_to(PLATFORM / "scripts")
+        git(self.platform, "init", "-q")
+        self.commits = {}
+        for tag in ("v0.2.9", "v0.3.0", "v0.3.1", "v0.9.0", "v0.10.0", "v1.0.0"):
+            (self.platform / "release").write_text(tag)
+            git(self.platform, "add", "-A")
+            git(self.platform, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", tag)
+            git(self.platform, "-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "-m", tag, tag)
+            self.commits[tag] = git(self.platform, "rev-parse", "HEAD")
+        self.config = self.tmp / "config"
+        shutil.copytree(EXAMPLE, self.config)
+
+    def callers(self, commit, comment, ref=None, head=None):
+        git(self.platform, "checkout", "-q", head or commit)
+        wf = self.config / ".github/workflows"
+        wf.mkdir(parents=True, exist_ok=True)
+        tail = f"  # {comment}" if comment else ""
+        (wf / "deploy.yml").write_text(
+            "---\nname: deploy\non: workflow_dispatch\njobs:\n  deploy:\n"
+            f"    uses: {REPO}/.github/workflows/platform-deploy.yml@{commit}{tail}\n    secrets: inherit\n")
+        (wf / "ci.yml").write_text(
+            "---\nname: ci\non: pull_request\njobs:\n  home-check:\n"
+            f"    uses: {HOME_CALL}  # v0.1.0\n    with:\n      platform_repository: {REPO}\n"
+            f"      platform_ref: {ref or commit}{tail}\n")
+
+    def run_check(self, compat=COMPAT):
+        return subprocess.run([sys.executable, str(CHECK), str(self.config), str(compat), str(self.platform)],
+                              env=child_env(), capture_output=True, text=True, check=False)
+
+    def assert_result(self, r, rc, *words):
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, rc, out)
+        for w in words:
+            self.assertIn(w, out)
+
+    def test_the_example_at_a_release_inside_the_range_passes(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        self.assert_result(self.run_check(), 0, "v0.3.0", "nodes/example.yml")
+
+    def test_a_comment_naming_a_different_tag_than_its_commit_fails(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.1")
+        self.assert_result(self.run_check(), 1, "v0.3.1", self.commits["v0.3.0"])
+
+    def test_a_pin_without_a_version_comment_or_with_an_unknown_tag_fails(self):
+        for comment in ("", "v0.3.7", "main"):
+            with self.subTest(comment=comment):
+                self.callers(self.commits["v0.3.0"], comment)
+                self.assert_result(self.run_check(), 1, "deploy.yml")
+
+    def test_a_platform_pin_outside_the_range_fails(self):
+        for tag in ("v0.2.9", "v1.0.0"):
+            with self.subTest(tag=tag):
+                self.callers(self.commits[tag], tag)
+                self.assert_result(self.run_check(), 1, tag, "outside")
+
+    def test_callers_check_instance_refuses_fail(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0", ref=self.commits["v0.3.1"])
+        self.assert_result(self.run_check(), 1, "ci.yml", "not at")
+
+    def test_a_config_without_platform_callers_fails(self):
+        self.assert_result(self.run_check(), 1, "no caller")
+
+    def test_every_site_file_is_validated_and_named(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        doc = example()
+        doc["guests"][0]["secrets"] = "other"
+        broken = copy.deepcopy(doc)
+        broken["colour"] = "blue"
+        (self.config / "nodes/second.yml").write_text(yaml.safe_dump(broken))
+        self.assert_result(self.run_check(), 1, "nodes/second.yml", "'colour' was unexpected", "'other'")
+        (self.config / "nodes/second.yml").write_text("- not\n- a mapping\n")
+        self.assert_result(self.run_check(), 1, "nodes/second.yml")
+
+    def test_a_malformed_range_fails(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        compat = self.tmp / "compat.yml"
+        for spec in ("~v0.3.0", ">=0.3.0", ""):
+            with self.subTest(spec=spec):
+                compat.write_text(yaml.safe_dump({"platform": spec}))
+                self.assert_result(self.run_check(compat), 1, "platform:")
+
+
+    def test_versions_compare_as_numbers(self):
+        compat = self.tmp / "compat.yml"
+        for spec, tag, rc in ((">=v0.9.0 <v1.0.0", "v0.10.0", 0), (">=v0.10.0", "v0.9.0", 1), ("<v0.10.0", "v0.9.0", 0)):
+            with self.subTest(spec=spec, tag=tag):
+                self.callers(self.commits[tag], tag)
+                compat.write_text(yaml.safe_dump({"platform": spec}))
+                self.assert_result(self.run_check(compat), rc, tag)
+
+    def test_the_platform_checkout_is_at_the_pinned_commit(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0", head=self.commits["v0.3.1"])
+        self.assert_result(self.run_check(), 1, "platform checkout", self.commits["v0.3.1"], self.commits["v0.3.0"])
+
+    def site(self, doc, name="example.yml"):
+        (self.config / "nodes" / name).write_text(yaml.safe_dump(doc))
+
+    def test_cross_references_fail_naming_file_and_key(self):
+        cluster = example()
+        hb = cluster.pop("heartbeat")
+        cluster.pop("host")
+        cluster |= {"kind": "cluster", "state_host": "pve-a",
+                    "members": [{"name": "pve-a", "heartbeat": hb}, {"name": "pve-b", "heartbeat": hb}]}
+        for g in cluster["guests"]:
+            g["member"] = "pve-a"
+
+        def change(doc, fn):
+            doc = copy.deepcopy(doc)
+            fn(doc)
+            return doc
+
+        cases = [
+            (change(example(), lambda d: guest(d, "app").update(name="db")), "guests/3/name", "'db'"),
+            (change(example(), lambda d: guest(d, "app").update(vmid=101)), "guests/3/vmid", "101"),
+            (change(example(), lambda d: d["templates"][0].update(vmid=105)), "guests/1/vmid", "105"),
+            (change(cluster, lambda d: d["members"][1].update(name="pve-a")), "members/1/name", "'pve-a'"),
+            (change(cluster, lambda d: d.update(state_host="pve-c")), "state_host", "'pve-c'"),
+            (change(cluster, lambda d: d["guests"][2].update(member="pve-c")), "guests/2/member", "'pve-c'"),
+            (change(example(), lambda d: d["templates"].append({"name": "tpl-x", "vmid": 9001, "existing": False,
+                                                                 "image": "nope.img"})), "templates/1/image", "'nope.img'"),
+            (change(example(), lambda d: d["templates"].append(
+                {"name": "tpl-x", "vmid": 9001, "existing": False, "image": d["images"][1]["name"]})), "templates/1/image", "iso"),
+            (change(example(), lambda d: guest(d, "app").update(template="tpl-none")), "guests/3/template", "'tpl-none'"),
+            (change(example(), lambda d: guest(d, "app").update(template=d["images"][1]["name"])), "guests/3/template", "templates"),
+            (change(example(), lambda d: guest(d, "db").update(template="tpl-debian13")), "guests/0/template", "vztmpl"),
+            (change(example(), lambda d: guest(d, "db").update(template=d["images"][0]["name"])), "guests/0/template", "vztmpl"),
+            (change(example(), lambda d: d.update(site="other")), "site", "'other'"),
+        ]
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        for doc, path, word in cases:
+            with self.subTest(path=path, word=word):
+                self.site(doc)
+                self.assert_result(self.run_check(), 1, f"nodes/example.yml: {path}: ", word)
+        self.site(cluster)
+        self.assert_result(self.run_check(), 0, "nodes/example.yml")
+
+    def test_nodes_holds_site_files_only(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        for name, make in (("example.yaml", lambda p: p.write_text("site: example\n")), (".keep", lambda p: p.write_text("")),
+                           ("extra", lambda p: p.mkdir())):
+            with self.subTest(name=name):
+                make(self.config / "nodes" / name)
+                self.assert_result(self.run_check(), 1, f"nodes/{name}")
+                (self.config / "nodes" / name).rmdir() if name == "extra" else (self.config / "nodes" / name).unlink()
+        self.assert_result(self.run_check(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

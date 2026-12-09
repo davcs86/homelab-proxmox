@@ -47,6 +47,13 @@ jobs:
 release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
 a `main` whose CI Gate is green and publishes the release.
 
+A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `platform_ref`; no secret). It runs
+`scripts/compat-check.py`: the platform checkout must be at the config's platform pin, whose `# vX.Y.Z` comment (the one
+the bump workflows write) must be the pinned commit's tag and inside `platform:`. `nodes/` may hold only `<site>.yml`
+files, each valid against `schemas/site.schema.json` (example: `examples/instance-home/nodes/example.yml`) and consistent:
+unique guest names and VMIDs, members and `state_host`, and every template and image a guest or template names. A guest
+Terraform creates (not adopted, retired or unmanaged) names its `template` and its `cores`, `memory`, `disks`, `network`.
+
 ## Tests
 
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides
