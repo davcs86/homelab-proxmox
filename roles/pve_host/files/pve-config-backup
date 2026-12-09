@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Weekly Proxmox config backup (pve_host): host files, the cluster filesystem and its database, streamed through age to
+the owner's recipient; nothing unencrypted reaches the disk. Keeps the newest KEEP archives."""
+import io
+import os
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+RECIPIENTS = "/etc/homelab/pve-config-backup.recipients"
+DEST = "/var/backups/pve-config"
+CLUSTER_DB = "/var/lib/pve-cluster/config.db"
+PMXCFS = "/etc/pve"
+FILES = ["/etc/hostname", "/etc/hosts", "/etc/fstab", "/etc/apt/sources.list"]
+DIRS = ["/etc/apt/sources.list.d", "/etc/modprobe.d"]
+KEEP = 8
+
+
+def add(tar, path, data):
+    info = tarfile.TarInfo("files" + path)
+    info.size, info.mode, info.mtime = len(data), 0o600, int(time.time())
+    tar.addfile(info, io.BytesIO(data))
+
+
+def host_files():
+    out = [p for p in FILES if os.path.isfile(p)]
+    for d in DIRS:
+        for root, _, names in os.walk(d):
+            out += [os.path.join(root, n) for n in sorted(names) if os.path.isfile(os.path.join(root, n))]
+    return out
+
+
+def pmxcfs_files():
+    """Skips the virtual top-level dot files and the symlinks into nodes/."""
+    out = []
+    for root, dirs, names in os.walk(PMXCFS):
+        if root == PMXCFS:
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            names = [n for n in names if not n.startswith(".")]
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        out += [os.path.join(root, n) for n in sorted(names) if not os.path.islink(os.path.join(root, n))]
+    return out
+
+
+def cluster_db():
+    src = sqlite3.connect(f"file:{CLUSTER_DB}?mode=ro", uri=True)
+    mem = sqlite3.connect(":memory:")
+    try:
+        src.backup(mem)
+        return mem.serialize()
+    finally:
+        src.close()
+        mem.close()
+
+
+def main():
+    recipients = [ln.strip() for ln in Path(RECIPIENTS).read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    if not recipients:
+        sys.exit(f"no recipient in {RECIPIENTS}: nothing written")
+    os.umask(0o077)
+    os.makedirs(DEST, mode=0o700, exist_ok=True)
+    os.chmod(DEST, 0o700)
+    prefix = f"pve-config-{os.uname().nodename}-"
+    final = os.path.join(DEST, prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".tar.gz.age")
+    tmp = final + ".partial"
+    age = subprocess.Popen(["age", "-R", RECIPIENTS, "-o", tmp], stdin=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=age.stdin, mode="w|gz") as tar:
+            for p in host_files() + pmxcfs_files():
+                add(tar, p, Path(p).read_bytes())
+            add(tar, CLUSTER_DB, cluster_db())
+        age.stdin.close()
+        if age.wait() != 0:
+            raise RuntimeError(f"age exited {age.returncode}")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, final)
+    except BaseException:
+        age.kill()
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    archives = sorted(n for n in os.listdir(DEST) if n.startswith(prefix) and n.endswith(".tar.gz.age"))
+    for old in archives[:-KEEP]:
+        os.unlink(os.path.join(DEST, old))
+
+
+if __name__ == "__main__":
+    main()

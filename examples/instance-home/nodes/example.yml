@@ -10,12 +10,17 @@ heartbeat:
   smart_devices: [/dev/nvme0]
   interval: 60
   edge_ip: 100.64.0.1
+data_roots: [/tank, /mnt/data]
 storage:
   - storage: local-zfs
     type: zfspool
     pool: rpool/data
     content: images,rootdir
     sparse: true
+  - storage: data
+    type: dir
+    path: /mnt/data/pve
+    content: backup
 backup_jobs:
   - id: pve-setup-guests
     schedule: "03:15"
@@ -53,7 +58,7 @@ guests:
         bridge: vmbr0
         ip: dhcp
     features: [nesting]
-    root_only: [tun]
+    root_only: [tun, "bind:/tank/media:/srv/media"]
     tags: [db]
     options:
       unprivileged: true

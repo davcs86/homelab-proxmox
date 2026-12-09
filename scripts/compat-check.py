@@ -91,6 +91,33 @@ def duplicates(items, key):
     return out
 
 
+def host_path_problems(doc):
+    """A dir storage's path and a bind mount's host path are one of data_roots or under it; an nfs path is /mnt/pve/<id>.
+    No root or such path is on the schema's path_floor, under it, or an ancestor of an entry (/var holds /var/lib/homelab)."""
+    floor = json.loads(SCHEMA.read_text())["$defs"]["path_floor"]["enum"]
+
+    def on_floor(path):
+        return path == "/" or any(path == f or path.startswith(f + "/") or f.startswith(path + "/") for f in floor)
+
+    problems = [(f"data_roots/{i}", f"{r!r} is on the path floor, under it, or above an entry")
+                for i, r in enumerate(doc.get("data_roots", [])) if on_floor(r)]
+    roots = [r for r in doc.get("data_roots", []) if not on_floor(r)]
+
+    def outside(path):
+        return on_floor(path) or not any(path == r or path.startswith(r + "/") for r in roots)
+
+    for i, s in enumerate(doc["storage"]):
+        if s["type"] == "dir" and "path" in s and outside(s["path"]):
+            problems.append((f"storage/{i}/path", f"{s['path']!r} is not under one of data_roots"))
+        if s["type"] == "nfs" and s.get("path", f"/mnt/pve/{s['storage']}") != f"/mnt/pve/{s['storage']}":
+            problems.append((f"storage/{i}/path", f"{s['path']!r} is not /mnt/pve/{s['storage']}, the storage's own mount"))
+    for i, g in enumerate(doc["guests"]):
+        for j, item in enumerate(g.get("root_only", [])):
+            if item.startswith("bind:") and outside(item.split(":")[1]):
+                problems.append((f"guests/{i}/root_only/{j}", f"{item.split(':')[1]!r} is not under one of data_roots"))
+    return problems
+
+
 def reference_problems(doc, stem):
     """Key paths and problems the schema cannot express, for a schema-valid site file."""
     problems = []
@@ -111,6 +138,7 @@ def reference_problems(doc, stem):
             problems.append(("state_host", f"{doc['state_host']!r} is not one of members[].name"))
         problems += [(f"guests/{i}/member", f"{g['member']!r} is not one of members[].name")
                      for i, g in enumerate(guests) if g["member"] not in members]
+    problems += host_path_problems(doc)
     for i, t in enumerate(templates):
         if "image" in t and images.get(t["image"], {}).get("content") != "iso":
             problems.append((f"templates/{i}/image", f"{t['image']!r} is not an images[].name of content iso"))

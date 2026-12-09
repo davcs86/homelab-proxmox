@@ -1,0 +1,83 @@
+---
+# Terraform on the host it runs on; the host packages pinned and held. Tailscale is the owner's: only checked, never touched.
+- name: Directories for the Terraform zip and binary
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /var/cache/homelab
+    - /usr/local/lib/homelab/terraform-{{ terraform_version }}
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Terraform's zip, checked by SHA-256 (pins.yml)
+  ansible.builtin.get_url:
+    url: https://releases.hashicorp.com/terraform/{{ terraform_version }}/terraform_{{ terraform_version }}_linux_amd64.zip
+    dest: /var/cache/homelab/terraform_{{ terraform_version }}_linux_amd64.zip
+    checksum: sha256:{{ terraform_zip_sha256 }}
+    mode: "0644"
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Terraform's binary, from that zip
+  ansible.builtin.command:
+    cmd: >-
+      python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract('terraform', sys.argv[2])"
+      /var/cache/homelab/terraform_{{ terraform_version }}_linux_amd64.zip /usr/local/lib/homelab/terraform-{{ terraform_version }}
+    creates: /usr/local/lib/homelab/terraform-{{ terraform_version }}/terraform
+  when: inventory_hostname == pve_host_terraform_host
+
+- name: Terraform is executable
+  ansible.builtin.file:
+    path: /usr/local/lib/homelab/terraform-{{ terraform_version }}/terraform
+    mode: "0755"
+  when: inventory_hostname == pve_host_terraform_host and not ansible_check_mode
+
+- name: Terraform on the PATH
+  ansible.builtin.file:
+    src: /usr/local/lib/homelab/terraform-{{ terraform_version }}/terraform
+    dest: /usr/local/bin/terraform
+    state: link
+    force: true
+  when: inventory_hostname == pve_host_terraform_host and not ansible_check_mode
+
+- name: The host packages smartmontools and age at their pins (pins.yml)
+  ansible.builtin.apt:
+    name:
+      - smartmontools={{ pve_smartmontools_package_version }}
+      - age={{ pve_age_package_version }}
+    allow_downgrade: true
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Hold them, so a hand-run upgrade skips them
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: [smartmontools, age]
+
+- name: Tailscale's version and selection
+  ansible.builtin.command: dpkg-query -W -f='${Version} ${db:Status-Want}' tailscale
+  register: _ts_package
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Tailscale's state
+  ansible.builtin.command: tailscale status --json
+  register: _ts_status
+  check_mode: false
+  changed_when: false
+
+- name: Tailscale is the platform's pin, held, and up as this host with its site's tag
+  ansible.builtin.assert:
+    that:
+      - _ts_package.stdout == '%s hold' % tailscale_package_version
+      - _ts.BackendState == 'Running'
+      - _ts.Self.DNSName.split('.') | first == inventory_hostname
+      - "'tag:%s' % pve_site in _ts.Self.Tags | default([])"
+    fail_msg: >-
+      Tailscale here is '{{ _ts_package.stdout }}' (want '{{ tailscale_package_version }} hold'), {{ _ts.BackendState }} as
+      {{ _ts.Self.DNSName }} with {{ _ts.Self.Tags | default([]) | join(',') }} (want tag:{{ pve_site }}); upgrading it is a runbook step
+    quiet: true
+  vars:
+    _ts: "{{ _ts_status.stdout | ansible.builtin.from_json }}"

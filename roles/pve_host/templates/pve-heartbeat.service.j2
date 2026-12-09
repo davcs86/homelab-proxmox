@@ -1,0 +1,8 @@
+[Unit]
+Description=Push Proxmox health to Gatus
+After=tailscaled.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pve-heartbeat

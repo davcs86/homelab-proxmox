@@ -1,0 +1,6 @@
+[Unit]
+Description=Weekly encrypted Proxmox config backup (pve_host)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/homelab/pve-config-backup

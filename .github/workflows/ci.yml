@@ -72,7 +72,7 @@ jobs:
           done
       - name: shellcheck
         working-directory: home
-        run: shellcheck scripts/*.sh templates/app-deploy/*.sh
+        run: shellcheck scripts/*.sh templates/app-deploy/*.sh roles/pve_host/files/pve-heartbeat
       - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
         run: python3 home/scripts/home-callers-test.py
       - name: App-deploy template (pins, secret handling, source and report steps)
@@ -83,6 +83,13 @@ jobs:
         run: python3 home/scripts/db-heartbeat-test.py
       - name: Site schema and compat-check (pin comment, tag, range, every site file)
         run: python3 home/scripts/site-schema-test.py
+      - name: Root-access fingerprint and the heartbeat's flag, against a fake sshd
+        run: home/scripts/fingerprint-test.sh
+      - name: pve_host's files (heartbeat checks, rendered units, config backup with a real age, pvesh options) and preflight
+        run: |
+          command -v age >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends age; }
+          python3 home/tests/pve_host/files-test.py
+          python3 home/tests/pve_host/preflight-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
         run: python3 home/scripts/root-access-static-test.py
       - name: Restart notice for guests a plan updates in place
