@@ -64,10 +64,11 @@ class Schema(unittest.TestCase):
 
     def test_a_cluster_passes_with_members_and_a_state_host(self):
         doc = example()
-        hb = doc.pop("heartbeat")
+        hb, arc = doc.pop("heartbeat"), doc.pop("arc_max_mib")
         doc.pop("host")
         doc |= {"kind": "cluster", "state_host": "pve-a",
-                "members": [{"name": "pve-a", "heartbeat": hb}, {"name": "pve-b", "heartbeat": hb | {"pools": ["tank"]}}]}
+                "members": [{"name": "pve-a", "heartbeat": hb, "arc_max_mib": arc},
+                            {"name": "pve-b", "heartbeat": hb | {"pools": ["tank"]}, "arc_max_mib": arc}]}
         for g in doc["guests"]:
             g["member"] = "pve-a"
         self.assertEqual([e.message for e in errors(doc)], [])
@@ -89,12 +90,31 @@ class Schema(unittest.TestCase):
         self.assertEqual([e.message for e in errors(example() | {"node": "pve01"})], [])
         self.assert_fails(example() | {"node": "PVE 01"}, "node")
         doc = example()
-        hb = doc.pop("heartbeat")
+        hb, arc = doc.pop("heartbeat"), doc.pop("arc_max_mib")
         doc.pop("host")
-        doc |= {"kind": "cluster", "state_host": "pve-a", "members": [{"name": "pve-a", "heartbeat": hb}], "node": "pve01"}
+        doc |= {"kind": "cluster", "state_host": "pve-a", "members": [{"name": "pve-a", "heartbeat": hb, "arc_max_mib": arc}],
+                "node": "pve01"}
         for g in doc["guests"]:
             g["member"] = "pve-a"
         self.assert_fails(doc, "node")
+
+    def test_the_arc_cap_is_required_of_every_node_in_mib(self):
+        self.assertEqual(example()["arc_max_mib"], 4096)
+        doc = example()
+        del doc["arc_max_mib"]
+        self.assert_fails(doc, "'arc_max_mib' is a required property")
+        for bad in (0, 63, 3.5, "4096"):
+            self.assert_fails(example() | {"arc_max_mib": bad}, "arc_max_mib")
+        doc = example()
+        hb, arc = doc.pop("heartbeat"), doc.pop("arc_max_mib")
+        doc.pop("host")
+        doc |= {"kind": "cluster", "state_host": "pve-a", "members": [{"name": "pve-a", "heartbeat": hb, "arc_max_mib": arc}]}
+        for g in doc["guests"]:
+            g["member"] = "pve-a"
+        self.assertEqual([e.message for e in errors(doc)], [])
+        self.assert_fails(doc | {"arc_max_mib": arc}, "arc_max_mib")
+        del doc["members"][0]["arc_max_mib"]
+        self.assert_fails(doc, "'arc_max_mib' is a required property")
 
     def test_an_unknown_key_fails_naming_it(self):
         for where in ("site", "guest", "heartbeat", "image", "template"):
@@ -430,10 +450,10 @@ class CompatCheck(unittest.TestCase):
 
     def test_cross_references_fail_naming_file_and_key(self):
         cluster = example()
-        hb = cluster.pop("heartbeat")
+        hb, arc = cluster.pop("heartbeat"), cluster.pop("arc_max_mib")
         cluster.pop("host")
         cluster |= {"kind": "cluster", "state_host": "pve-a",
-                    "members": [{"name": "pve-a", "heartbeat": hb}, {"name": "pve-b", "heartbeat": hb}]}
+                    "members": [{"name": "pve-a", "heartbeat": hb, "arc_max_mib": arc}, {"name": "pve-b", "heartbeat": hb, "arc_max_mib": arc}]}
         for g in cluster["guests"]:
             g["member"] = "pve-a"
 

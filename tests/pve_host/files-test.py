@@ -384,7 +384,7 @@ class ArcCap(unittest.TestCase):
 
     def replaced(self, text):
         args = zfs_task("The ARC cap at boot, where an options zfs line sets one")["ansible.builtin.replace"]
-        return re.sub(args["regexp"], args["replace"].replace("{{ pve_host_zfs_arc_max_gib | int * 1073741824 }}", "42"),
+        return re.sub(args["regexp"], args["replace"].replace("{{ pve_host_zfs_arc_max_bytes }}", "42"),
                       text, flags=re.MULTILINE)
 
     def test_other_options_on_the_line_stay(self):
@@ -394,6 +394,26 @@ class ArcCap(unittest.TestCase):
     def test_other_lines_stay(self):
         text = "# zfs_arc_max=1\noptions zfs zfs_arc_max=8589934592\noptions spl spl_kmem_cache_max_size=1\n"
         self.assertEqual(self.replaced(text), "# zfs_arc_max=1\noptions zfs zfs_arc_max=42\noptions spl spl_kmem_cache_max_size=1\n")
+
+    def rendered(self, name, **variables):
+        import jinja2
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        return jinja2.Environment().from_string(defaults[name]).render(**variables).strip()
+
+    def test_the_cap_is_the_site_files_mib_in_bytes(self):
+        self.assertEqual(self.rendered("pve_host_zfs_arc_max_bytes", pve_host_arc_max_mib="3086"), "3235905536")
+        self.assertNotIn("pve_host_zfs_arc_max_gib", "".join(p.read_text() for p in ROLE.rglob("*.yml")))
+
+    def test_a_node_reads_its_own_cap(self):
+        alone = {"kind": "standalone", "host": "pve", "arc_max_mib": 3086}
+        self.assertEqual(self.rendered("pve_host_arc_max_mib", pve_host_site=alone, inventory_hostname="pve"), "3086")
+        cluster = {"kind": "cluster", "members": [{"name": "a", "arc_max_mib": 2048}, {"name": "b", "arc_max_mib": 8192}]}
+        self.assertEqual(self.rendered("pve_host_arc_max_mib", pve_host_site=cluster, inventory_hostname="b"), "8192")
+
+    def test_check_mode_fails_when_the_hosts_cap_differs(self):
+        task = zfs_task("The host's ARC cap is the site file's")
+        self.assertEqual(task["when"], "ansible_check_mode")
+        self.assertEqual(task["ansible.builtin.assert"]["that"], ["(_arc_now.content | b64decode | trim) == (pve_host_zfs_arc_max_bytes | string)"])
 
 
 class KernelPin(unittest.TestCase):

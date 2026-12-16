@@ -72,7 +72,7 @@ def preflight(facts, host="pve", site_edit=None, resources=(), configs=None, tas
             (bins / name).chmod(0o755)
         Path(d, "hosts.yml").write_text(yaml.safe_dump({"proxmox_hosts": {"hosts": {host: {
             "ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-            "pve_host_zfs_reserve_gib": 40, "pve_host_zfs_arc_max_gib": 3}}}}))
+            "pve_host_zfs_reserve_gib": 40}}}}))
         play = [{"hosts": host, "gather_facts": False, "tasks": [
             {"name": "Fixture facts", "fixture_facts": {"facts": facts}},
             {"name": "Preflight", "ansible.builtin.import_role": {"name": "pve_host", "tasks_from": "preflight"}},

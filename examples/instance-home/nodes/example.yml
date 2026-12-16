@@ -3,6 +3,7 @@
 site: example
 kind: standalone
 host: pve
+arc_max_mib: 4096
 ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6anTO5b8bN1H4jLC70Irw1ZlZssotYdQ8YHWyTguhd homelab@pve"
 heartbeat:
   endpoint: home_proxmox-heartbeat

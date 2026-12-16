@@ -88,12 +88,12 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
 ### 3. The config PR
 
 - **`nodes/<site>.yml`**, valid against the schema (`home-check` runs `scripts/compat-check.py` on it): `site`, `kind`,
-  `host`, `heartbeat`, `ssh_public_key` (`homelab-<site>.pub`), `data_roots`, `storage`, `backup_jobs`, `images`,
+  `host`, `heartbeat`, `arc_max_mib` (the ZFS ARC cap in MiB; a cluster: per member), `ssh_public_key` (`homelab-<site>.pub`), `data_roots`, `storage`, `backup_jobs`, `images`,
   `templates`, `guests` (empty until you adopt or add one).
   When the Proxmox node's own name (`hostname`, `/etc/pve/nodes/<node>`) is not the tailnet name, a standalone site adds
   `node: <that name>`: Terraform addresses the node by it, and every run still reaches `host`.
 - **Inventory** (`inventory/hosts.yml`): the host in group `proxmox_hosts` (the group `playbooks/proxmox-host.yml` runs on),
-  with `pve_host_zfs_reserve_gib` and `pve_host_zfs_arc_max_gib`. The workflows pass the hosts' tailnet addresses as
+  with `pve_host_zfs_reserve_gib`. The workflows pass the hosts' tailnet addresses as
   `proxmox_host_addresses` and reach them as `homelab`, through sudo, with the host's name as `HostKeyAlias` in `inventory/known_hosts`:
 
   ```yaml
@@ -101,7 +101,6 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
     hosts:
       <host>:
         pve_host_zfs_reserve_gib: <GiB>
-        pve_host_zfs_arc_max_gib: <GiB>
     vars:
       ansible_host: "{{ proxmox_host_addresses[inventory_hostname] }}"
       ansible_user: homelab
