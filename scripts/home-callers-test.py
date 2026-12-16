@@ -65,6 +65,7 @@ PROBES = {
         ("psql -X -tA -d postgres -c \"SELECT current_setting('ssl'), current_setting('max_locks_per_transaction'), "
          "current_setting('server_encoding'), (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)\"", None),
     ("roles/app_host/tasks/verify.yml", "Compose version"): ("docker compose version --short", None),
+    (P("preflight"), "Where the root filesystem is mounted from"): ("findmnt -n -o SOURCE,FSTYPE /", None),
     (P("preflight"), "Storage definitions"): ("pvesh get /storage --output-format json", None),
     (P("preflight"), "Guests and templates"): ("pvesh get /cluster/resources --type vm --output-format json", None),
     (P("preflight"), "Listening TCP sockets"): ("ss -ltnH", None),
