@@ -8,15 +8,17 @@
   loop:
     - /var/cache/homelab
     - /usr/local/lib/homelab/terraform-{{ terraform_version }}
+  register: _tf_dirs
   when: inventory_hostname == pve_host_terraform_host
 
+# In a check before the first converge its directory is not there yet, and get_url fails on a missing directory.
 - name: Terraform's zip, checked by SHA-256 (pins.yml)
   ansible.builtin.get_url:
     url: https://releases.hashicorp.com/terraform/{{ terraform_version }}/terraform_{{ terraform_version }}_linux_amd64.zip
     dest: /var/cache/homelab/terraform_{{ terraform_version }}_linux_amd64.zip
     checksum: sha256:{{ terraform_zip_sha256 }}
     mode: "0644"
-  when: inventory_hostname == pve_host_terraform_host
+  when: inventory_hostname == pve_host_terraform_host and not (ansible_check_mode and _tf_dirs is changed)
 
 - name: Terraform's binary, from that zip
   ansible.builtin.command:

@@ -416,6 +416,49 @@ class ArcCap(unittest.TestCase):
         self.assertEqual(task["ansible.builtin.assert"]["that"], ["(_arc_now.content | b64decode | trim) == (pve_host_zfs_arc_max_bytes | string)"])
 
 
+class CheckModeOnAFreshHost(unittest.TestCase):
+    """A check before the first converge: a directory the role creates is not there yet, and get_url (unlike copy and
+    template) fails in check mode on a missing directory. A download into one is skipped then, by that directory task's result."""
+    WRITERS = ("ansible.builtin.get_url",)
+
+    @staticmethod
+    def items(task, value):
+        """value for each loop item of task: {{ item }} and {{ item.<key> }} filled in."""
+        loop = task.get("loop") if isinstance(task.get("loop"), list) else [None]
+        for item in loop:
+            if isinstance(item, dict):
+                yield ITEM.sub(lambda m: str(item[m.group(1)]), value)
+            else:
+                yield value if item is None else value.replace("{{ item }}", str(item))
+
+    def test_a_download_into_a_directory_the_role_creates_is_skipped_while_that_directory_is_only_planned(self):
+        tasks = [(f.name, t) for f in sorted((ROLE / "tasks").glob("*.yml")) for t in yaml.safe_load(f.read_text())]
+        created = {}
+        for name, task in tasks:
+            args = task.get("ansible.builtin.file") or {}
+            if args.get("state") == "directory":
+                for path in self.items(task, args["path"]):
+                    created.setdefault(path, set()).add(task.get("register"))
+        self.assertIn("/var/cache/homelab", created)
+        checked = 0
+        for name, task in tasks:
+            for module in self.WRITERS:
+                args = task.get(module)
+                if not args:
+                    continue
+                for dest in self.items(task, args.get("dest") or args["path"]):
+                    parent = os.path.dirname(dest)
+                    if parent not in created:
+                        continue
+                    checked += 1
+                    with self.subTest(file=name, task=task["name"], dest=dest):
+                        when = str(task.get("when", ""))
+                        guards = [f"not (ansible_check_mode and {r} is changed)" for r in created[parent] if r]
+                        self.assertTrue("not ansible_check_mode" in when or any(g in when for g in guards),
+                                        f"runs in check mode though {parent} may not exist: when: {when!r}")
+        self.assertGreaterEqual(checked, 1)
+
+
 class KernelPin(unittest.TestCase):
     """The pin the role reads from `proxmox-boot-tool kernel list`, rendered by Ansible with the task's own vars."""
 
