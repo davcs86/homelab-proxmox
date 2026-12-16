@@ -13,7 +13,11 @@
     },
     "kind": {"enum": ["standalone", "cluster"]},
     "host": {
-      "description": "Standalone only: the node's tailnet machine (*.ts), the Proxmox node it is, and the host every run reaches.",
+      "description": "Standalone only: the node's tailnet machine (*.ts) and inventory hostname, the host every run reaches.",
+      "$ref": "#/$defs/name"
+    },
+    "node": {
+      "description": "Standalone only: the Proxmox node's own name (its hostname, /etc/pve/nodes/<node>) when it differs from host; default: host.",
       "$ref": "#/$defs/name"
     },
     "heartbeat": {"description": "Standalone only: the node's heartbeat.", "$ref": "#/$defs/heartbeat"},
@@ -109,6 +113,7 @@
         "required": ["members", "state_host"],
         "properties": {
           "host": {"$ref": "#/$defs/standalone_only"},
+          "node": {"$ref": "#/$defs/standalone_only"},
           "heartbeat": {"$ref": "#/$defs/standalone_only"},
           "guests": {"items": {"required": ["member"]}}
         }
