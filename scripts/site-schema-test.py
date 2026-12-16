@@ -85,6 +85,17 @@ class Schema(unittest.TestCase):
         del doc["heartbeat"]
         self.assert_fails(doc, "'heartbeat' is a required property")
 
+    def test_node_names_the_proxmox_node_of_a_standalone_site_only(self):
+        self.assertEqual([e.message for e in errors(example() | {"node": "pve01"})], [])
+        self.assert_fails(example() | {"node": "PVE 01"}, "node")
+        doc = example()
+        hb = doc.pop("heartbeat")
+        doc.pop("host")
+        doc |= {"kind": "cluster", "state_host": "pve-a", "members": [{"name": "pve-a", "heartbeat": hb}], "node": "pve01"}
+        for g in doc["guests"]:
+            g["member"] = "pve-a"
+        self.assert_fails(doc, "node")
+
     def test_an_unknown_key_fails_naming_it(self):
         for where in ("site", "guest", "heartbeat", "image", "template"):
             doc = example()

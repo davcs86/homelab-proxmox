@@ -374,3 +374,41 @@ run "lxc_host_path_volume_refused" {
 
   expect_failures = [proxmox_virtual_environment_container.guest]
 }
+
+run "node_name_from_node" {
+  command   = plan
+  state_key = "node-name"
+
+  variables {
+    site_file = "tests/fixtures/node-name.yml"
+    in_state  = ["app"]
+  }
+
+  override_resource {
+    target = proxmox_virtual_environment_container.guest
+  }
+
+  assert {
+    condition     = local.imports == { db = "pve01/101" }
+    error_message = "imports: ${jsonencode(local.imports)}"
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.guest["app"].node_name == "pve01"
+    error_message = "node_name: ${proxmox_virtual_environment_vm.guest["app"].node_name}"
+  }
+}
+
+run "node_defaults_to_host" {
+  command   = plan
+  state_key = "node-default"
+
+  variables {
+    in_state = ["db", "app"]
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.guest["app"].node_name == "pve" && proxmox_virtual_environment_container.guest["db"].node_name == "pve"
+    error_message = "node_name: ${proxmox_virtual_environment_vm.guest["app"].node_name}"
+  }
+}
