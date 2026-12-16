@@ -46,10 +46,12 @@ into the new guest from its node (user `deploy`, the tailnet join with the key o
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 
-A site's own jobs take `site` and run in its environment `proxmox-<site>` (the owner's approval each run; `NODE_SSH_KEY`,
-`SOPS_AGE_SSH_PRIVATE_KEY`), joined to the tailnet as `tag:ci-<site>`: `home-proxmox-plan.yml` (what an apply would do),
-`home-proxmox-apply.yml` (retire, a gated plan, the apply of that plan; `target_guest` and `first_contact` for add-guest),
-`home-proxmox-host.yml` (`mode` `check` or `converge`) and `home-proxmox-upgrade.yml` (the host's packages; `kernel`).
+A site's own jobs take `site` and run in its environment `proxmox-<site>` (it scopes `NODE_SSH_KEY` and
+`SOPS_AGE_SSH_PRIVATE_KEY`; its approval is not relied on), joined to the tailnet as `tag:ci-<site>`:
+`home-proxmox-plan.yml` (what an apply would do), `home-proxmox-apply.yml` (two runs: without `plan_sha256`, retire and a
+gated plan whose SHA-256 the summary names; with it typed, the apply of that plan; `target_guest` and `first_contact` for
+add-guest), `home-proxmox-host.yml` (`mode` `check` or `converge`; a converge needs `confirm`, the site's name) and
+`home-proxmox-upgrade.yml` (the host's packages; `confirm`, `kernel`).
 A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md`. First builds:
 `docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
 

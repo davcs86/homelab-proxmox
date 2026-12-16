@@ -22,6 +22,10 @@ on:
         description: The platform commit the caller's platform workflows pin (full SHA)
         type: string
         required: true
+      confirm:
+        description: The site's name, typed
+        type: string
+        required: true
       kernel:
         description: Empty, or the typed "upgrade kernel" to allow a kernel change
         type: string
@@ -31,7 +35,23 @@ permissions:
   contents: read
 
 jobs:
+  # No environment and no secret: without the site's name typed, an upgrade ends before an approval is asked or a secret is read.
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: An upgrade needs the site's name typed in confirm
+        env:
+          SITE: ${{ inputs.site }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          [ -n "$SITE" ] && [ "$CONFIRM" = "$SITE" ] || { echo "::error::confirm is not the site's name; nothing ran."; exit 1; }
+
   upgrade:
+    needs: confirm
     runs-on: ubuntu-24.04
     environment: proxmox-${{ inputs.site }}
     concurrency:

@@ -134,6 +134,11 @@ def render(a):
         if waiting:
             out += ["### Waiting for add-guest", "", "New in the site file; `proxmox-apply` never creates a guest: run `add-guest` for each.",
                     "", *[f"- `{n}`" for n in waiting], ""]
+    admitted = (text(a.admitted) or "").strip()
+    if re.fullmatch("[0-9a-f]{64}", admitted):
+        out += ["### To apply this plan", "", "Read the plan above. To apply exactly it, run this workflow again with the same inputs "
+                "and this `plan_sha256`:", "", f"`{admitted}`", "", "A later plan replaces it; the apply refuses any other plan, and "
+                "this plan at any other commit of this repository.", ""]
     removed = text(a.retired)
     if removed is not None:
         names = [x.split()[1] for x in removed.splitlines() if x.startswith("removed ")]
@@ -191,7 +196,7 @@ def main():
     r = sub.add_parser("render")
     for opt in ("site", "inventory", "title"):
         r.add_argument(f"--{opt}", required=True)
-    for opt in ("plan-text", "plan-json", "restart-notice", "retired", "apply-log", "root-only", "pending-dir", "host-keys-dir"):
+    for opt in ("plan-text", "plan-json", "restart-notice", "admitted", "retired", "apply-log", "root-only", "pending-dir", "host-keys-dir"):
         r.add_argument(f"--{opt}")
     a = p.parse_args()
     if a.cmd == "gate":

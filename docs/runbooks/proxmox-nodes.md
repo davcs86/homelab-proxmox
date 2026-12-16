@@ -2,8 +2,9 @@
 
 A site is one standalone Proxmox node or one cluster, described by `nodes/<site>.yml` in the config repository
 (`schemas/site.schema.json`; example: `examples/instance-home/nodes/example.yml`). Terraform creates and adopts its guests,
-Ansible (`pve_host`) configures its hosts, and every node-side job runs in the GitHub environment `proxmox-<site>`, behind
-the owner's approval. What stays manual is in this runbook.
+Ansible (`pve_host`) configures its hosts, and every node-side job runs in the GitHub environment `proxmox-<site>`, which
+scopes its secrets. GitHub does not enforce an environment's approval on a private repository, so nothing here relies on
+it: a change reaches a host only with a typed input ([What you type](#what-you-type)). What stays manual is in this runbook.
 
 `<site>` is the site's name and `<host>` a host's name: the site file's `host` (a cluster: a `members[].name`), which is
 also its tailnet name and its inventory name. Other values are the example instance's (`example.com`, so the tailnet is
@@ -26,6 +27,17 @@ for its **proxmox-host** caller, and so on).
 - **The running kernel is pinned** (`proxmox-boot-tool kernel list` shows it under "Pinned kernel"); `pve_host` checks
   this and fails otherwise.
 - **Change nothing on a host by hand while a `proxmox-<site>` job runs**: its closing fingerprint would latch your change.
+
+## What you type
+
+- **proxmox-apply is two runs.** The first, without `plan_sha256`, retires and plans: the plan passes the gate, is saved
+  on the Terraform host next to the state, and the summary ends with "To apply this plan" and its SHA-256. Read the
+  plan. The second run, with the same inputs and that SHA-256 in `plan_sha256`, applies exactly that file and nothing
+  else. It refuses a plan no run admitted, a plan with another hash, and a plan made at another commit of the config
+  repository; a later plan replaces the saved one, and Terraform itself refuses a plan once the state has moved. A
+  caller that runs it for one guest (`target_guest`, as add-guest does) is two runs the same way.
+- **proxmox-host `converge` and proxmox-upgrade** run only with the site's name typed in `confirm`; a first job with no
+  environment and no secret checks it. `mode: check` needs none.
 
 ## A new node
 
@@ -222,7 +234,8 @@ both private halves.
 
 ### 7. The first host runs
 
-**proxmox-host** (`home-proxmox-host.yml`: `site`, `mode`) with `mode: check`, then `converge`, then `converge` again:
+**proxmox-host** (`home-proxmox-host.yml`: `site`, `mode`; `confirm`: the site's name, for a converge) with `mode: check`,
+then `converge`, then `converge` again:
 the second converge reports `changed=0`, and each run's closing fingerprint step prints `root access unchanged`. `check`
 is the verify; it fails while the host's Tailscale is not the platform's pin, held, and up as `<host>` with `tag:<site>`,
 or while the running kernel is not the pinned one.
@@ -285,7 +298,8 @@ change in `.sops.yaml`: `sops updatekeys -y <file>` for every file under `secret
 
 ## Host upgrade
 
-**proxmox-upgrade** (`home-proxmox-upgrade.yml`: `site`, and `kernel`, empty or the typed `upgrade kernel`) runs
+**proxmox-upgrade** (`home-proxmox-upgrade.yml`: `site`, `confirm` (the site's name, typed), and `kernel`, empty or the
+typed `upgrade kernel`) runs
 `scripts/host-upgrade.sh` on each host in turn, as `homelab`, through sudo, and stops at the first refusal or failure. It holds
 `/var/log/homelab/upgrade.lock`, then:
 
@@ -387,7 +401,7 @@ Terraform's state is `/var/lib/homelab/terraform/<site>/terraform.tfstate` on th
 rebuilt, not restored.
 
 1. On that host, a corrupt state moves aside: `mv /var/lib/homelab/terraform/<site>/terraform.tfstate{,.lost}` and
-   `rm -f /var/lib/homelab/terraform/<site>/plan.tfplan`. A lost dataset comes back with **proxmox-host** `converge`.
+   `rm -f /var/lib/homelab/terraform/<site>/plan.tfplan /var/lib/homelab/terraform/<site>/plan.gated`. A lost dataset comes back with **proxmox-host** `converge`.
 2. A PR marking every guest that is not `retired` or unmanaged `adopted: true`: a guest neither adopted nor in the state
    is left out of every plan as waiting for add-guest.
 3. **proxmox-apply**: adoption as in [Guests](#guests) (imports only, `root_only` matching, then "No changes" from

@@ -26,6 +26,10 @@ on:
         description: check or converge
         type: string
         default: check
+      confirm:
+        description: For mode converge, the site's name, typed; a check needs none
+        type: string
+        default: ""
       rotate_token:
         description: Delete and re-create terraform@pve's API token
         type: boolean
@@ -43,7 +47,25 @@ permissions:
   contents: read
 
 jobs:
+  # No environment and no secret: without the site's name typed, a converge ends before an approval is asked or a secret is read.
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: A converge needs the site's name typed in confirm
+        env:
+          MODE: ${{ inputs.mode }}
+          SITE: ${{ inputs.site }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$MODE" = check ]; then exit 0; fi
+          [ -n "$SITE" ] && [ "$CONFIRM" = "$SITE" ] || { echo "::error::confirm is not the site's name; nothing ran."; exit 1; }
+
   run:
+    needs: confirm
     runs-on: ubuntu-24.04
     environment: proxmox-${{ inputs.site }}
     concurrency:

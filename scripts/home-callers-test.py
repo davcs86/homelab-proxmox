@@ -375,7 +375,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
                          {"instance_path": ("string", False, "."), "site": ("string", True, None),
                           "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
-                          "kernel": ("string", False, "")})
+                          "confirm": ("string", True, None), "kernel": ("string", False, "")})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", self.doc)
 

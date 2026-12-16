@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# tf-run.sh <site> plan [--target <guest>] [--temp] | apply <plan sha256> | retire | state-list, on the runner: Terraform
-# as root on the site's Terraform host (host, or a cluster's state_host) over SSH as homelab. Variables on stdin (plan)
-# reach the host only in a 0600 file it removes on exit; --temp plans as retire then plan would, on a copy of the state.
+# tf-run.sh <site> plan [--target <guest>] [--temp] | admit <plan sha256> <commit> | apply <plan sha256> <commit> | retire |
+# state-list, on the runner: Terraform as root on the site's Terraform host (host, or a cluster's state_host) over SSH as
+# homelab. Variables on stdin (plan) reach the host only in a 0600 file it removes on exit; --temp plans as retire then
+# plan would, on a copy of the state. apply applies only the saved plan a run admitted, at that run's caller commit.
 # Needs PLATFORM_INSTANCE_DIR, TF_RUN_ADDRESSES ({host: address}) and TF_RUN_OUT.
 set -euo pipefail
 
@@ -12,7 +13,10 @@ CA=/etc/pve/pve-root-ca.pem
 LXC=proxmox_virtual_environment_container
 VM=proxmox_virtual_environment_vm
 
-usage() { echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] | apply <plan sha256> | retire | state-list" >&2; exit 2; }
+usage() {
+  echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] | admit|apply <plan sha256> <commit> | retire | state-list" >&2
+  exit 2
+}
 
 # ---- On the host, as root: $1 is the unpacked bundle; stdout is a tar of the outputs (log, rc and the command's files).
 NAME='^[a-z0-9][a-z0-9-]*$'
@@ -80,7 +84,7 @@ body() {
       fi
       list="[$(names <<< "$all" | sed 's/.*/"&"/' | paste -sd, -)]"
       planfile="$state/plan.tfplan"
-      if [ -n "$temp" ]; then planfile="$(mktemp "$state/plan-XXXXXX.tfplan")"; else rm -f "$planfile"; fi
+      if [ -n "$temp" ]; then planfile="$(mktemp "$state/plan-XXXXXX.tfplan")"; else rm -f "$planfile" "$state/plan.gated"; fi
       local args=(-input=false -no-color -out="$planfile" -var "site_file=site.yml" -var "in_state=$list")
       [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.$block[\"$target\"]")
       [ ! -f vars.json ] || args+=(-var-file=vars.json)
@@ -91,14 +95,22 @@ body() {
       sha256sum < "$planfile" | cut -d' ' -f1 > "$out/plan.sha256"
       [ -z "$temp" ] || rm -f "$planfile"
       ;;
-    apply)
+    admit)
       [ -f "$state/plan.tfplan" ] || fail "no saved plan: the plan job writes it"
-      [ "$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)" = "$1" ] \
-        || fail "the saved plan is not the one this run's plan job gated: nothing applied"
+      [ "$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)" = "$1" ] || fail "the saved plan is not the one this run gated: nothing admitted"
+      (umask 077 && printf '%s %s\n' "$1" "$2" > "$state/plan.gated") || fail "the admission was not written"
+      echo "admitted for an apply run: the plan $1, at the caller's commit $2"
+      ;;
+    apply)
+      [ -f "$state/plan.tfplan" ] || fail "no saved plan: a run without plan_sha256 plans, gates and saves one"
+      [ "$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)" = "$1" ] || fail "the saved plan is not the one named: nothing applied"
+      [ -f "$state/plan.gated" ] || fail "the saved plan passed no gate: nothing applied"
+      [ "$(cat "$state/plan.gated")" = "$1 $2" ] \
+        || fail "the saved plan was admitted at another commit of the caller than this run's: nothing applied; plan again"
       snapshot apply
       local rc=0
       SSL_CERT_FILE="$CA" terraform apply -input=false -no-color "$state/plan.tfplan" || rc=$?
-      rm -f "$state/plan.tfplan"
+      rm -f "$state/plan.tfplan" "$state/plan.gated"
       [ "$rc" -eq 0 ] || fail "terraform apply failed (exit $rc)"
       ;;
     retire)
@@ -197,9 +209,9 @@ print('$LXC' if x['kind'] == 'lxc' else '$VM', 'disposable' if 'state' in x else
       esac
     done
     ;;
-  apply)
-    { [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9a-f]{64}$ ]]; } || usage
-    remote_args=("$1")
+  admit | apply)
+    { [ "$#" -eq 2 ] && [[ "$1" =~ ^[0-9a-f]{64}$ ]] && [[ "$2" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || usage
+    remote_args=("$1" "$2")
     ;;
   state-list) [ "$#" -eq 0 ] || usage ;;
   retire)
