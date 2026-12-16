@@ -11,6 +11,7 @@ locals {
       adopted          = try(g.adopted, false)
       retired          = try(g.retired, false)
       unmanaged_reason = try(g.unmanaged_reason, null)
+      state            = try(g.state, null)
       template         = try(g.template, null)
       cores            = try(g.cores, null)
       memory           = try(g.memory, null)
@@ -25,12 +26,17 @@ locals {
 
   managed = {
     for n, g in local.guests : n => g
-    if !g.retired && g.unmanaged_reason == null && (g.adopted || contains(var.in_state, n) || n == var.target_guest)
+    if !g.retired && g.unmanaged_reason == null && g.state != "down" && (g.adopted || contains(var.in_state, n) || n == var.target_guest)
   }
+
+  # A guest with state lives in the disposable resources, the only ones Terraform may destroy; state: down takes it out.
+  protected  = { for n, g in local.managed : n => g if g.state == null }
+  disposable = { for n, g in local.managed : n => g if g.state != null }
+  down       = sort([for n, g in local.guests : n if g.state == "down"])
 
   waiting = sort([
     for n, g in local.guests : n
-    if !g.retired && g.unmanaged_reason == null && !g.adopted && !contains(var.in_state, n) && n != var.target_guest
+    if !g.retired && g.unmanaged_reason == null && g.state != "down" && !g.adopted && !contains(var.in_state, n) && n != var.target_guest
   ])
 
   # A standalone node may be named apart from its tailnet machine (site.node); a cluster member's name is its node name.

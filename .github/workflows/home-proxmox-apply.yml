@@ -304,13 +304,15 @@ jobs:
           echo "sha256=$(cat "$TF_RUN_OUT/plan.sha256")" >> "$GITHUB_OUTPUT"
       - name: Guests the plan updates in place, and whether each restarts
         run: python3 ../home/scripts/restart-notice.py "$RUNNER_TEMP/tf-plan/plan.json" > "$RUNNER_TEMP/restart-notice.md"
-      - name: The gate (an importing plan only imports; a targeted one only creates its guest)
+      - name: The gate (an importing plan only imports; a targeted one only creates its guest; only a guest set down is destroyed)
         env:
+          SITE: ${{ inputs.site }}
           TARGET: ${{ inputs.target_guest }}
         run: |
           target=(); [ -z "$TARGET" ] || target=(--target "$TARGET")
           rc=0
-          python3 ../home/scripts/summary.py gate "$RUNNER_TEMP/tf-plan/plan.json" "${target[@]}" > "$RUNNER_TEMP/gate.txt" 2>&1 || rc=$?
+          python3 ../home/scripts/summary.py gate "$RUNNER_TEMP/tf-plan/plan.json" --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "${target[@]}" \
+            > "$RUNNER_TEMP/gate.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/gate.txt" >> "$RUNNER_TEMP/job.log" 2>&1
           exit "$rc"
       - name: Each guest the plan imports already holds its root-only settings (root-only.sh --check on its node)
@@ -509,6 +511,25 @@ jobs:
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-apply
         run: bash ../home/scripts/tf-run.sh "$SITE" apply "$PLAN" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+      - name: First contact is forgotten for each guest set down (its marker, on every host); set up again, add-guest restarts it
+        if: inputs.target_guest == ''
+        env:
+          SITE: ${{ inputs.site }}
+          HOSTS: ${{ steps.site.outputs.hosts }}
+        run: |
+          {
+          python3 ../home/scripts/summary.py down --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" > "$RUNNER_TEMP/down.txt"
+          while read -r g vmid <&3; do
+            [[ "$g" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "down.txt names a guest that is not plain"; exit 1; }
+            [[ "$vmid" =~ ^[0-9]+$ ]] || { echo "down.txt holds a vmid that is not plain"; exit 1; }
+            for h in $HOSTS; do
+              ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
+                "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" \
+                "sudo rm -f /var/lib/homelab/first-contact/$g.$vmid.done" < /dev/null
+            done
+            echo "first contact forgotten: $g"
+          done 3< "$RUNNER_TEMP/down.txt"
+          } >> "$RUNNER_TEMP/job.log" 2>&1
       - name: Root-only settings on each managed guest (or the target), on its node; added only, never restarted
         env:
           SITE: ${{ inputs.site }}

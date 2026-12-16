@@ -127,6 +127,7 @@
     "arc_max_mib": {"type": "integer", "minimum": 64},
     "cluster_only": {"not": {"description": "a key of a cluster site only"}},
     "standalone_only": {"not": {"description": "a key of a standalone site only"}},
+    "stateless_only": {"not": {"description": "a key of a guest without state only"}},
     "lxc_only": {"not": {"description": "a key of an LXC guest only"}},
     "vm_only": {"not": {"description": "a key of a VM guest only"}},
     "unmanaged_or_retired": {
@@ -265,6 +266,10 @@
         "adopted": {"description": "An existing guest, brought in by import.", "type": "boolean", "default": false},
         "configure": {"description": "false: Terraform only, in no inventory group.", "type": "boolean", "default": true},
         "retired": {"description": "Terraform forgets it; the guest keeps running.", "type": "boolean", "default": false},
+        "state": {
+          "description": "Only on a guest Terraform creates. up: add-guest creates it; down: the next apply destroys it and its disks, and up creates it anew. A guest without state is never destroyed.",
+          "enum": ["up", "down"]
+        },
         "secrets": {
           "description": "shared: production's secrets and deploy key; node: its own file under secrets/nodes/<site>/guests/ and the node's key.",
           "enum": ["shared", "node"],
@@ -324,6 +329,11 @@
         }
       },
       "allOf": [
+        {
+          "description": "state is of a guest Terraform creates: never with adopted, retired or unmanaged_reason.",
+          "if": {"required": ["state"]},
+          "then": {"properties": {"adopted": {"const": false}, "retired": {"const": false}, "unmanaged_reason": {"$ref": "#/$defs/stateless_only"}}}
+        },
         {
           "description": "A guest Terraform creates (not adopted, retired or unmanaged) names its template and its whole shape.",
           "if": {"$ref": "#/$defs/created"},

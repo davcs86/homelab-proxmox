@@ -35,7 +35,7 @@ listing() {
 }
 
 names() {
-  sed -n "s/^\($LXC\|$VM\)\.guest\[\"\([^\"]*\)\"\]\$/\2/p"
+  sed -n "s/^\($LXC\|$VM\)\.\(guest\|disposable\)\[\"\([^\"]*\)\"\]\$/\3/p"
 }
 
 body() {
@@ -55,10 +55,10 @@ body() {
   local all a g
   case "$cmd" in
     plan)
-      local target="" type="" temp="" forget=() list planfile
+      local target="" type="" block="" temp="" forget=() list planfile
       while [ "$#" -gt 0 ]; do
         case "$1" in
-          --target) target="$2" type="$3"; shift 3 ;;
+          --target) target="$2" type="$3" block="$4"; shift 4 ;;
           --temp) temp=1; shift ;;
           --forget) forget+=("$2"); shift 2 ;;
           *) fail "unknown plan option $1" ;;
@@ -82,7 +82,7 @@ body() {
       planfile="$state/plan.tfplan"
       if [ -n "$temp" ]; then planfile="$(mktemp "$state/plan-XXXXXX.tfplan")"; else rm -f "$planfile"; fi
       local args=(-input=false -no-color -out="$planfile" -var "site_file=site.yml" -var "in_state=$list")
-      [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.guest[\"$target\"]")
+      [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.$block[\"$target\"]")
       [ ! -f vars.json ] || args+=(-var-file=vars.json)
       SSL_CERT_FILE="$CA" terraform plan "${args[@]}" || { rm -f "$planfile"; fail "terraform plan failed: no plan saved"; }
       terraform show -no-color "$planfile" > "$out/plan.txt" || { rm -f "$planfile"; fail "terraform show failed: no plan saved"; }
@@ -182,8 +182,10 @@ case "$cmd" in
           [[ "${2:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
           type="$(query "x = g.get(sys.argv[2]) or sys.exit(sys.argv[2] + ' is not a guest of the site'); \
 (x.get('retired') or 'unmanaged_reason' in x) and sys.exit(sys.argv[2] + ' is retired or unmanaged'); \
-print('$LXC' if x['kind'] == 'lxc' else '$VM')" "$2")"
-          remote_args+=(--target "$2" "$type")
+x.get('state') == 'down' and sys.exit(sys.argv[2] + ' is set down (state: down)'); \
+print('$LXC' if x['kind'] == 'lxc' else '$VM', 'disposable' if 'state' in x else 'guest')" "$2")"
+          # shellcheck disable=SC2086  # two words: the resource type and its block
+          remote_args+=(--target "$2" $type)
           shift 2
           ;;
         --temp)

@@ -130,10 +130,13 @@ jobs:
         run: bash ../home/scripts/tf-run.sh "$SITE" plan --temp < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
       - name: Guests the plan updates in place, and whether each restarts
         run: python3 ../home/scripts/restart-notice.py "$RUNNER_TEMP/tf-plan/plan.json" > "$RUNNER_TEMP/restart-notice.md"
-      - name: The gate (an importing plan only imports)
+      - name: The gate (an importing plan only imports; a destroy only of a guest set down)
+        env:
+          SITE: ${{ inputs.site }}
         run: |
           rc=0
-          python3 ../home/scripts/summary.py gate "$RUNNER_TEMP/tf-plan/plan.json" > "$RUNNER_TEMP/gate.txt" 2>&1 || rc=$?
+          python3 ../home/scripts/summary.py gate "$RUNNER_TEMP/tf-plan/plan.json" --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
+            > "$RUNNER_TEMP/gate.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/gate.txt" >> "$RUNNER_TEMP/job.log" 2>&1
           exit "$rc"
       - name: Each guest the plan imports already holds its root-only settings (root-only.sh --check on its node)
