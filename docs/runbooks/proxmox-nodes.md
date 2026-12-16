@@ -257,6 +257,14 @@ or while the running kernel is not the pinned one.
   it. The guest keeps running; deleting it is yours, in Proxmox. When you delete it, also delete
   `/var/lib/homelab/first-contact/<guest>.<vmid>.done` on its node: a guest later re-added with the same name and vmid
   would otherwise skip first contact's restart. A later PR removes the entry.
+- **A guest set up or down (`state`):** only on a guest Terraform creates (never with `adopted`, `retired` or
+  `unmanaged_reason`), and from its first entry: such a guest lives in Terraform's `disposable` resources, the only ones
+  without `prevent_destroy`. `state: up` is a new guest like any other: **add-guest** creates it. `state: down`, merged,
+  then **proxmox-apply**: the plan's summary lists it under "Destroys", the gate admits a destroy of no other guest, and
+  the apply destroys it **with its disks**, then forgets its first contact on every host. Afterwards remove its tailnet
+  node (**node-admin → remove-device**). `state: up` again, merged, then **add-guest**: a new guest from its template,
+  with nothing of the old one. A guest without `state` is never destroyed, and `state` added to one already created
+  fails the plan (`prevent_destroy`): Terraform has no route from a protected guest to a destroy.
 - **`secrets: node`** guests run in `proxmox-<site>` with `NODE_SSH_KEY`, from `secrets/nodes/<site>/guests/<guest>.sops.yaml`
   ([Node-scoped secrets](#node-scoped-secrets)); `tag:ci-<site>` needs a `tcp:22` grant to its tag.
 

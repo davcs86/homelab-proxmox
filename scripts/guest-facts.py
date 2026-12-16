@@ -130,6 +130,8 @@ def main():
         refuse(f"{name} is retired")
     if "unmanaged_reason" in guest:
         refuse(f"{name} is unmanaged ({guest['unmanaged_reason']!s:.80})")
+    if guest.get("state") == "down":
+        refuse(f"{name} is set down (state: down): set it up first")
     configure = guest.get("configure", True) is not False
     if first_contact and not configure:
         refuse(f"{name} is configure: false: Terraform only, no first contact")

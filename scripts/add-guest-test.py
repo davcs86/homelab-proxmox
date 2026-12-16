@@ -335,6 +335,13 @@ def fixture_instance(tmp):
     return inst, f"{two(node)},{two(owner)}"
 
 
+def set_state(inst, guest, state):
+    site_file = inst / "nodes/example.yml"
+    site = yaml.safe_load(site_file.read_text())
+    next(g for g in site["guests"] if g["name"] == guest)["state"] = state
+    site_file.write_text(yaml.safe_dump(site, sort_keys=False))
+
+
 def facts(inst, guest, site="example", *flags):
     r = subprocess.run([sys.executable, str(FACTS), *flags, str(inst), site, guest], env=child_env({}), capture_output=True,
                        text=True, check=False)
@@ -386,6 +393,46 @@ class GuestFacts(unittest.TestCase):
                     self.assertNotEqual(r.returncode, 0)
                     self.assertEqual(r.stdout, "", "nothing reaches the job's outputs")
                     self.assertIn(why, r.stderr)
+
+    def test_guest_facts_refuses_down(self):
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            for state, refused in (("down", True), ("up", False)):
+                set_state(inst, "vault", state)
+                for flags in ((), ("--first-contact",)):
+                    with self.subTest(state=state, flags=flags):
+                        r, _ = facts(inst, "vault", "example", *flags)
+                        self.assertEqual(r.returncode != 0, refused, r.stderr)
+                        if refused:
+                            self.assertEqual(r.stdout, "", "nothing reaches the job's outputs")
+                            self.assertIn("state: down", r.stderr)
+
+    def test_marker_removed_after_destroy(self):
+        """After the apply, home-proxmox-apply.yml forgets the first contact of each guest set down, on every host of the site."""
+        steps = yaml.safe_load((WF / "home-proxmox-apply.yml").read_text())["jobs"]["apply"]["steps"]
+        (step,) = [s for s in steps if "summary.py down" in s.get("run", "")]
+        applied = next(i for i, s in enumerate(steps) if 'tf-run.sh "$SITE" apply' in s.get("run", ""))
+        self.assertGreater(steps.index(step), applied)
+        self.assertEqual(step.get("if"), "inputs.target_guest == ''")
+        with tempfile.TemporaryDirectory() as d:
+            inst, _ = fixture_instance(d)
+            set_state(inst, "vault", "down")
+            ws = Path(d)
+            (ws / "platform").mkdir()
+            (ws / "home").symlink_to(ROOT)
+            (ws / "bin").mkdir()
+            (ws / "bin/ssh").write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$WS/ssh.log"\n')
+            (ws / "bin/ssh").chmod(0o755)
+            (ws / "rt").mkdir()
+            (ws / "rt/addresses.json").write_text('{"pve": "100.64.0.20", "pve-b": "100.64.0.21"}')
+            env = {"WS": str(ws), "SITE": "example", "HOSTS": "pve pve-b", "RUNNER_TEMP": str(ws / "rt"),
+                   "PLATFORM_INSTANCE_DIR": str(inst), "PATH": f"{ws / 'bin'}:{caller_path()}"}
+            r = bash(step["run"], env, ws / "platform")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = (ws / "ssh.log").read_text().splitlines()
+            self.assertEqual(len(calls), 2, calls)
+            for call, address in zip(calls, ("100.64.0.20", "100.64.0.21")):
+                self.assertTrue(call.endswith(f"homelab@{address} sudo rm -f /var/lib/homelab/first-contact/vault.130.done"), call)
 
     def test_no_invented_tag_every_guest_names_its_own(self):
         with tempfile.TemporaryDirectory() as d:

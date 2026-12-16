@@ -37,6 +37,14 @@ cat >> "$work/inst/nodes/example.yml" <<'EOF'
     kind: lxc
     vmid: 122
     retired: true
+  - name: prod
+    kind: vm
+    vmid: 123
+    state: up
+  - name: parked
+    kind: lxc
+    vmid: 124
+    state: down
 EOF
 : > "$work/inst/inventory/known_hosts"
 echo '{"pve": "100.64.0.20"}' > "$work/addresses.json"
@@ -126,6 +134,19 @@ if grep -q 'terraform plan .*-var target_guest=new -target=proxmox_virtual_envir
 else fail "plan --target names the guest to the module and to -target" "$(grep 'terraform plan' "$TFLOG")"; fi
 if tf example plan --target nosuch < /dev/null > /dev/null 2>&1; then fail "plan --target of an unknown guest fails" "exit 0"
 else pass "plan --target of an unknown guest fails"; fi
+tf example plan --target prod < /dev/null > /dev/null
+if grep -q 'terraform plan .*-var target_guest=prod -target=proxmox_virtual_environment_vm.disposable\["prod"\]' "$TFLOG"; then
+  pass "plan --target of a guest with state names its disposable address"
+else fail "plan --target of a guest with state names its disposable address" "$(grep 'terraform plan' "$TFLOG")"; fi
+if tf example plan --target parked < /dev/null > /dev/null 2>&1; then fail "plan --target of a guest set down fails" "exit 0"
+elif grep -q 'terraform plan' "$TFLOG"; then fail "plan --target of a guest set down fails" "terraform plan ran"
+else pass "plan --target of a guest set down fails"; fi
+printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.disposable["prod"]' > "$STATE_LIST"
+tf example plan < /dev/null > /dev/null
+if grep -q 'terraform plan .*-var in_state=\["db","prod"\]' "$TFLOG" && [ "$(tf example state-list < /dev/null)" = "db
+prod" ]; then pass "a guest in a disposable resource is in the state"
+else fail "a guest in a disposable resource is in the state" "$(grep 'terraform plan' "$TFLOG")"; fi
+printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
 
 sha="$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)"
 other="$(printf other | sha256sum | cut -d' ' -f1)"

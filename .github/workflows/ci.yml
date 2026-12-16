@@ -149,6 +149,8 @@ jobs:
         run: terraform test
       - name: An adopted NIC's firewall flag is never planned (the real provider, offline, on a written state)
         run: python3 ../scripts/nic-firewall-test.py
+      - name: Only a guest set down is destroyed; a protected guest never is (the real provider, offline, on a written state)
+        run: python3 ../scripts/guest-destroy-test.py
 
   history-scan:
     runs-on: ubuntu-24.04

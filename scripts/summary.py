@@ -1,30 +1,44 @@
 #!/usr/bin/env python3
 """The Terraform jobs' helper on the runner; prints names, never a setting's value.
-  gate <plan.json> [--target <guest>]  an importing plan imports only (N to import, 0 to add, 0 to change, 0 to destroy);
-      with a target, the plan only creates it or changes nothing. Prints `import <guest>` per import; exits 1 with reasons.
+  gate <plan.json> [--site F] [--target <guest>]  an importing plan imports only (N to import, 0 to add, 0 to change,
+      0 to destroy); with a target, the plan only creates it or changes nothing; a destroy is admitted only of a guest the
+      site file sets down, at its disposable address. Prints `import <guest>`, `destroy <guest>`; exits 1 with reasons.
+  down --site F  `<guest> <vmid>` for each guest the site file sets down.
   missing-keys --site F --inventory D  adopted configured guests whose alias has no line in known_hosts(_guests).
   where --site F --resources R --addresses A <guest>...  `<guest> <kind> <vmid> <node> <address>` for each.
   render --site F --inventory D --title T [...]  the job summary in Markdown; a file given but absent is left out."""
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
 import yaml
 
 GUESTS = {"proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"}
+DESTROYED = re.compile(r'proxmox_virtual_environment_(?:container|vm)\.disposable\["([a-z0-9][a-z0-9-]*)"\]: Destruction complete.*')
 
 
 def load_json(path):
     return json.loads(Path(path).read_text())
 
 
-def gate(plan, target):
+def destroys(changes):
+    """The guests a plan's resource changes only delete, at a disposable address."""
+    return [rc.get("index") for rc in changes
+            if rc["change"]["actions"] == ["delete"] and rc["type"] in GUESTS and rc.get("name") == "disposable"]
+
+
+def gate(plan, target, down=()):
     problems, imports = [], []
     changes = plan.get("resource_changes") or []
+    gone = [n for n in destroys(changes) if n in down]
     for rc in changes:
         actions, addr = rc["change"]["actions"], rc["address"]
         importing = "importing" in rc["change"]
+        if "delete" in actions and not (actions == ["delete"] and rc["type"] in GUESTS and rc.get("name") == "disposable"
+                                        and rc.get("index") in down):
+            problems.append(f"{addr}: {'/'.join(actions)}; Terraform destroys only a guest whose entry says state: down")
         if target is not None:
             if importing:
                 problems.append(f"{addr}: an import in a targeted plan")
@@ -37,7 +51,7 @@ def gate(plan, target):
     if imports:
         problems += [f"{rc['address']}: {'/'.join(rc['change']['actions'])} in an importing plan; it must only import "
                      "(fix the site file, never apply)" for rc in changes if rc["change"]["actions"] != ["no-op"]]
-    return problems, imports
+    return problems, imports, gone
 
 
 def guests(site):
@@ -111,7 +125,12 @@ def render(a):
     if notice and notice.strip():
         out += [notice.rstrip(), ""]
     if a.plan_json and Path(a.plan_json).is_file():
-        waiting = (load_json(a.plan_json).get("planned_values", {}).get("outputs", {}).get("waiting") or {}).get("value") or []
+        shown = load_json(a.plan_json)
+        gone = destroys(shown.get("resource_changes") or [])
+        if gone:
+            out += ["### Destroys", "", "Set down in the site file (`state: down`); the apply destroys each with its disks. "
+                    "Then remove its tailnet node with `node-admin` `remove-device`.", "", *[f"- `{n}`" for n in gone], ""]
+        waiting = (shown.get("planned_values", {}).get("outputs", {}).get("waiting") or {}).get("value") or []
         if waiting:
             out += ["### Waiting for add-guest", "", "New in the site file; `proxmox-apply` never creates a guest: run `add-guest` for each.",
                     "", *[f"- `{n}`" for n in waiting], ""]
@@ -123,6 +142,10 @@ def render(a):
     if applied is not None:
         result = [x for x in applied.splitlines() if x.startswith(("Apply complete!", "Error:"))]
         out += ["### Apply", "", f"`{result[-1].strip()}`" if result else "No apply result line: see the job log.", ""]
+        gone = [m.group(1) for m in map(DESTROYED.fullmatch, applied.splitlines()) if m]
+        if gone:
+            out += ["### Destroyed", "", "Set down in the site file; remove each one's tailnet node with `node-admin` `remove-device`.",
+                    "", *[f"- `{n}`" for n in gone], ""]
     pending = {}
     for line in (text(a.root_only) or "").splitlines():
         if line.startswith("pending-restart "):
@@ -153,7 +176,10 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("gate")
     g.add_argument("plan")
+    g.add_argument("--site")
     g.add_argument("--target")
+    d = sub.add_parser("down")
+    d.add_argument("--site", required=True)
     m = sub.add_parser("missing-keys")
     m.add_argument("--site", required=True)
     m.add_argument("--inventory", required=True)
@@ -170,14 +196,17 @@ def main():
     a = p.parse_args()
     if a.cmd == "gate":
         try:
-            problems, imports = gate(load_json(a.plan), a.target)
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            sys.exit(f"the plan is unreadable ({type(e).__name__}); nothing passes")
+            down = {g["name"] for g in guests(a.site) if g.get("state") == "down"} if a.site else set()
+            problems, imports, gone = gate(load_json(a.plan), a.target, down)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as e:
+            sys.exit(f"the plan or the site file is unreadable ({type(e).__name__}); nothing passes")
         for x in problems:
             print(x, file=sys.stderr)
         if problems:
             sys.exit(1)
-        print("".join(f"import {n}\n" for n in imports), end="")
+        print("".join([f"import {n}\n" for n in imports] + [f"destroy {n}\n" for n in gone]), end="")
+    elif a.cmd == "down":
+        print("".join(f"{g['name']} {g['vmid']}\n" for g in guests(a.site) if g.get("state") == "down"), end="")
     elif a.cmd == "missing-keys":
         print("".join(f"{g['name']} {g['kind']} {g['vmid']}\n" for g in missing_keys(a.site, a.inventory)), end="")
     elif a.cmd == "where":

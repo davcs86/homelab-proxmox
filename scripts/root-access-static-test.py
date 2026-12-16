@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Root access on a Proxmox host is never changed by this repository's automation (spec 5.6, statically); it fails closed.
 Terraform: only *.tf, the lock file, tests/*.tftest.hcl and their tests/fixtures/*.yml; parsed with python-hcl2; only
-the allowed top-level blocks, the two guest resources (each with prevent_destroy, only the nested blocks they use, no
+the allowed top-level blocks, the guest resources (each with prevent_destroy but `disposable`, which is over
+local.disposable and otherwise its file's `guest`; only the nested blocks they use, no
 provisioner, connection, hookscript or bind mount, no firewall but the NIC firewall flags in ignore_changes), a provider
 with only its endpoint, no module or data block, the lock at pins.yml's provider version, nothing under .terraform in
 git. Roles, playbooks, templates and workflows: no protected path (normalised; ~ is root's home under Ansible), no root
@@ -152,10 +153,25 @@ def check_guest_blocks(rel, name, blocks, allowed, out):
             out.append(f"{rel}: {name} has a {named(c.kind, c.labels)} block; the guest resources use only {', '.join(sorted(allowed))}")
 
 
-def check_guest(rel, b, out):
+def shape(b, top=True):
+    """A guest resource block without its name, its for_each and a true prevent_destroy: what guest and disposable share."""
+    attrs = {k: v for k, v in b.attrs.items()
+             if not (top and k == "for_each") and not (b.kind == "lifecycle" and k == "prevent_destroy" and v is True)}
+    return (b.kind, b.labels[:1] if top else b.labels, repr(sorted(attrs.items())), [shape(c, False) for c in b.blocks])
+
+
+def check_guest(rel, b, out, peers=()):
     rtype, name = b.labels[0], ".".join(b.labels)
     life = [c for c in b.blocks if c.kind == "lifecycle"]
-    if not any(c.attrs.get("prevent_destroy") is True for c in life):
+    protected = any(c.attrs.get("prevent_destroy") is True for c in life)
+    if b.labels[1] == "disposable":
+        # The one guest resource Terraform may destroy: the guests with state, and otherwise the protected block.
+        if not re.match(r"\$\{\s*\{\s*for\s+\w+\s*,\s*\w+\s+in\s+local\.disposable\s*:", str(b.attrs.get("for_each"))):
+            out.append(f"{rel}: resource {name}: its for_each is not over local.disposable")
+        twins = [p for p in peers if p.kind == "resource" and tuple(p.labels) == (rtype, "guest")]
+        if protected or len(twins) != 1 or shape(twins[0]) != shape(b):
+            out.append(f"{rel}: resource {name} is not {rtype}.guest of its file but for its for_each and prevent_destroy")
+    elif not protected:
         out.append(f"{rel}: resource {name} lacks lifecycle prevent_destroy = true")
     for c in life:
         out += [f"{rel}: {name}: lifecycle holds a {d.kind} block" for d in c.blocks if d.kind not in ("precondition", "postcondition")]
@@ -184,7 +200,7 @@ def check_tf_file(rel, text, out):
         elif b.kind == "resource" and (len(b.labels) != 2 or b.labels[0] not in GUEST_BLOCKS):
             out.append(f"{rel}: resource {(b.labels or ('',))[0]} is not a guest resource; Terraform owns guests only")
         elif b.kind == "resource":
-            check_guest(rel, b, out)
+            check_guest(rel, b, out, root.blocks)
             check_firewall(rel, b, out, b.labels[0])
             continue
         elif b.kind == "provider":
@@ -684,6 +700,9 @@ VM_OK = """resource "proxmox_virtual_environment_vm" "fixture" {
 }
 """
 LXC_OK = VM_OK.replace("proxmox_virtual_environment_vm", "proxmox_virtual_environment_container")
+OVER = 'for_each = { for n, g in local.%s : n => g if g.kind == "vm" }'
+VM_GUEST = VM_OK.replace('"fixture"', '"guest"') % (OVER % "protected")
+VM_DISPOSABLE = VM_OK.replace('"fixture"', '"disposable"').replace("    prevent_destroy = true\n", "")
 TASK = "---\n- name: Fixture\n  hosts: all\n  tasks:\n    - name: Fixture task\n%s"
 FLOW = "---\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - run: %s\n"
 
@@ -714,6 +733,12 @@ FORBIDDEN = {
                                      'locals {\n  b = <<EOT\n*/\nEOT\n}\n'), "proxmox_virtual_environment_firewall_options"),
     "test with a module": ({"terraform/tests/zz.tftest.hcl": 'run "x" {\n  module {\n    source = "./x"\n  }\n}\n'}, "a module block in a test"),
     # Terraform: blocks
+    "unprotected guest resource under another name": (tf(VM_GUEST + VM_DISPOSABLE.replace('"disposable"', '"spare"') % (OVER % "disposable")),
+                                                      "prevent_destroy"),
+    "disposable over another collection": (tf(VM_GUEST + VM_DISPOSABLE % (OVER % "managed")), "local.disposable"),
+    "disposable unlike guest": (tf(VM_GUEST + VM_DISPOSABLE % (OVER % "disposable" + "\n  started = false")), "but for"),
+    "disposable with no guest beside it": (tf(VM_DISPOSABLE % (OVER % "disposable")), "but for"),
+    "disposable that keeps prevent_destroy": (tf(VM_GUEST + VM_OK.replace('"fixture"', '"disposable"') % (OVER % "disposable")), "but for"),
     "resource without prevent_destroy": (tf('resource "proxmox_virtual_environment_vm" "x" {\n  node_name = "pve"\n}\n'), "prevent_destroy"),
     "prevent_destroy false": (tf(VM_OK.replace("prevent_destroy = true", "prevent_destroy = false") % ""), "prevent_destroy"),
     "unquoted labels guest without prevent_destroy": (tf("resource proxmox_virtual_environment_vm x {\n  node_name = \"pve\"\n}\n"),
@@ -962,6 +987,7 @@ FORBIDDEN = {
 
 # Shapes the host role and the workflows may use, each of which must pass: the contract Task 8 builds on.
 ALLOWED = {
+    "a disposable guest resource": tf(VM_GUEST + VM_DISPOSABLE % (OVER % "disposable")),
     "storage": sh("pvesh create /storage --storage x --type dir --path /srv/x --content images"),
     "storage by id": sh("pvesh set /storage/{{ item.storage }} --content images,rootdir"),
     "backup jobs": sh("pvesh create /cluster/backup --id pve-setup-guests --schedule 03:15 --storage x --vmid 101"),
