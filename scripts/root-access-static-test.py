@@ -684,6 +684,9 @@ VM_OK = """resource "proxmox_virtual_environment_vm" "fixture" {
 }
 """
 LXC_OK = VM_OK.replace("proxmox_virtual_environment_vm", "proxmox_virtual_environment_container")
+OVER = 'for_each = { for n, g in local.%s : n => g if g.kind == "vm" }'
+VM_GUEST = VM_OK.replace('"fixture"', '"guest"') % (OVER % "protected")
+VM_DISPOSABLE = VM_OK.replace('"fixture"', '"disposable"').replace("    prevent_destroy = true\n", "")
 TASK = "---\n- name: Fixture\n  hosts: all\n  tasks:\n    - name: Fixture task\n%s"
 FLOW = "---\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - run: %s\n"
 
@@ -714,6 +717,12 @@ FORBIDDEN = {
                                      'locals {\n  b = <<EOT\n*/\nEOT\n}\n'), "proxmox_virtual_environment_firewall_options"),
     "test with a module": ({"terraform/tests/zz.tftest.hcl": 'run "x" {\n  module {\n    source = "./x"\n  }\n}\n'}, "a module block in a test"),
     # Terraform: blocks
+    "unprotected guest resource under another name": (tf(VM_GUEST + VM_DISPOSABLE.replace('"disposable"', '"spare"') % (OVER % "disposable")),
+                                                      "prevent_destroy"),
+    "disposable over another collection": (tf(VM_GUEST + VM_DISPOSABLE % (OVER % "managed")), "local.disposable"),
+    "disposable unlike guest": (tf(VM_GUEST + VM_DISPOSABLE % (OVER % "disposable" + "\n  started = false")), "but for"),
+    "disposable with no guest beside it": (tf(VM_DISPOSABLE % (OVER % "disposable")), "but for"),
+    "disposable that keeps prevent_destroy": (tf(VM_GUEST + VM_OK.replace('"fixture"', '"disposable"') % (OVER % "disposable")), "but for"),
     "resource without prevent_destroy": (tf('resource "proxmox_virtual_environment_vm" "x" {\n  node_name = "pve"\n}\n'), "prevent_destroy"),
     "prevent_destroy false": (tf(VM_OK.replace("prevent_destroy = true", "prevent_destroy = false") % ""), "prevent_destroy"),
     "unquoted labels guest without prevent_destroy": (tf("resource proxmox_virtual_environment_vm x {\n  node_name = \"pve\"\n}\n"),
@@ -962,6 +971,7 @@ FORBIDDEN = {
 
 # Shapes the host role and the workflows may use, each of which must pass: the contract Task 8 builds on.
 ALLOWED = {
+    "a disposable guest resource": tf(VM_GUEST + VM_DISPOSABLE % (OVER % "disposable")),
     "storage": sh("pvesh create /storage --storage x --type dir --path /srv/x --content images"),
     "storage by id": sh("pvesh set /storage/{{ item.storage }} --content images,rootdir"),
     "backup jobs": sh("pvesh create /cluster/backup --id pve-setup-guests --schedule 03:15 --storage x --vmid 101"),

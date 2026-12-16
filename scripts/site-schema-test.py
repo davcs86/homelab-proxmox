@@ -116,6 +116,21 @@ class Schema(unittest.TestCase):
         del doc["members"][0]["arc_max_mib"]
         self.assert_fails(doc, "'arc_max_mib' is a required property")
 
+    def test_state_sets_a_guest_terraform_creates_up_or_down(self):
+        def created(**keys):
+            doc = example()
+            g = guest(doc, "app")
+            del g["adopted"]
+            g.update(keys)
+            return doc
+
+        for state in ("up", "down"):
+            self.assertEqual([e.message for e in errors(created(state=state))], [])
+        self.assert_fails(created(state="off"), "state")
+        for other in ({"adopted": True}, {"retired": True}, {"unmanaged_reason": "kept by hand"}):
+            with self.subTest(other=other):
+                self.assert_fails(created(state="down", **other), next(iter(other)))
+
     def test_an_unknown_key_fails_naming_it(self):
         for where in ("site", "guest", "heartbeat", "image", "template"):
             doc = example()

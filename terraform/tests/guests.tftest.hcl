@@ -412,3 +412,61 @@ run "node_defaults_to_host" {
     error_message = "node_name: ${proxmox_virtual_environment_vm.guest["app"].node_name}"
   }
 }
+
+run "up_waits_for_add_guest" {
+  command   = plan
+  state_key = "updown-new"
+
+  variables {
+    site_file = "tests/fixtures/updown.yml"
+  }
+
+  assert {
+    condition     = output.waiting == sort(["prod", "tmp", "web"]) && length(output.guests) == 0 && length(output.down) == 0
+    error_message = "waiting: ${jsonencode(output.waiting)}, down: ${jsonencode(output.down)}"
+  }
+}
+
+run "up_is_created_in_the_disposable_resources" {
+  command   = apply
+  state_key = "updown"
+
+  variables {
+    site_file = "tests/fixtures/updown.yml"
+    in_state  = ["prod", "tmp"]
+  }
+
+  assert {
+    condition = (
+      sort(keys(proxmox_virtual_environment_vm.disposable)) == sort(["prod"]) &&
+      sort(keys(proxmox_virtual_environment_container.disposable)) == sort(["tmp"]) &&
+      length(proxmox_virtual_environment_vm.guest) == 0 && length(proxmox_virtual_environment_container.guest) == 0
+    )
+    error_message = "managed: ${jsonencode(keys(output.guests))}"
+  }
+
+  assert {
+    condition     = output.waiting == sort(["web"]) && proxmox_virtual_environment_vm.disposable["prod"].clone[0].vm_id == 9000
+    error_message = "waiting: ${jsonencode(output.waiting)}"
+  }
+}
+
+run "down_destroys_only_disposable" {
+  command   = plan
+  state_key = "updown"
+
+  variables {
+    site_file = "tests/fixtures/updown-down.yml"
+    in_state  = ["prod", "tmp"]
+  }
+
+  assert {
+    condition     = length(proxmox_virtual_environment_vm.disposable) == 0 && length(proxmox_virtual_environment_container.disposable) == 0
+    error_message = "a guest set down is still an instance"
+  }
+
+  assert {
+    condition     = output.down == sort(["prod", "tmp"]) && output.waiting == sort(["web"]) && length(output.guests) == 0
+    error_message = "down: ${jsonencode(output.down)}, waiting: ${jsonencode(output.waiting)}"
+  }
+}

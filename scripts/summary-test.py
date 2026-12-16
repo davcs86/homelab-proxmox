@@ -19,11 +19,11 @@ LXC, VM = "proxmox_virtual_environment_container", "proxmox_virtual_environment_
 KEY = " ".join(yaml.safe_load(SITE.read_text())["ssh_public_key"].split()[:2])
 
 
-def change(name, actions, importing=False, kind=LXC):
+def change(name, actions, importing=False, kind=LXC, block="guest"):
     c = {"actions": actions, "before": {}, "after": {}}
     if importing:
         c["importing"] = {"id": f"pve/{name}"}
-    return {"address": f'{kind}.guest["{name}"]', "type": kind, "name": "guest", "index": name, "change": c}
+    return {"address": f'{kind}.{block}["{name}"]', "type": kind, "name": block, "index": name, "change": c}
 
 
 def plan(*changes, waiting=()):
@@ -93,6 +93,41 @@ class Gate(Base):
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertTrue(r.stderr)
 
+    def site_with(self, *more):
+        site = yaml.safe_load(SITE.read_text())
+        site["guests"] += list(more)
+        return self.write("site.yml", yaml.safe_dump(site))
+
+    def test_a_destroy_of_a_down_guest_is_admitted(self):
+        site = self.site_with({"name": "prod", "kind": "vm", "vmid": 130, "state": "down"})
+        r = self.gate(plan(change("prod", ["delete"], kind=VM, block="disposable"), change("db", ["update"])), "--site", site)
+        self.assertEqual((r.returncode, r.stdout), (0, "destroy prod\n"), r.stderr)
+
+    def test_any_other_destroy_fails(self):
+        site = self.site_with({"name": "prod", "kind": "vm", "vmid": 130, "state": "down"},
+                              {"name": "live", "kind": "vm", "vmid": 131, "state": "up"})
+        gone = change("prod", ["delete"], kind=VM, block="disposable")
+        other_type = {"address": 'terraform_data.disposable["prod"]', "type": "terraform_data", "name": "disposable", "index": "prod",
+                      "change": {"actions": ["delete"]}}
+        cases = {"a protected address": (plan(change("prod", ["delete"], kind=VM)), ["--site", site]),
+                 "a protected guest of the site": (plan(change("db", ["delete"])), ["--site", site]),
+                 "a guest set up": (plan(change("live", ["delete"], kind=VM, block="disposable")), ["--site", site]),
+                 "a replace": (plan(change("prod", ["delete", "create"], kind=VM, block="disposable")), ["--site", site]),
+                 "a replace, created first": (plan(change("prod", ["create", "delete"], kind=VM, block="disposable")), ["--site", site]),
+                 "a guest the site file does not hold": (plan(change("ghost", ["delete"], kind=VM, block="disposable")), ["--site", site]),
+                 "another resource type": (plan(other_type), ["--site", site]),
+                 "no site file": (plan(gone), []),
+                 "beside an import": (plan(change("db", ["no-op"], True), gone), ["--site", site]),
+                 "under a target": (plan(change("new", ["create"]), gone), ["--site", site, "--target", "new"])}
+        for name, (p, args) in cases.items():
+            with self.subTest(name):
+                r = self.gate(p, *args)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertNotIn("destroy ", r.stdout)
+                self.assertTrue(r.stderr)
+        r = self.gate(plan(change("live", ["delete"], kind=VM, block="disposable")), "--site", site)
+        self.assertIn("state: down", r.stderr)
+
     def test_an_unreadable_plan_fails(self):
         r = self.run_summary("gate", self.write("bad.json", "{"))
         self.assertNotEqual(r.returncode, 0)
@@ -140,6 +175,22 @@ class Render(Base):
         out = self.render("--host-keys-dir", str(keys))
         self.assertIn(f"`app-staging`: `{KEY} root@app-staging`", out)
         self.assertIn("`app`: not read", out)
+
+    def test_destroys_are_named(self):
+        p = plan(change("prod", ["delete"], kind=VM, block="disposable"), change("db", ["update"]))
+        out = self.render("--plan-json", self.write("plan.json", p))
+        section = out.split("### Destroys")[1].split("###")[0]
+        self.assertIn("`prod`", section)
+        self.assertIn("remove-device", section)
+        self.assertNotIn("`db`", section)
+        log = (f'{VM}.disposable["prod"]: Destroying... [id=130]\n{VM}.disposable["prod"]: Destruction complete after 2s\n\n'
+               "Apply complete! Resources: 0 added, 0 changed, 1 destroyed.\n")
+        section = self.render("--apply-log", self.write("apply.log", log)).split("### Destroyed")[1].split("###")[0]
+        self.assertIn("`prod`", section)
+        self.assertIn("remove-device", section)
+        for quiet in (self.render("--plan-json", self.write("plan.json", plan(change("db", ["update"])))),
+                      self.render("--apply-log", self.write("apply.log", "Apply complete! Resources: 0 added, 1 changed, 0 destroyed.\n"))):
+            self.assertNotIn("### Destroy", quiet)
 
     def test_retired_and_applied(self):
         out = self.render("--retired", self.write("removed.txt", "removed old-a\nremoved old-b\n"),

@@ -1,0 +1,82 @@
+---
+# Every value is invented. Guests Terraform creates: web has no state (protected); prod and tmp are set down.
+site: updown
+kind: standalone
+host: pve
+heartbeat:
+  endpoint: home_proxmox-heartbeat
+  pools: [rpool]
+  smart_devices: [/dev/nvme0]
+  interval: 60
+storage: []
+backup_jobs: []
+images:
+  - name: debian-13-standard_13.1-2_amd64.tar.zst
+    url: https://images.example.com/debian-13-standard_13.1-2_amd64.tar.zst
+    sha256: cf33d637273754925e11ba2dcf272d88f0ae1b324fb059d786851265c2d3fcec
+    content: vztmpl
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: web
+    kind: vm
+    vmid: 121
+    template: tpl-debian13
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 20
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+        ip: dhcp
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0
+  - name: prod
+    kind: vm
+    vmid: 130
+    state: down
+    template: tpl-debian13
+    cores: 2
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 20
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+        ip: dhcp
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0
+  - name: tmp
+    kind: lxc
+    vmid: 131
+    state: down
+    template: debian-13-standard_13.1-2_amd64.tar.zst
+    cores: 1
+    memory: 1024
+    disks:
+      - storage: local-zfs
+        size: 8
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: 192.0.2.20/24
+        gw: 192.0.2.1
+    root_only: [keyctl]
+    options:
+      unprivileged: true
+      swap: 256
