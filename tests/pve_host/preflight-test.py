@@ -80,7 +80,8 @@ def preflight(facts, host="pve", site_edit=None, resources=(), configs=None, tas
             {"name": "Reached", "ansible.builtin.debug": {"msg": REACHED}}]}]
         Path(d, "play.yml").write_text(yaml.safe_dump(play))
         r = subprocess.run(["ansible-playbook", *(["--check"] if check else []), "-i", str(instance / "inventory/hosts.yml"), "-i", "hosts.yml",
-                            "play.yml", "-e", f"pve_site=example instance_dir={instance}"], cwd=d,
+                            "play.yml", "-e", f"pve_site=example instance_dir={instance}",
+                            "-e", json.dumps({"proxmox_host_addresses": {host: "100.64.0.20"}})], cwd=d,  # as the workflow passes them
                            env=child_env({"ANSIBLE_ROLES_PATH": str(ROOT / "roles"), "ANSIBLE_LIBRARY": str(Path(d, "library")),
                                           "PATH": f"{bins}:{caller_path()}"}),
                            capture_output=True, text=True, check=False)

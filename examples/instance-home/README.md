@@ -8,13 +8,20 @@ home tags in the policy, the app sites, OIDC clients and SSO groups, `edge_monit
 CI runs the platform's home-bound suites on it, from a platform checkout beside this one, with
 `PLATFORM_EXTERNAL_EXAMPLE` naming this directory; the marker above is what lets the platform accept it.
 
-`nodes/example.yml` is a site file (`schemas/site.schema.json`), which compat-check and the home tests read. The node
-layout is not in the example yet: it holds no `proxmox_hosts` or `guests` group, `secrets/nodes/`, node rule in `.sops.yaml`
-or node tag, and the tests that need some of them add them to a copy. `docs/runbooks/proxmox-nodes.md` describes that
-layout for a real site.
+`nodes/example.yml` is a site file (`schemas/site.schema.json`), which compat-check and the home tests read. The example
+is in the node layout `docs/runbooks/proxmox-nodes.md` describes for a real site, as site `example` on host `pve`: the
+`proxmox_hosts` and `guests` groups, the node's two rules in `.sops.yaml`, `sops_owner_recipient`, `secrets/nodes/example/`,
+`tag:example` and `tag:ci-example` in the policy with their grants, and `scratch`, a guest set `state: up` that is
+`configure: false` (Terraform only). One part is left out: the heartbeat monitor has no `site`, so its token stays in
+`home.sops.yaml` and there is no `secrets/nodes/example/heartbeat.sops.yaml`, because the platform's `init-secrets-test.py`
+at `compat.yml`'s `ci_platform` runs on this example and expects no node-owned heartbeat in it.
 
 Every value is invented, as there. `secrets/` is encrypted to the platform's committed test key,
 `examples/instance/secrets/test-age-key.txt` in the platform (its `examples/instance/secrets/TEST-KEY.md`); this directory
-holds no private key. The platform's `scripts/example-secrets.py --home` regenerates its secrets when this directory sits
-at the platform's `examples/instance-home`. Keep its inventory in step with the platform's example: the only differences
-are the home entries.
+holds no private key. The platform's `scripts/example-secrets.py --home` regenerates its secrets, but for
+`secrets/nodes/example/`, when this directory sits at the platform's `examples/instance-home`. Keep its inventory in step
+with the platform's example: the only differences are the home entries.
+
+`secrets/nodes/example/` is encrypted to the owner's key (`sops_owner_recipient`, the first admin key) and the node's (the
+site file's `ssh_public_key`), public keys with no private half: nothing opens `ci-authkey.sops.yaml`, a fake key written
+with `sops encrypt`.

@@ -127,3 +127,21 @@ guests:
       ostype: l26
       serial0: socket
       vga: serial0
+  - name: scratch
+    kind: lxc
+    vmid: 140
+    state: up
+    configure: false
+    template: debian-13-standard_13.1-2_amd64.tar.zst
+    cores: 1
+    memory: 512
+    disks:
+      - storage: local-zfs
+        size: 8
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: dhcp
+    options:
+      unprivileged: true
+      swap: 0

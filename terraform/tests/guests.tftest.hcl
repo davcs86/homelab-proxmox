@@ -42,7 +42,7 @@ run "adopted_emits_import" {
   }
 
   assert {
-    condition     = length(output.waiting) == 0
+    condition     = output.waiting == sort(["scratch"])
     error_message = "waiting: ${jsonencode(output.waiting)}"
   }
 }
