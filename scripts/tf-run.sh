@@ -82,7 +82,7 @@ body() {
       planfile="$state/plan.tfplan"
       if [ -n "$temp" ]; then planfile="$(mktemp "$state/plan-XXXXXX.tfplan")"; else rm -f "$planfile"; fi
       local args=(-input=false -no-color -out="$planfile" -var "site_file=site.yml" -var "in_state=$list")
-      [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.$block[\"$target\"]")
+      [ -z "$target" ] || args+=(-var "target_guest=$target" "-target=$type.${block}[\"$target\"]")
       [ ! -f vars.json ] || args+=(-var-file=vars.json)
       SSL_CERT_FILE="$CA" terraform plan "${args[@]}" || { rm -f "$planfile"; fail "terraform plan failed: no plan saved"; }
       terraform show -no-color "$planfile" > "$out/plan.txt" || { rm -f "$planfile"; fail "terraform show failed: no plan saved"; }
@@ -184,8 +184,8 @@ case "$cmd" in
 (x.get('retired') or 'unmanaged_reason' in x) and sys.exit(sys.argv[2] + ' is retired or unmanaged'); \
 x.get('state') == 'down' and sys.exit(sys.argv[2] + ' is set down (state: down)'); \
 print('$LXC' if x['kind'] == 'lxc' else '$VM', 'disposable' if 'state' in x else 'guest')" "$2")"
-          # shellcheck disable=SC2086  # two words: the resource type and its block
-          remote_args+=(--target "$2" $type)
+          read -r -a address <<< "$type"  # two words: the resource type and its block
+          remote_args+=(--target "$2" "${address[@]}")
           shift 2
           ;;
         --temp)
