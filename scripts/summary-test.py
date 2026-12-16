@@ -192,6 +192,15 @@ class Render(Base):
                       self.render("--apply-log", self.write("apply.log", "Apply complete! Resources: 0 added, 1 changed, 0 destroyed.\n"))):
             self.assertNotIn("### Destroy", quiet)
 
+    def test_the_admitted_plan_names_its_hash_for_the_apply_run(self):
+        sha = "ab" * 32
+        out = self.render("--admitted", self.write("admitted.sha256", sha + "\n"))
+        section = out.split("### To apply this plan")[1]
+        self.assertIn(f"`{sha}`", section)
+        self.assertIn("plan_sha256", section)
+        for absent in (self.render("--admitted", str(self.d / "none")), self.render("--admitted", self.write("bad.sha256", "not a hash\n"))):
+            self.assertNotIn("To apply", absent)
+
     def test_retired_and_applied(self):
         out = self.render("--retired", self.write("removed.txt", "removed old-a\nremoved old-b\n"),
                           "--apply-log", self.write("apply.log", "x\nApply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.\n"))

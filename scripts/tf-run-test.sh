@@ -150,20 +150,42 @@ printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtu
 
 sha="$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)"
 other="$(printf other | sha256sum | cut -d' ' -f1)"
-if tf example apply "$other" < /dev/null > /dev/null 2>&1; then fail "apply of a plan other than the gated one fails" "exit 0"
-elif grep -q 'terraform apply\|zfs snapshot' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then
-  fail "apply of a plan other than the gated one fails" "$(cat "$TFLOG")"
-else pass "apply of a plan other than the gated one fails"; fi
-if tf example apply < /dev/null > /dev/null 2>&1; then fail "apply needs the plan's sha256" "exit 0"
-else pass "apply needs the plan's sha256"; fi
-out="$(tf example apply "$sha" < /dev/null)"
+commit=0123456789abcdef0123456789abcdef01234567
+moved=89abcdef0123456789abcdef0123456789abcdef01
+# refused <name> <apply's arguments>: the apply fails, nothing is snapshotted or applied, the saved plan stays.
+refused() {
+  local name="$1"; shift
+  if tf example apply "$@" < /dev/null > /dev/null 2>&1; then fail "$name" "exit 0"
+  elif grep -q 'terraform apply\|zfs snapshot' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then fail "$name" "$(cat "$TFLOG")"
+  else pass "$name"; fi
+}
+refused "apply of a saved plan no run admitted fails" "$sha" "$commit"
+if tf example admit "$other" "$commit" < /dev/null > /dev/null 2>&1; then fail "admit of another plan than the saved one fails" "exit 0"
+elif [ -e "$state/plan.gated" ]; then fail "admit of another plan than the saved one fails" "plan.gated written"
+else pass "admit of another plan than the saved one fails"; fi
+tf example admit "$sha" "$commit" < /dev/null > /dev/null
+if [ "$(cat "$state/plan.gated")" = "$sha $commit" ] && [ "$(stat -c %a "$state/plan.gated")" = 600 ]; then
+  pass "admit records the gated plan's sha256 and the caller's commit next to the state, 0600"
+else fail "admit records the gated plan's sha256 and the caller's commit next to the state, 0600" "$(ls -l "$state")"; fi
+refused "apply of a plan other than the gated one fails" "$other" "$commit"
+refused "apply at another commit of the caller than the plan's fails" "$sha" "$moved"
+if tf example apply "$sha" < /dev/null > /dev/null 2>&1 || tf example apply < /dev/null > /dev/null 2>&1; then
+  fail "apply needs the plan's sha256 and the caller's commit" "exit 0"
+else pass "apply needs the plan's sha256 and the caller's commit"; fi
+tf example plan < /dev/null > /dev/null
+if [ ! -e "$state/plan.gated" ]; then pass "a new plan withdraws the admission of the one before"
+else fail "a new plan withdraws the admission of the one before" "$(cat "$state/plan.gated")"; fi
+refused "apply of the new plan, not yet admitted, fails" "$sha" "$commit"
+tf example admit "$sha" "$commit" < /dev/null > /dev/null
+out="$(tf example apply "$sha" "$commit" < /dev/null)"
 snap="$(grep -n 'zfs snapshot rpool/homelab-terraform@tf-apply-example-' "$TFLOG" | cut -d: -f1)"
 apply="$(grep -n "terraform apply .*$state/plan.tfplan" "$TFLOG" | cut -d: -f1)"
-if [ -n "$snap" ] && [ -n "$apply" ] && [ "$snap" -lt "$apply" ] && [ ! -e "$state/plan.tfplan" ] && grep -q 'Apply complete' <<< "$out" \
+if [ -n "$snap" ] && [ -n "$apply" ] && [ "$snap" -lt "$apply" ] && [ ! -e "$state/plan.tfplan" ] && [ ! -e "$state/plan.gated" ] \
+  && grep -q 'Apply complete' <<< "$out" \
   && grep -q "terraform apply .*| ssl=$root/etc/pve/pve-root-ca.pem token=set" "$TFLOG"; then
-  pass "apply snapshots the state dataset, then applies the saved plan, then drops it"
-else fail "apply snapshots the state dataset, then applies the saved plan, then drops it" "$(cat "$TFLOG")"; fi
-if tf example apply "$sha" < /dev/null > /dev/null 2>&1; then fail "apply without a saved plan fails" "exit 0"
+  pass "apply snapshots the state dataset, then applies the saved plan, then drops it and its admission"
+else fail "apply snapshots the state dataset, then applies the saved plan, then drops it and its admission" "$(cat "$TFLOG")"; fi
+if tf example apply "$sha" "$commit" < /dev/null > /dev/null 2>&1; then fail "apply without a saved plan fails" "exit 0"
 elif grep -q 'terraform apply' "$TFLOG"; then fail "apply without a saved plan fails" "terraform apply ran"
 else pass "apply without a saved plan fails"; fi
 
@@ -195,7 +217,8 @@ else pass "a bad site or subcommand fails"; fi
 # Failures on the host: each stops the run, non-zero, before anything after it.
 tf example plan < /dev/null > /dev/null
 sha="$(sha256sum < "$state/plan.tfplan" | cut -d' ' -f1)"
-if FAIL_ZFS=1 tf example apply "$sha" < /dev/null > /dev/null 2>&1; then fail "a failed snapshot stops the apply" "exit 0"
+tf example admit "$sha" "$commit" < /dev/null > /dev/null
+if FAIL_ZFS=1 tf example apply "$sha" "$commit" < /dev/null > /dev/null 2>&1; then fail "a failed snapshot stops the apply" "exit 0"
 elif grep -q 'terraform apply' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then fail "a failed snapshot stops the apply" "$(cat "$TFLOG")"
 else pass "a failed snapshot stops the apply"; fi
 printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
