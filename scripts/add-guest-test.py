@@ -308,7 +308,8 @@ def first_contact_step():
 
 
 def fixture_instance(tmp):
-    """The example, plus what add-guest reads: a guests group, tags, a node rule in .sops.yaml and guests of every kind."""
+    """The example, plus guests of the kinds it lacks (vault: secrets: node, in the inventory with its tag) and db's tailnet
+    name; its recipients are the example's node rule's."""
     inst = Path(tmp, "inst")
     shutil.copytree(EXAMPLE, inst)
     site_file = inst / "nodes/example.yml"
@@ -320,17 +321,10 @@ def fixture_instance(tmp):
     site_file.write_text(yaml.safe_dump(site, sort_keys=False))
     hosts_file = inst / "inventory/hosts.yml"
     hosts = yaml.safe_load(hosts_file.read_text())
-    children = hosts["all"]["children"]
-    children["database"]["hosts"]["db"]["tailnet_host_tag"] = "tag:db"
-    children["guests"] = {"hosts": {"db": {}, "app": {}, "app-staging": {}, "vault": {"tailnet_host_tag": "tag:vault"}}}
+    hosts["all"]["children"]["guests"]["hosts"]["vault"] = {"tailnet_host_tag": "tag:vault"}
     hosts_file.write_text(yaml.safe_dump(hosts, sort_keys=False))
-    main = yaml.safe_load((inst / "inventory/group_vars/all/main.yml").read_text())
-    owner, node = main["admin_ssh_public_keys"][0], site["ssh_public_key"]
-    (inst / "inventory/group_vars/all/node.yml").write_text(f"---\nsops_owner_recipient: \"{owner}\"\ndb_tailnet_hostname: pg\n")
-    (inst / ".sops.yaml").write_text(yaml.safe_dump({"creation_rules": [
-        {"path_regex": r"secrets/nodes/example/heartbeat\.sops\.yaml$", "age": f"{owner}, {node}, fixture-production"},
-        {"path_regex": r"secrets/nodes/example/.*\.sops\.yaml$", "age": f"{owner}, {node}"},
-        {"path_regex": r"secrets/.*\.sops\.yaml$", "age": "fixture-production"}]}))
+    owner, node = _VARS["sops_owner_recipient"], site["ssh_public_key"]
+    (inst / "inventory/group_vars/all/node.yml").write_text("---\ndb_tailnet_hostname: pg\n")
     two = lambda k: " ".join(k.split()[:2])  # noqa: E731
     return inst, f"{two(node)},{two(owner)}"
 
@@ -605,7 +599,7 @@ class NodeEnvironment(unittest.TestCase):
                     (plat / "scripts/instance.sh").write_text(f'EDGE_SECRETS_DIR="{d}/inst/secrets"\n')
                     (plat / "scripts/runner-tailnet.sh").write_text('#!/bin/sh\necho "$*" > "$TS_ARGS"\n')
                     (plat / "scripts/runner-tailnet.sh").chmod(0o755)
-                    Path(d, "inst/secrets/nodes/example").mkdir(parents=True)
+                    Path(d, "inst/secrets/nodes/example").mkdir(parents=True, exist_ok=True)
                     Path(d, "inst/secrets/nodes/example/ci-authkey.sops.yaml").write_text("x: y\n")
                     Path(d, "inst/secrets/ci-authkey.sops.yaml").write_text("x: y\n")
                     bin_dir = Path(d, "bin")

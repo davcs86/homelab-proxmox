@@ -31,6 +31,8 @@ admin_ssh_public_keys:
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN7dW51gZvXk3efvAiUXztDbguPfsVpDKmHL6eWrJ2D1 ops_admin@laptop"
 deploy_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEVYWez8yt0YNoUf5yR08Gc1BXxTcvSW/yLLjsNKbSqO deploy@ci"
 ssh_public_allow_cidrs: []
+# The owner's SOPS recipient: the first admin key. Node example's files and its config backup are encrypted to it.
+sops_owner_recipient: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKTye1S3KFWRrc/+ZVbRqZKB7dr/dMe4tLzlV+ncXjxj"
 
 # ---------- Tailnet ----------
 headscale_users: [member, ops_admin]

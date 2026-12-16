@@ -2,7 +2,8 @@
 """Site files (schemas/site.schema.json) and scripts/compat-check.py, which home-check runs: every nodes/*.yml of a config
 validates, and the config's platform pin is a commit whose `# vX.Y.Z` comment is the tag the platform gives that commit,
 inside compat.yml's `platform:` range. The platform is a throwaway git repository whose scripts are the checkout beside
-this one, so its tags are the test's own. Needs the platform checked out beside this repository."""
+this one, so its tags are the test's own. The example is in the node layout (docs/runbooks/proxmox-nodes.md), which the
+platform's check_instance.py checks. Needs the platform checked out beside this repository."""
 import copy
 import importlib.util
 import json
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ROOT.parent / "platform"  # the platform checkout beside this one (three-tree layout)
 sys.path.insert(0, str(PLATFORM / "scripts"))
 from child_env import child_env  # noqa: E402
+import hujson2json  # noqa: E402
 
 SCHEMA = ROOT / "schemas/site.schema.json"
 EXAMPLE = ROOT / "examples/instance-home"
@@ -562,6 +564,37 @@ class CompatCheck(unittest.TestCase):
                 self.assert_result(self.run_check(), 1, f"nodes/{name}")
                 (self.config / "nodes" / name).rmdir() if name == "extra" else (self.config / "nodes" / name).unlink()
         self.assert_result(self.run_check(), 0)
+
+
+class NodeLayout(unittest.TestCase):
+    """The example as "A new node" has an owner write it: site example on host pve, its secrets, groups and tags."""
+
+    def hosts(self, group):
+        children = yaml.safe_load((EXAMPLE / "inventory/hosts.yml").read_text())["all"]["children"]
+        return set((children.get(group) or {}).get("hosts") or {})
+
+    def test_the_platform_checks_one_node_and_finds_no_problem(self):
+        r = subprocess.run([sys.executable, str(PLATFORM / "scripts/check_instance.py"), "nodes"], capture_output=True, text=True,
+                           env=child_env({"PLATFORM_INSTANCE_DIR": str(EXAMPLE)}), cwd=PLATFORM, check=False)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (0, ["nodes: 1 checked; 0 problems"]), r.stdout + r.stderr)
+
+    def test_the_node_has_its_ci_key_file(self):
+        """Not yet its heartbeat file: the platform's init-secrets suite at ci_platform runs on an example without one."""
+        held = {f.relative_to(EXAMPLE / "secrets/nodes").as_posix() for f in (EXAMPLE / "secrets/nodes").rglob("*.sops.yaml")}
+        self.assertEqual(held, {"example/ci-authkey.sops.yaml"})
+
+    def test_the_host_is_in_proxmox_hosts_and_each_configured_guest_in_guests(self):
+        site = example()
+        self.assertEqual(self.hosts("proxmox_hosts"), {site["host"]})
+        self.assertEqual(self.hosts("guests"), {g["name"] for g in site["guests"] if g.get("configure", True)})
+
+    def test_one_guest_is_set_up(self):
+        self.assertEqual([g["state"] for g in example()["guests"] if "state" in g], ["up"])
+
+    def test_the_policy_owns_the_site_tag_and_its_ci_tag(self):
+        owners = json.loads(hujson2json.strip((EXAMPLE / "policy/policy.hujson").read_text()))["tagOwners"]
+        for tag in ("tag:example", "tag:ci-example"):
+            self.assertIn(tag, owners)
 
 
 if __name__ == "__main__":

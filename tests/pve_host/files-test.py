@@ -30,7 +30,7 @@ BACKUP = ROLE / "files/pve-config-backup"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 INSTANCE = ROOT / "examples/instance-home"
 RUNTIME = {"pve_site": "example", "edge_secrets": {"gatus_heartbeat_pve_token": "example-pve-heartbeat-token"},
-           "sops_owner_recipient": "fixture-owner"}
+           "sops_owner_recipient": "fixture-owner", "proxmox_host_addresses": {"pve": "100.64.0.20"}}  # as the workflow passes them
 ITEM = re.compile(r"\{\{\s*item\.(\w+)\s*\}\}")
 TEMPLATE_FILES = ("heartbeat.yml", "backup.yml")
 
