@@ -1,8 +1,8 @@
 ---
 name: home-proxmox-apply
 
-# One site's guests through Terraform on its Terraform host, as homelab over the tailnet: retire, then a gated plan saved
-# next to the state, then the apply of exactly that plan, root-only settings and the summary. Creates only a target_guest.
+# One site's guests through Terraform on its Terraform host, as homelab over the tailnet. Without plan_sha256: retire and a
+# gated plan saved next to the state. With it: the apply of exactly that plan, root-only settings. Creates only a target_guest.
 on:
   workflow_call:
     inputs:
@@ -30,6 +30,10 @@ on:
         description: After the apply, make first contact with target_guest (needs target_guest)
         type: boolean
         default: false
+      plan_sha256:
+        description: Empty (retire and plan; the summary names the plan's SHA-256) or that SHA-256, typed (only the apply of that plan)
+        type: string
+        default: ""
       checkout:
         description: The caller's tree at the commit that called (sha) or at the newest main (main)
         type: string
@@ -44,7 +48,7 @@ permissions:
 
 jobs:
   retire:
-    if: inputs.target_guest == ''
+    if: inputs.target_guest == '' && inputs.plan_sha256 == ''
     runs-on: ubuntu-24.04
     environment: proxmox-${{ inputs.site }}
     concurrency:
@@ -190,16 +194,13 @@ jobs:
 
   plan:
     needs: retire
-    if: ${{ !cancelled() && (needs.retire.result == 'success' || needs.retire.result == 'skipped') }}
+    if: ${{ !cancelled() && inputs.plan_sha256 == '' && (needs.retire.result == 'success' || needs.retire.result == 'skipped') }}
     runs-on: ubuntu-24.04
     environment: proxmox-${{ inputs.site }}
     concurrency:
       group: proxmox-${{ inputs.site }}
       cancel-in-progress: false
     timeout-minutes: 60
-    outputs:
-      commit: ${{ steps.commit.outputs.sha }}
-      plan: ${{ steps.plan.outputs.sha256 }}
     defaults:
       run:
         working-directory: platform
@@ -288,10 +289,10 @@ jobs:
             addresses="$(jq -c --arg h "$h" --arg ip "$ip" '. + {($h): $ip}' <<< "$addresses")"
           done
           printf '%s\n' "$addresses" > "$RUNNER_TEMP/addresses.json"
-      - name: The caller's commit this plan reads (apply refuses another)
+      - name: The caller's commit this plan reads (the apply run refuses another)
         id: commit
         run: echo "sha=$(git -C .. rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Plan, saved next to the state for the apply job
+      - name: Plan, saved next to the state for an apply run
         id: plan
         env:
           SITE: ${{ inputs.site }}
@@ -352,6 +353,16 @@ jobs:
           done 3< "$RUNNER_TEMP/where.txt"
           exit "$rc"
           } >> "$RUNNER_TEMP/job.log" 2>&1
+      - name: Admit the gated plan for an apply run (its SHA-256 and this commit, next to the state)
+        env:
+          SITE: ${{ inputs.site }}
+          PLAN: ${{ steps.plan.outputs.sha256 }}
+          COMMIT: ${{ steps.commit.outputs.sha }}
+          TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
+          TF_RUN_OUT: ${{ runner.temp }}/tf-admit
+        run: |
+          bash ../home/scripts/tf-run.sh "$SITE" admit "$PLAN" "$COMMIT" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+          printf '%s\n' "$PLAN" > "$RUNNER_TEMP/admitted.sha256"
       - name: Log guard (no decrypted value in what the hosts printed); the log is shown only when it passes
         id: guard
         if: always()
@@ -369,14 +380,14 @@ jobs:
         run: |
           python3 ../home/scripts/summary.py render --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" --inventory "$PLATFORM_INSTANCE_DIR/inventory" \
             --title "proxmox plan: $SITE" --plan-text "$RUNNER_TEMP/tf-plan/plan.txt" --plan-json "$RUNNER_TEMP/tf-plan/plan.json" \
-            --restart-notice "$RUNNER_TEMP/restart-notice.md" >> "$GITHUB_STEP_SUMMARY"
+            --restart-notice "$RUNNER_TEMP/restart-notice.md" --admitted "$RUNNER_TEMP/admitted.sha256" >> "$GITHUB_STEP_SUMMARY"
       - name: Leave tailnet
         if: always()
         run: scripts/runner-tailnet.sh down
 
+  # GitHub does not enforce an environment's approval on a private repository: the typed SHA-256 of a plan the owner read is it.
   apply:
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: inputs.plan_sha256 != ''
     runs-on: ubuntu-24.04
     environment: proxmox-${{ inputs.site }}
     concurrency:
@@ -421,7 +432,9 @@ jobs:
           SITE: ${{ inputs.site }}
           TARGET: ${{ inputs.target_guest }}
           FIRST_CONTACT: ${{ inputs.first_contact }}
+          PLAN: ${{ inputs.plan_sha256 }}
         run: |
+          [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::plan_sha256 is not a plan's SHA-256; nothing ran."; exit 1; }
           [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
           test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
           [ -z "$TARGET" ] || [[ "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::target_guest is not a guest's name; nothing ran."; exit 1; }
@@ -489,11 +502,6 @@ jobs:
             addresses="$(jq -c --arg h "$h" --arg ip "$ip" '. + {($h): $ip}' <<< "$addresses")"
           done
           printf '%s\n' "$addresses" > "$RUNNER_TEMP/addresses.json"
-      - name: The caller's commit is the one the plan read
-        env:
-          PLANNED: ${{ needs.plan.outputs.commit }}
-        run: |
-          [ "$(git -C .. rev-parse HEAD)" = "$PLANNED" ] || { echo "::error::the caller's tree moved since the plan; nothing applied"; exit 1; }
       - name: Root-access fingerprint before
         id: before
         env:
@@ -504,13 +512,13 @@ jobs:
             ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
               "homelab@$ip" sudo bash -s save < ../home/scripts/root-fingerprint.sh
           done
-      - name: Apply the saved plan the plan job gated (its SHA-256), after a snapshot of the state
+      - name: Apply the saved plan a plan run admitted (the typed SHA-256, at this commit), after a snapshot of the state
         env:
           SITE: ${{ inputs.site }}
-          PLAN: ${{ needs.plan.outputs.plan }}
+          PLAN: ${{ inputs.plan_sha256 }}
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-apply
-        run: bash ../home/scripts/tf-run.sh "$SITE" apply "$PLAN" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+        run: bash ../home/scripts/tf-run.sh "$SITE" apply "$PLAN" "$(git -C .. rev-parse HEAD)" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
       - name: First contact is forgotten for each guest set down (its marker, on every host); set up again, add-guest restarts it
         if: inputs.target_guest == ''
         env:

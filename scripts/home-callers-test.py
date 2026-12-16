@@ -95,7 +95,8 @@ def workflow(name):
 
 
 def job(name):
-    (only,) = workflow(name)["jobs"].values()
+    """A workflow's one job that reaches a host; `confirm`, which checks a typed name before it, is not it."""
+    (only,) = [j for k, j in workflow(name)["jobs"].items() if k != "confirm"]
     return only
 
 
@@ -374,7 +375,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
                          {"instance_path": ("string", False, "."), "site": ("string", True, None),
                           "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
-                          "kernel": ("string", False, "")})
+                          "confirm": ("string", True, None), "kernel": ("string", False, "")})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", self.doc)
 
@@ -468,6 +469,38 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
 
 
+class Confirm(unittest.TestCase):
+    """A converge and a host upgrade run only with the site's name typed (spec 5.4): GitHub does not enforce the node
+    environment's approval on a private repository, so the typed name stands in for it."""
+
+    def test_converge_and_upgrade_need_confirm(self):
+        typed = "::error::confirm is not the site's name; nothing ran.\n"
+        cases = {PROXMOX: ("run", [("check", "example", "", 0), ("check", "example", "other", 0), ("converge", "example", "example", 0),
+                                   ("converge", "example", "", 1), ("converge", "example", "Example", 1),
+                                   ("converge", "example", "example\nx", 1), ("converge", "", "", 1), ("update", "example", "", 1),
+                                   ("", "example", "", 1)]),
+                 UPGRADE: ("upgrade", [("", "example", "example", 0), ("", "example", "", 1), ("", "example", "pve", 1), ("", "", "", 1)])}
+        for name, (main, runs_) in cases.items():
+            doc = workflow(name)
+            with self.subTest(name=name):
+                self.assertEqual(list(doc["jobs"]), ["confirm", main])
+                self.assertEqual(doc["jobs"][main]["needs"], "confirm")
+                confirm = doc["jobs"]["confirm"]
+                text = yaml.safe_dump(confirm)
+                for word in ("environment", "secrets.", "uses", "concurrency"):
+                    self.assertNotIn(word, text, "the confirm job names no environment, reads no secret and checks nothing out")
+                given = doc[True]["workflow_call"]["inputs"]["confirm"]
+                self.assertEqual((given["type"], given.get("required", False), given.get("default")),
+                                 ("string", False, "") if name == PROXMOX else ("string", True, None))
+                (s,) = confirm["steps"]
+                self.assertNotIn("${{", s["run"])
+                for mode, site, confirm_, rc in runs_:
+                    with self.subTest(mode=mode, site=site, confirm=confirm_):
+                        r = subprocess.run(argv(name, s, "confirm"), env=child_env({"MODE": mode, "SITE": site, "CONFIRM": confirm_}),
+                                           capture_output=True, text=True, check=False)
+                        self.assertEqual((r.returncode, r.stdout), (rc, typed if rc else ""), r.stderr)
+
+
 class PlatformPin(unittest.TestCase):
     def test_only_a_repository_and_a_full_sha_reach_the_checkout(self):
         sha = "a" * 40
@@ -508,7 +541,7 @@ class PlanApply(unittest.TestCase):
     def test_inputs_and_outputs(self):
         common = {"instance_path": ("string", "."), "site": ("string", None), "platform_repository": ("string", None),
                   "platform_ref": ("string", None), "checkout": ("string", "sha")}
-        extra = {APPLY_WF: {"target_guest": ("string", ""), "first_contact": ("boolean", False)}, PLAN_WF: {}}
+        extra = {APPLY_WF: {"target_guest": ("string", ""), "first_contact": ("boolean", False), "plan_sha256": ("string", "")}, PLAN_WF: {}}
         for name in (PLAN_WF, APPLY_WF):
             doc = workflow(name)
             with self.subTest(name=name):
@@ -523,16 +556,47 @@ class PlanApply(unittest.TestCase):
         self.assertEqual(workflow(APPLY_WF)[True]["workflow_call"]["outputs"]["host_key"]["value"], "${{ jobs.apply.outputs.host_key }}")
         self.assertNotIn("outputs", workflow(PLAN_WF)[True]["workflow_call"])
 
-    def test_retire_then_plan_then_apply(self):
+    def test_apply_without_a_hash_never_applies(self):
+        """A run without plan_sha256 retires and plans; its plan job admits the plan it gated and names the hash to type."""
         jobs = workflow(APPLY_WF)["jobs"]
         self.assertEqual(list(jobs), ["retire", "plan", "apply"])
-        self.assertEqual(jobs["retire"]["if"], "inputs.target_guest == ''")
-        self.assertEqual(jobs["plan"]["needs"], "retire")
-        self.assertEqual(jobs["plan"]["if"], "${{ !cancelled() && (needs.retire.result == 'success' || needs.retire.result == 'skipped') }}")
-        self.assertEqual(jobs["apply"]["needs"], "plan")
-        # A skipped retire must not skip the apply (an implicit success() spans the whole needs chain).
-        self.assertEqual(jobs["apply"]["if"], "${{ !cancelled() && needs.plan.result == 'success' }}")
         self.assertEqual(list(workflow(PLAN_WF)["jobs"]), ["plan"])
+        self.assertEqual(jobs["apply"]["if"], "inputs.plan_sha256 != ''")
+        for j in ("retire", "plan"):
+            for needle in (f'{TF_RUN} "$SITE" apply', "first-contact.sh", "summary.py down"):
+                self.assertEqual(runs(jobs[j]["steps"], needle), [], f"{j} runs {needle}")
+        steps = jobs["plan"]["steps"]
+        (admit,) = runs(steps, f'{TF_RUN} "$SITE" admit "$PLAN" "$COMMIT"')
+        self.assertGreater(admit, max(runs(steps, "../home/scripts/summary.py gate") + runs(steps, "--check")))
+        self.assertNotIn("if", steps[admit], "a failed gate must skip it")
+        self.assertEqual({k: steps[admit]["env"][k] for k in ("PLAN", "COMMIT")},
+                         {"PLAN": "${{ steps.plan.outputs.sha256 }}", "COMMIT": "${{ steps.commit.outputs.sha }}"})
+        self.assertIn('> "$RUNNER_TEMP/admitted.sha256"', steps[admit]["run"])
+        (summary,) = runs(steps, "summary.py render")
+        self.assertIn('--admitted "$RUNNER_TEMP/admitted.sha256"', steps[summary]["run"])
+        self.assertNotIn("--admitted", (WF / PLAN_WF).read_text(), "the preview's plan is never saved")
+
+    def test_apply_with_a_hash_skips_retire_and_plan(self):
+        jobs = workflow(APPLY_WF)["jobs"]
+        self.assertEqual(jobs["retire"]["if"], "inputs.target_guest == '' && inputs.plan_sha256 == ''")
+        self.assertEqual(jobs["plan"]["needs"], "retire")
+        self.assertEqual(jobs["plan"]["if"], "${{ !cancelled() && inputs.plan_sha256 == '' && (needs.retire.result == 'success' || "
+                                             "needs.retire.result == 'skipped') }}")
+        self.assertNotIn("needs", jobs["apply"])
+        self.assertNotIn("needs.", yaml.safe_dump(jobs["apply"]), "the apply run reads nothing of a plan job")
+        self.assertNotIn("outputs", jobs["plan"])
+        steps = jobs["apply"]["steps"]
+        s = next(x for x in steps if x.get("name", "").startswith(SITE_STEP))
+        self.assertEqual(s["env"]["PLAN"], "${{ inputs.plan_sha256 }}")
+        self.assertLess(steps.index(s), next(i for i, x in enumerate(steps) if "secrets." in yaml.safe_dump(x)))
+        for typed, rc in (("ab" * 32, 0), ("AB" * 32, 1), ("ab" * 31, 1), ("ab" * 32 + "\nx", 1), ("latest", 1)):
+            with self.subTest(typed=typed), tempfile.TemporaryDirectory() as d:
+                Path(d, "inst/nodes").mkdir(parents=True)
+                Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+                r = subprocess.run(argv(APPLY_WF, s, "apply"), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                    {"SITE": "example", "TARGET": "", "FIRST_CONTACT": "false", "PLAN": typed, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}))
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertEqual("plan_sha256 is not a plan's SHA-256; nothing ran." in r.stdout, rc != 0)
 
     def test_each_job_in_the_nodes_environment_and_queue_with_three_trees(self):
         for name, j, steps in terraform_jobs():
@@ -570,7 +634,8 @@ class PlanApply(unittest.TestCase):
                 with self.subTest(name=name, job=j, site=site, target=target, first=first), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
-                    env = {"SITE": site, "TARGET": target, "FIRST_CONTACT": first, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}
+                    env = {"SITE": site, "TARGET": target, "FIRST_CONTACT": first, "PLAN": "ab" * 32,
+                           "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}
                     env = {k: v for k, v in env.items() if k in (s.get("env") or {}) or k == "PLATFORM_INSTANCE_DIR"}
                     r = subprocess.run(argv(name, s, j), cwd=d,
                                        env=child_env(env), capture_output=True, text=True, check=False)
@@ -643,18 +708,16 @@ class PlanApply(unittest.TestCase):
                 self.assertEqual("--temp" in steps[plan_[0]]["run"], name == PLAN_WF)
                 self.assertEqual('--target "$TARGET"' in steps[plan_[0]]["run"] + steps[gate[0]]["run"], name == APPLY_WF)
         plan_job = workflow(APPLY_WF)["jobs"]["plan"]
-        self.assertEqual(plan_job["outputs"], {"commit": "${{ steps.commit.outputs.sha }}", "plan": "${{ steps.plan.outputs.sha256 }}"})
         plan_step = next(s for s in plan_job["steps"] if s.get("id") == "plan")
         self.assertTrue("plan.sha256" in plan_step["run"] and '>> "$GITHUB_OUTPUT"' in plan_step["run"])
 
     def test_apply_applies_the_plan_it_read_then_root_only(self):
         steps = workflow(APPLY_WF)["jobs"]["apply"]["steps"]
-        same = next(s for s in steps if "PLANNED" in (s.get("env") or {}))
-        self.assertEqual(same["env"]["PLANNED"], "${{ needs.plan.outputs.commit }}")
-        apply_ = runs(steps, f'{TF_RUN} "$SITE" apply "$PLAN"')[0]
-        self.assertEqual(steps[apply_]["env"]["PLAN"], "${{ needs.plan.outputs.plan }}")
+        # The typed hash and this run's commit of the caller: tf-run.sh applies only the plan admitted with both.
+        (apply_,) = runs(steps, f'{TF_RUN} "$SITE" apply "$PLAN" "$(git -C .. rev-parse HEAD)"')
+        self.assertEqual(steps[apply_]["env"]["PLAN"], "${{ inputs.plan_sha256 }}")
         root_only = runs(steps, "root-only.sh /var/lib/homelab/root-only/site.json")
-        self.assertTrue(root_only and min(root_only) > apply_ > steps.index(same))
+        self.assertTrue(root_only and min(root_only) > apply_)
         self.assertNotIn("--check", steps[root_only[0]]["run"])
         self.assertEqual(workflow(APPLY_WF)["jobs"]["apply"]["outputs"], {"host_key": "${{ steps.first-contact.outputs.host_key }}"})
 
