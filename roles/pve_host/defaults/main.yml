@@ -1,10 +1,14 @@
 ---
-# Read from the instance's site file at use; pve_site names it. Inventory: pve_host_zfs_reserve_gib, pve_host_zfs_arc_max_gib.
+# Read from the instance's site file at use; pve_site names it. Inventory: pve_host_zfs_reserve_gib.
 pve_host_site_file: "{{ instance_dir }}/nodes/{{ pve_site }}.yml"
 pve_host_site: "{{ lookup('ansible.builtin.file', pve_host_site_file) | ansible.builtin.from_yaml }}"
 pve_host_members: >-
   {{ [pve_host_site.host] if pve_host_site.kind == 'standalone' else pve_host_site.members | map(attribute='name') | list }}
 pve_host_terraform_host: "{{ pve_host_site.host if pve_host_site.kind == 'standalone' else pve_host_site.state_host }}"
+pve_host_arc_max_mib: >-
+  {{ pve_host_site.arc_max_mib if pve_host_site.kind == 'standalone'
+     else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first).arc_max_mib }}
+pve_host_zfs_arc_max_bytes: "{{ pve_host_arc_max_mib | int * 1048576 }}"
 pve_host_heartbeat: >-
   {{ pve_host_site.heartbeat if pve_host_site.kind == 'standalone'
      else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first).heartbeat }}

@@ -36,12 +36,11 @@
       {{ ansible_facts.distribution }} {{ ansible_facts.distribution_major_version }}
     quiet: true
 
-- name: The inventory sizes the ZFS reserve and ARC cap
+- name: The inventory sizes the ZFS reserve
   ansible.builtin.assert:
     that:
       - pve_host_zfs_reserve_gib is defined
-      - pve_host_zfs_arc_max_gib is defined
-    fail_msg: the inventory lacks pve_host_zfs_reserve_gib or pve_host_zfs_arc_max_gib for {{ inventory_hostname }}
+    fail_msg: the inventory lacks pve_host_zfs_reserve_gib for {{ inventory_hostname }}
     quiet: true
 
 - name: Storage the site file defines is of an allowed type, with its allowed options and safe host paths

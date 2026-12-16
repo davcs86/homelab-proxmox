@@ -21,6 +21,7 @@
       "$ref": "#/$defs/name"
     },
     "heartbeat": {"description": "Standalone only: the node's heartbeat.", "$ref": "#/$defs/heartbeat"},
+    "arc_max_mib": {"description": "Standalone only: the node's ZFS ARC cap (zfs_arc_max) in MiB.", "$ref": "#/$defs/arc_max_mib"},
     "members": {
       "description": "Cluster only: each member, named as Proxmox and the tailnet name it, with its own heartbeat.",
       "type": "array",
@@ -28,10 +29,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "heartbeat"],
+        "required": ["name", "heartbeat", "arc_max_mib"],
         "properties": {
           "name": {"$ref": "#/$defs/name"},
-          "heartbeat": {"$ref": "#/$defs/heartbeat"}
+          "heartbeat": {"$ref": "#/$defs/heartbeat"},
+          "arc_max_mib": {"$ref": "#/$defs/arc_max_mib"}
         }
       }
     },
@@ -99,7 +101,7 @@
     {
       "if": {"properties": {"kind": {"const": "standalone"}}},
       "then": {
-        "required": ["host", "heartbeat"],
+        "required": ["host", "heartbeat", "arc_max_mib"],
         "properties": {
           "members": {"$ref": "#/$defs/cluster_only"},
           "state_host": {"$ref": "#/$defs/cluster_only"},
@@ -115,12 +117,14 @@
           "host": {"$ref": "#/$defs/standalone_only"},
           "node": {"$ref": "#/$defs/standalone_only"},
           "heartbeat": {"$ref": "#/$defs/standalone_only"},
+          "arc_max_mib": {"$ref": "#/$defs/standalone_only"},
           "guests": {"items": {"required": ["member"]}}
         }
       }
     }
   ],
   "$defs": {
+    "arc_max_mib": {"type": "integer", "minimum": 64},
     "cluster_only": {"not": {"description": "a key of a cluster site only"}},
     "standalone_only": {"not": {"description": "a key of a standalone site only"}},
     "lxc_only": {"not": {"description": "a key of an LXC guest only"}},
