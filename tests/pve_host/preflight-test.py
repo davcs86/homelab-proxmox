@@ -20,8 +20,8 @@ from child_env import caller_path, child_env  # noqa: E402
 
 INSTANCE = ROOT / "examples/instance-home"
 REACHED = "past the preflight"
-GOOD = {"mounts": [{"mount": "/boot/efi", "device": "/dev/nvme0n1p2", "fstype": "vfat"},
-                   {"mount": "/", "device": "rpool/ROOT/pve-1", "fstype": "zfs"}],
+# As Ansible gathers them on a host whose root is ZFS: its mount facts list no dataset, so they have no entry for "/".
+GOOD = {"mounts": [{"mount": "/boot/efi", "device": "/dev/nvme0n1p2", "fstype": "vfat"}],
         "distribution": "Debian", "distribution_major_version": "13", "kernel": "6.14.11-4-pve",
         "packages": {"pve-manager": [{"name": "pve-manager", "version": "9.1.2", "source": "apt"}]}}
 FIXTURE_MODULE = """from ansible.module_utils.basic import AnsibleModule
@@ -33,7 +33,8 @@ STORAGE = [{"storage": "local", "type": "dir", "path": "/var/lib/vz", "content":
            {"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data", "content": "images,rootdir", "sparse": 1}]
 FAKE = """#!/usr/bin/env python3
 import json, os, sys
-open("{log}", "a").write(" ".join([os.path.basename(sys.argv[0])] + sys.argv[1:]) + "\\n")
+if not sys.argv[0].endswith("findmnt"):  # where the root is mounted is read before the refusals; the log is of the probes after
+    open("{log}", "a").write(" ".join([os.path.basename(sys.argv[0])] + sys.argv[1:]) + "\\n")
 state = json.load(open("{state}"))
 if sys.argv[1:3] == ["get", "/storage"]:
     print(json.dumps(state["storage"]))
@@ -41,6 +42,8 @@ elif sys.argv[1:3] == ["get", "/cluster/resources"]:
     print(json.dumps(state["resources"]))
 elif sys.argv[1] == "get" and sys.argv[2] in state["configs"]:
     print(json.dumps(state["configs"][sys.argv[2]]))
+elif sys.argv[0].endswith("findmnt") and sys.argv[1:] == ["-n", "-o", "SOURCE,FSTYPE", "/"]:
+    print(*state["root"])
 elif sys.argv[0].endswith("ss"):
     print("LISTEN 0 4096 *:8006 *:*")
 elif sys.argv[0].endswith("qm") and sys.argv[1] in ("create", "template"):
@@ -66,8 +69,11 @@ def preflight(facts, host="pve", site_edit=None, resources=(), configs=None, tas
         Path(d, "library/fixture_facts.py").write_text(FIXTURE_MODULE)
         bins, log = Path(d, "bin"), Path(d, "probes.log")
         bins.mkdir()
-        Path(d, "state.json").write_text(json.dumps({"storage": STORAGE, "resources": list(resources), "configs": configs or {}}))
-        for name in ("pvesh", "ss", "qm"):
+        # findmnt answers with the root the facts name, or the ZFS root they cannot name.
+        root = next(([m["device"], m["fstype"]] for m in facts.get("mounts", []) if m["mount"] == "/"), ["rpool/ROOT/pve-1", "zfs"])
+        Path(d, "state.json").write_text(json.dumps({"storage": STORAGE, "resources": list(resources), "configs": configs or {},
+                                                     "root": root}))
+        for name in ("pvesh", "ss", "qm", "findmnt"):
             (bins / name).write_text(FAKE.format(log=log, state=Path(d, "state.json")))
             (bins / name).chmod(0o755)
         Path(d, "hosts.yml").write_text(yaml.safe_dump({"proxmox_hosts": {"hosts": {host: {

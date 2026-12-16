@@ -1,18 +1,25 @@
 ---
-# Refusals from facts alone, before any probe: a host not of the site, a root not on ZFS, not Proxmox VE 9 or later, not Debian 13.
+# Refusals before any probe of Proxmox: a host not of the site, a root not on ZFS, not Proxmox VE 9 or later, not Debian 13.
 - name: The host is a node of the site
   ansible.builtin.assert:
     that: inventory_hostname in pve_host_members
     fail_msg: "{{ inventory_hostname }} is not a host of nodes/{{ pve_site }}.yml"
     quiet: true
 
+# findmnt, as host-upgrade.sh reads it: Ansible's mount facts list no ZFS dataset, so they have no entry for a ZFS root.
+- name: Where the root filesystem is mounted from
+  ansible.builtin.command: findmnt -n -o SOURCE,FSTYPE /
+  register: _pve_root_probe
+  check_mode: false
+  changed_when: false
+
 - name: The root filesystem is ZFS
   ansible.builtin.assert:
-    that: _root.fstype == 'zfs'
-    fail_msg: "the root filesystem is {{ _root.fstype }}, not ZFS"
+    that: _root | length == 2 and _root[1] == 'zfs'
+    fail_msg: "the root filesystem is {{ _root[1] | default('unknown') }}, not ZFS"
     quiet: true
   vars:
-    _root: "{{ ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first }}"
+    _root: "{{ _pve_root_probe.stdout.split() }}"
 
 - name: Proxmox VE is installed
   ansible.builtin.assert:
@@ -103,7 +110,7 @@
 
 - name: Root pool
   ansible.builtin.set_fact:
-    _pve_root_pool: "{{ (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first).device.split('/') | first }}"
+    _pve_root_pool: "{{ _pve_root_probe.stdout.split()[0].split('/') | first }}"
 
 - name: Storage definitions
   ansible.builtin.command: pvesh get /storage --output-format json
