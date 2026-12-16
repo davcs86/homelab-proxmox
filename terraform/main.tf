@@ -33,7 +33,8 @@ locals {
     if !g.retired && g.unmanaged_reason == null && !g.adopted && !contains(var.in_state, n) && n != var.target_guest
   ])
 
-  node = { for n, g in local.managed : n => local.site.kind == "cluster" ? g.member : local.site.host }
+  # A standalone node may be named apart from its tailnet machine (site.node); a cluster member's name is its node name.
+  node = { for n, g in local.managed : n => local.site.kind == "cluster" ? g.member : try(local.site.node, local.site.host) }
 
   imports = { for n, g in local.managed : n => "${local.node[n]}/${g.vmid}" if g.adopted && !contains(var.in_state, n) }
 
