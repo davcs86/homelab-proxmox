@@ -144,7 +144,7 @@ sys.exit(r["exitcode"] if r.get("exited") else 124)' <<< "$res"
 ready() {
   for _ in $(seq 1 300); do
     if [ "$kind" = lxc ]; then pct exec "$vmid" -- true < /dev/null 2> /dev/null && return 0
-    else qm guest ping "$vmid" 2> /dev/null && return 0; fi
+    else qm guest cmd "$vmid" ping > /dev/null 2>&1 && return 0; fi
     sleep 2
   done
   log "the guest did not answer within 10 minutes"
