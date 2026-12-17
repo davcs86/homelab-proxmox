@@ -1,0 +1,48 @@
+---
+# Compressed swap in RAM (zram), only where the site file states a size. A ZFS-root host has no swap partition, and swap on
+# a zvol can hang under the memory pressure it is there for; without host swap a guest's swap allowance is never used.
+# A size taken out of the site file later removes nothing here.
+- name: The zram generator at its pin (pins.yml)
+  ansible.builtin.apt:
+    name: systemd-zram-generator={{ pve_zram_generator_package_version }}
+    allow_downgrade: true
+    update_cache: true
+    cache_valid_time: 3600
+  register: _zram_package
+  when: pve_host_zram_swap_mib | int > 0
+
+# In a check before the first converge the package is not installed yet, and dpkg_selections fails on one that is not.
+- name: Hold it, so a hand-run upgrade skips it
+  ansible.builtin.dpkg_selections:
+    name: systemd-zram-generator
+    selection: hold
+  when: pve_host_zram_swap_mib | int > 0 and not (ansible_check_mode and _zram_package is changed)
+
+# /etc's file replaces the package's of the same name (one device, half the RAM up to 4 GiB).
+- name: One swap device of the site file's size
+  ansible.builtin.copy:
+    dest: /etc/systemd/zram-generator.conf
+    content: "# Managed by Ansible (roles/pve_host).\n[zram0]\nzram-size = {{ pve_host_zram_swap_mib }}\n"
+    mode: "0644"
+  register: _zram_conf
+  when: pve_host_zram_swap_mib | int > 0
+
+- name: Systemd generates its units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: pve_host_zram_swap_mib | int > 0 and (_zram_package is changed or _zram_conf is changed)
+
+# Stopping the setup unit turns its swap off first and resets the device; what was swapped out returns to RAM.
+- name: A device of another size is taken down
+  ansible.builtin.systemd_service:
+    name: systemd-zram-setup@zram0.service
+    state: stopped
+  when: >-
+    pve_host_zram_swap_mib | int > 0 and _zram_conf is changed
+    and not (ansible_check_mode and (_zram_package is changed or _zram_conf is changed))
+
+- name: Swap on it
+  ansible.builtin.systemd_service:
+    name: dev-zram0.swap
+    state: started
+  when: pve_host_zram_swap_mib | int > 0 and not (ansible_check_mode and (_zram_package is changed or _zram_conf is changed))

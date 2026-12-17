@@ -100,6 +100,21 @@ class Schema(unittest.TestCase):
             g["member"] = "pve-a"
         self.assert_fails(doc, "node")
 
+    def test_a_node_may_state_compressed_swap_in_ram_in_mib(self):
+        self.assertNotIn("zram_swap_mib", example())  # optional: without it a node gets no swap
+        self.assertEqual([e.message for e in errors(example() | {"zram_swap_mib": 4096})], [])
+        for bad in (0, 63, 3.5, "4096"):
+            self.assert_fails(example() | {"zram_swap_mib": bad}, "zram_swap_mib")
+        doc = example()
+        hb, arc = doc.pop("heartbeat"), doc.pop("arc_max_mib")
+        doc.pop("host")
+        doc |= {"kind": "cluster", "state_host": "pve-a",
+                "members": [{"name": "pve-a", "heartbeat": hb, "arc_max_mib": arc, "zram_swap_mib": 2048}]}
+        for g in doc["guests"]:
+            g["member"] = "pve-a"
+        self.assertEqual([e.message for e in errors(doc)], [])
+        self.assert_fails(doc | {"zram_swap_mib": 2048}, "zram_swap_mib")  # a cluster states it per member
+
     def test_the_arc_cap_is_required_of_every_node_in_mib(self):
         self.assertEqual(example()["arc_max_mib"], 4096)
         doc = example()

@@ -22,6 +22,7 @@
     },
     "heartbeat": {"description": "Standalone only: the node's heartbeat.", "$ref": "#/$defs/heartbeat"},
     "arc_max_mib": {"description": "Standalone only: the node's ZFS ARC cap (zfs_arc_max) in MiB.", "$ref": "#/$defs/arc_max_mib"},
+    "zram_swap_mib": {"description": "Standalone only, optional: compressed swap in RAM (one zram device) of this size in MiB; without it the role leaves the node's swap alone.", "$ref": "#/$defs/zram_swap_mib"},
     "members": {
       "description": "Cluster only: each member, named as Proxmox and the tailnet name it, with its own heartbeat.",
       "type": "array",
@@ -33,7 +34,8 @@
         "properties": {
           "name": {"$ref": "#/$defs/name"},
           "heartbeat": {"$ref": "#/$defs/heartbeat"},
-          "arc_max_mib": {"$ref": "#/$defs/arc_max_mib"}
+          "arc_max_mib": {"$ref": "#/$defs/arc_max_mib"},
+          "zram_swap_mib": {"$ref": "#/$defs/zram_swap_mib"}
         }
       }
     },
@@ -118,6 +120,7 @@
           "node": {"$ref": "#/$defs/standalone_only"},
           "heartbeat": {"$ref": "#/$defs/standalone_only"},
           "arc_max_mib": {"$ref": "#/$defs/standalone_only"},
+          "zram_swap_mib": {"$ref": "#/$defs/standalone_only"},
           "guests": {"items": {"required": ["member"]}}
         }
       }
@@ -125,6 +128,7 @@
   ],
   "$defs": {
     "arc_max_mib": {"type": "integer", "minimum": 64},
+    "zram_swap_mib": {"type": "integer", "minimum": 64},
     "cluster_only": {"not": {"description": "a key of a cluster site only"}},
     "standalone_only": {"not": {"description": "a key of a standalone site only"}},
     "stateless_only": {"not": {"description": "a key of a guest without state only"}},

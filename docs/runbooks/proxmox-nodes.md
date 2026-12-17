@@ -100,7 +100,7 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
 ### 3. The config PR
 
 - **`nodes/<site>.yml`**, valid against the schema (`home-check` runs `scripts/compat-check.py` on it): `site`, `kind`,
-  `host`, `heartbeat`, `arc_max_mib` (the ZFS ARC cap in MiB; a cluster: per member), `ssh_public_key` (`homelab-<site>.pub`), `data_roots`, `storage`, `backup_jobs`, `images`,
+  `host`, `heartbeat`, `arc_max_mib` (the ZFS ARC cap in MiB; a cluster: per member), `zram_swap_mib` (optional: compressed swap in RAM, MiB; a cluster: per member), `ssh_public_key` (`homelab-<site>.pub`), `data_roots`, `storage`, `backup_jobs`, `images`,
   `templates`, `guests` (empty until you adopt or add one).
   When the Proxmox node's own name (`hostname`, `/etc/pve/nodes/<node>`) is not the tailnet name, a standalone site adds
   `node: <that name>`: Terraform addresses the node by it, and every run still reaches `host`.
