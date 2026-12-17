@@ -74,8 +74,14 @@ cat > "$work/bin/terraform" <<'EOF'
 echo "terraform $* | ssl=${SSL_CERT_FILE:-} token=${PROXMOX_VE_API_TOKEN:+set} auto=${TF_IN_AUTOMATION:-}" >> "$TFLOG"
 case "$1${2:+-$2}" in "${FAIL_TF:-none}"|"${FAIL_TF:-none}"-*) echo "Error: fake $FAIL_TF failure"; exit 1 ;; esac
 case "$1" in
-  init) ;;
-  state) case "$2" in list) cat "$STATE_LIST" ;; rm) ;; *) exit 2 ;; esac ;;
+  init) for a in "$@"; do case "$a" in -backend-config=path=*) echo "${a#-backend-config=path=}" > "$BACKEND" ;; esac; done ;;
+  state)
+    case "$2" in
+      # As Terraform does: with no state file at the backend's path, state list fails.
+      list) [ -f "$(cat "$BACKEND")" ] || { echo "No state file was found!"; exit 1; }; cat "$STATE_LIST" ;;
+      rm) ;;
+      *) exit 2 ;;
+    esac ;;
   plan)
     for a in "$@"; do
       case "$a" in
@@ -94,12 +100,13 @@ EOF
 chmod +x "$work/bin/"*
 # A real ssh carries none of the runner's environment to the host.
 unset SSL_CERT_FILE
-export PATH="$work/bin:$PATH" TFLOG="$work/tf.log" STATE_LIST="$work/state-list" PLATFORM_INSTANCE_DIR="$work/inst" \
+export PATH="$work/bin:$PATH" TFLOG="$work/tf.log" STATE_LIST="$work/state-list" BACKEND="$work/backend" PLATFORM_INSTANCE_DIR="$work/inst" \
   TF_RUN_ADDRESSES="$work/addresses.json" TF_RUN_OUT="$work/out"
 printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
 tf() { rm -rf "$TF_RUN_OUT"; mkdir -p "$TF_RUN_OUT"; : > "$TFLOG"; bash "$work/home/scripts/tf-run.sh" "$@"; }
 state="$root/var/lib/homelab/terraform/example"
 wd="$root/var/lib/homelab/tf-work/example"
+mkdir -p "$state" && : > "$state/terraform.tfstate"  # a site that has applied before; the first plan of a site is tested below
 
 mkdir -p "$wd/.terraform" && touch "$wd/.terraform/kept" "$wd/stale.tf"
 out="$(echo '{"secret_var": "vars-secret-value"}' | tf example plan)"
@@ -269,6 +276,18 @@ if tf example retire < /dev/null > /dev/null 2>&1; then fail "a retired guest's 
 elif grep -q '^ssh ' "$TFLOG"; then fail "a retired guest's name that is not plain stops tf-run" "ssh ran"
 else pass "a retired guest's name that is not plain stops tf-run"; fi
 cp "$work/site.saved" "$work/inst/nodes/example.yml"
+
+# Before a site's first apply there is no state file: nothing is in the state, and plan, retire and state-list say so.
+rm -f "$state/terraform.tfstate"
+if out="$(tf example plan --temp < /dev/null 2>&1)" && grep -q 'terraform plan .*-var in_state=\[\]' "$TFLOG"; then
+  pass "the first plan of a site, with no state file yet, plans with nothing in the state"
+else fail "the first plan of a site, with no state file yet, plans with nothing in the state" "$out"; fi
+if out="$(tf example retire < /dev/null 2>&1)" && grep -q 'no retired guest is in the state' <<< "$out"; then
+  pass "retire with no state file yet removes nothing"
+else fail "retire with no state file yet removes nothing" "$out"; fi
+if out="$(tf example state-list < /dev/null 2>&1)" && [ -z "$out" ]; then pass "state-list with no state file yet lists nothing"
+else fail "state-list with no state file yet lists nothing" "$out"; fi
+: > "$state/terraform.tfstate"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
