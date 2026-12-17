@@ -313,13 +313,17 @@
         },
         "tags": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_][a-z0-9_+.-]*$"}, "default": []},
         "options": {
-          "description": "Settings the provider would otherwise default, in Proxmox config names; Terraform sets exactly these. LXC: unprivileged, swap. VM: cpu, agent, scsihw, ostype, serial0, vga.",
+          "description": "Settings the provider would otherwise default, in Proxmox config names; Terraform sets exactly these. LXC: unprivileged, swap, cpulimit. VM: cpu, sockets, numa, balloon, agent, scsihw, ostype, serial0, vga.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "unprivileged": {"description": "LXC: changing it replaces the container, so every managed LXC states it.", "type": "boolean"},
             "swap": {"description": "LXC: MiB.", "type": "integer", "minimum": 0},
+            "cpulimit": {"description": "LXC: the CPU limit in cores; left out, none.", "type": "integer", "minimum": 0},
             "cpu": {"description": "VM: the CPU type, e.g. host.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+            "sockets": {"description": "VM: CPU sockets, each of `cores` cores; left out, one.", "type": "integer", "minimum": 1},
+            "numa": {"description": "VM: NUMA emulation; left out, off.", "type": "boolean"},
+            "balloon": {"description": "VM: the balloon's minimum memory in MiB; left out, no ballooning.", "type": "integer", "minimum": 0},
             "agent": {"description": "VM: the QEMU guest agent; true on a VM Terraform creates, since first contact runs qm guest exec.", "type": "boolean"},
             "scsihw": {"enum": ["lsi", "lsi53c810", "virtio-scsi-pci", "virtio-scsi-single", "megasas", "pvscsi"]},
             "ostype": {"enum": ["other", "wxp", "w2k", "w2k3", "w2k8", "wvista", "win7", "win8", "win10", "win11", "l24", "l26", "solaris"]},
@@ -367,7 +371,8 @@
           "then": {
             "properties": {
               "root_only": {"items": {"$ref": "#/$defs/root_only_lxc"}},
-              "options": {"properties": {"cpu": {"$ref": "#/$defs/vm_only"}, "agent": {"$ref": "#/$defs/vm_only"},
+              "options": {"properties": {"cpu": {"$ref": "#/$defs/vm_only"}, "sockets": {"$ref": "#/$defs/vm_only"},
+                "numa": {"$ref": "#/$defs/vm_only"}, "balloon": {"$ref": "#/$defs/vm_only"}, "agent": {"$ref": "#/$defs/vm_only"},
                 "scsihw": {"$ref": "#/$defs/vm_only"}, "ostype": {"$ref": "#/$defs/vm_only"}, "serial0": {"$ref": "#/$defs/vm_only"},
                 "vga": {"$ref": "#/$defs/vm_only"}}}
             }
@@ -376,7 +381,8 @@
             "properties": {
               "features": {"$ref": "#/$defs/lxc_only"},
               "root_only": {"items": {"$ref": "#/$defs/root_only_vm"}},
-              "options": {"properties": {"unprivileged": {"$ref": "#/$defs/lxc_only"}, "swap": {"$ref": "#/$defs/lxc_only"}}}
+              "options": {"properties": {"unprivileged": {"$ref": "#/$defs/lxc_only"}, "swap": {"$ref": "#/$defs/lxc_only"},
+                "cpulimit": {"$ref": "#/$defs/lxc_only"}}}
             }
           }
         }

@@ -18,8 +18,10 @@ resource "proxmox_virtual_environment_vm" "guest" {
   dynamic "cpu" {
     for_each = each.value.cores == null && !can(each.value.options.cpu) ? [] : [1]
     content {
-      cores = each.value.cores
-      type  = try(each.value.options.cpu, null)
+      cores   = each.value.cores
+      sockets = try(each.value.options.sockets, null)
+      numa    = try(each.value.options.numa, null)
+      type    = try(each.value.options.cpu, null)
     }
   }
 
@@ -55,6 +57,7 @@ resource "proxmox_virtual_environment_vm" "guest" {
     for_each = each.value.memory == null ? [] : [each.value.memory]
     content {
       dedicated = memory.value
+      floating  = try(each.value.options.balloon, null)
     }
   }
 
@@ -144,8 +147,10 @@ resource "proxmox_virtual_environment_vm" "disposable" {
   dynamic "cpu" {
     for_each = each.value.cores == null && !can(each.value.options.cpu) ? [] : [1]
     content {
-      cores = each.value.cores
-      type  = try(each.value.options.cpu, null)
+      cores   = each.value.cores
+      sockets = try(each.value.options.sockets, null)
+      numa    = try(each.value.options.numa, null)
+      type    = try(each.value.options.cpu, null)
     }
   }
 
@@ -181,6 +186,7 @@ resource "proxmox_virtual_environment_vm" "disposable" {
     for_each = each.value.memory == null ? [] : [each.value.memory]
     content {
       dedicated = memory.value
+      floating  = try(each.value.options.balloon, null)
     }
   }
 
