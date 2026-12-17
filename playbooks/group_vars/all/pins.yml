@@ -35,3 +35,6 @@ terraform_bpg_proxmox_version: "0.123.1"
 pve_smartmontools_package_version: "7.5-pve2"
 # Proxmox hosts (pve_host), held: the only build in Debian trixie's main amd64 index on 2026-12-09, published 2025-06-22.
 pve_age_package_version: "1.2.1-1+b5"
+# Proxmox hosts (pve_host) whose site file states zram_swap_mib, held: the only build in Debian trixie's main amd64 index
+# on 2026-12-17 (apt-cache policy on a Proxmox VE 9 host; .deb SHA-256 4df54f087272f90099f104b4c9eb9dba3508f5fa5bc879e095a872f2cca88239).
+pve_zram_generator_package_version: "1.2.1-2"

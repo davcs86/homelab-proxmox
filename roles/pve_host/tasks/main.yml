@@ -33,6 +33,9 @@
 - name: ZFS hygiene and the kernel pin
   ansible.builtin.import_tasks: zfs.yml
 
+- name: Compressed swap in RAM, where the site file states it
+  ansible.builtin.import_tasks: swap.yml
+
 - name: Heartbeat to Gatus
   ansible.builtin.import_tasks: heartbeat.yml
 
