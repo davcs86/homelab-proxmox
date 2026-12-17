@@ -10,6 +10,8 @@ resource "proxmox_virtual_environment_container" "guest" {
     for_each = each.value.template == null ? [] : [each.value.template]
     content {
       template_file_id = "${local.image_storage}:vztmpl/${operating_system.value}"
+      # Guests are Debian. The provider's default, unmanaged, has Proxmox write no network or hostname into the guest.
+      type = "debian"
     }
   }
 
@@ -134,6 +136,8 @@ resource "proxmox_virtual_environment_container" "disposable" {
     for_each = each.value.template == null ? [] : [each.value.template]
     content {
       template_file_id = "${local.image_storage}:vztmpl/${operating_system.value}"
+      # Guests are Debian. The provider's default, unmanaged, has Proxmox write no network or hostname into the guest.
+      type = "debian"
     }
   }
 

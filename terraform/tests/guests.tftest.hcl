@@ -245,6 +245,10 @@ run "target_creates_lxc" {
     condition     = proxmox_virtual_environment_container.guest["cache"].operating_system[0].template_file_id == "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"
     error_message = "cache is not created from its vztmpl image"
   }
+  assert {
+    condition     = proxmox_virtual_environment_container.guest["cache"].operating_system[0].type == "debian"
+    error_message = "a container made from a template is typed debian, so Proxmox writes its network and hostname (the provider's default is unmanaged)"
+  }
 }
 
 run "cluster_member_create" {
