@@ -470,6 +470,67 @@ class CheckModeOnAFreshHost(unittest.TestCase):
         self.assertEqual(holds[0].get("when"), f"not (ansible_check_mode and {install['register']} is changed)")
 
 
+class ZramSwap(unittest.TestCase):
+    """Compressed swap in RAM, only where the site file states a size: the generator pinned and held, its one device at
+    that size, and nothing that fails in a check before the first converge (the package and its units are not there yet)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = yaml.safe_load((ROLE / "tasks/swap.yml").read_text())
+
+    def task(self, module):
+        found = [t for t in self.tasks if module in t]
+        self.assertEqual(len(found), 1, module)
+        return found[0]
+
+    def rendered(self, **variables):
+        import jinja2
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        return jinja2.Environment().from_string(defaults["pve_host_zram_swap_mib"]).render(**variables).strip()
+
+    def test_a_node_reads_its_own_size_and_none_is_zero(self):
+        self.assertEqual(self.rendered(pve_host_site={"kind": "standalone", "host": "pve", "zram_swap_mib": 4096},
+                                       inventory_hostname="pve"), "4096")
+        self.assertEqual(self.rendered(pve_host_site={"kind": "standalone", "host": "pve"}, inventory_hostname="pve"), "0")
+        cluster = {"kind": "cluster", "members": [{"name": "a"}, {"name": "b", "zram_swap_mib": 2048}]}
+        self.assertEqual(self.rendered(pve_host_site=cluster, inventory_hostname="b"), "2048")
+        self.assertEqual(self.rendered(pve_host_site=cluster, inventory_hostname="a"), "0")
+
+    def test_the_role_runs_it_and_every_task_needs_a_stated_size(self):
+        main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        self.assertIn("swap.yml", [t.get("ansible.builtin.import_tasks") for t in main])
+        for t in self.tasks:
+            with self.subTest(task=t["name"]):
+                self.assertIn("pve_host_zram_swap_mib | int > 0", str(t.get("when")))
+
+    def test_the_generator_is_pinned_and_held(self):
+        install = self.task("ansible.builtin.apt")
+        self.assertEqual(install["ansible.builtin.apt"]["name"], "systemd-zram-generator={{ pve_zram_generator_package_version }}")
+        pins = yaml.safe_load((ROOT / "playbooks/group_vars/all/pins.yml").read_text())
+        self.assertRegex(pins["pve_zram_generator_package_version"], r"^\d[\w.+~-]*$")
+        hold = self.task("ansible.builtin.dpkg_selections")
+        self.assertEqual(hold["ansible.builtin.dpkg_selections"], {"name": "systemd-zram-generator", "selection": "hold"})
+        self.assertIn(f"not (ansible_check_mode and {install['register']} is changed)", hold["when"])
+
+    def test_one_device_of_the_stated_size_in_the_administrators_file(self):
+        conf = self.task("ansible.builtin.copy")["ansible.builtin.copy"]
+        self.assertEqual(conf["dest"], "/etc/systemd/zram-generator.conf")  # replaces the vendor file of the same name
+        self.assertEqual(conf["content"].replace("{{ pve_host_zram_swap_mib }}", "4096"),
+                         "# Managed by Ansible (roles/pve_host).\n[zram0]\nzram-size = 4096\n")
+
+    def test_a_changed_size_recreates_the_device_and_swap_is_on(self):
+        install, conf = self.task("ansible.builtin.apt")["register"], self.task("ansible.builtin.copy")["register"]
+        units = [t for t in self.tasks if "ansible.builtin.systemd_service" in t]
+        by = {t["ansible.builtin.systemd_service"].get("name", "daemon"): t for t in units}
+        self.assertEqual(list(by), ["daemon", "systemd-zram-setup@zram0.service", "dev-zram0.swap"])
+        self.assertTrue(by["daemon"]["ansible.builtin.systemd_service"]["daemon_reload"])
+        self.assertEqual(by["systemd-zram-setup@zram0.service"]["ansible.builtin.systemd_service"]["state"], "stopped")
+        self.assertIn(f"{conf} is changed", by["systemd-zram-setup@zram0.service"]["when"])
+        self.assertEqual(by["dev-zram0.swap"]["ansible.builtin.systemd_service"]["state"], "started")
+        for name in ("systemd-zram-setup@zram0.service", "dev-zram0.swap"):  # units that a check on a fresh host does not have
+            self.assertIn(f"not (ansible_check_mode and ({install} is changed or {conf} is changed))", by[name]["when"])
+
+
 class KernelPin(unittest.TestCase):
     """The pin the role reads from `proxmox-boot-tool kernel list`, rendered by Ansible with the task's own vars."""
 
