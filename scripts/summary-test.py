@@ -133,6 +133,39 @@ class Gate(Base):
         self.assertNotEqual(r.returncode, 0)
 
 
+class Where(Base):
+    """where: the host that holds a guest, by the name the addresses and SSH use; Proxmox reports its node's own name."""
+    def where(self, site, node):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "site.yml").write_text(yaml.safe_dump(site))
+            Path(d, "resources.json").write_text(json.dumps([{"vmid": 100, "node": node, "type": "lxc"}]))
+            Path(d, "addresses.json").write_text(json.dumps({"pve": "100.64.0.1", "pve-a": "100.64.0.2"}))
+            return subprocess.run([sys.executable, str(SUMMARY), "where", "--site", str(Path(d, "site.yml")), "--resources",
+                                   str(Path(d, "resources.json")), "--addresses", str(Path(d, "addresses.json")), "db"],
+                                  capture_output=True, text=True, check=False)
+
+    GUESTS = [{"name": "db", "kind": "lxc", "vmid": 100}]
+
+    def test_a_standalone_sites_node_name_differs_from_its_host(self):
+        r = self.where({"kind": "standalone", "host": "pve", "node": "pve01", "guests": self.GUESTS}, "pve01")
+        self.assertEqual((r.returncode, r.stdout), (0, "db lxc 100 pve 100.64.0.1\n"), r.stderr)
+
+    def test_a_standalone_site_without_node_is_named_as_its_host(self):
+        r = self.where({"kind": "standalone", "host": "pve", "guests": self.GUESTS}, "pve")
+        self.assertEqual((r.returncode, r.stdout), (0, "db lxc 100 pve 100.64.0.1\n"), r.stderr)
+
+    def test_a_cluster_member_is_its_node(self):
+        r = self.where({"kind": "cluster", "members": [{"name": "pve-a"}, {"name": "pve-b"}], "guests": self.GUESTS}, "pve-a")
+        self.assertEqual((r.returncode, r.stdout), (0, "db lxc 100 pve-a 100.64.0.2\n"), r.stderr)
+
+    def test_a_node_that_is_no_host_of_the_site_stops_it(self):
+        for site in ({"kind": "standalone", "host": "pve", "node": "pve01", "guests": self.GUESTS},
+                     {"kind": "cluster", "members": [{"name": "pve-a"}], "guests": self.GUESTS}):
+            r = self.where(site, "elsewhere")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("db (vmid 100) runs on no host of the site (elsewhere)", r.stderr)
+
+
 class Render(Base):
     def test_waiting_for_add_guest(self):
         out = self.render("--plan-json", self.write("plan.json", plan(waiting=["new-a", "new-b"])),

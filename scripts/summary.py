@@ -5,7 +5,7 @@
       site file sets down, at its disposable address. Prints `import <guest>`, `destroy <guest>`; exits 1 with reasons.
   down --site F  `<guest> <vmid>` for each guest the site file sets down.
   missing-keys --site F --inventory D  adopted configured guests whose alias has no line in known_hosts(_guests).
-  where --site F --resources R --addresses A <guest>...  `<guest> <kind> <vmid> <node> <address>` for each.
+  where --site F --resources R --addresses A <guest>...  `<guest> <kind> <vmid> <host> <address>` for each.
   render --site F --inventory D --title T [...]  the job summary in Markdown; a file given but absent is left out."""
 import argparse
 import json
@@ -81,7 +81,12 @@ def missing_keys(site, inventory):
 
 
 def where(site, resources, addresses, names):
-    by_name = {g["name"]: g for g in guests(site)}
+    doc = yaml.safe_load(Path(site).read_text())
+    by_name = {g["name"]: g for g in doc.get("guests") or []}
+    # Proxmox reports a guest's node by the node's own name; the addresses and SSH go by the host's (a standalone site's
+    # `node` is the one place the two differ).
+    hosts = ({doc.get("node", doc["host"]): doc["host"]} if doc["kind"] == "standalone"
+             else {m["name"]: m["name"] for m in doc["members"]})
     nodes = {r["vmid"]: r.get("node") for r in load_json(resources) if "vmid" in r}
     addr = load_json(addresses)
     out = []
@@ -90,9 +95,10 @@ def where(site, resources, addresses, names):
         if g is None:
             sys.exit(f"{n} is not a guest of the site")
         node = nodes.get(g["vmid"])
-        if node not in addr:
+        host = hosts.get(node)
+        if host not in addr:
             sys.exit(f"{n} (vmid {g['vmid']}) runs on no host of the site ({node})")
-        out.append(f"{n} {g['kind']} {g['vmid']} {node} {addr[node]}")
+        out.append(f"{n} {g['kind']} {g['vmid']} {host} {addr[host]}")
     return out
 
 
