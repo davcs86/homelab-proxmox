@@ -59,7 +59,9 @@ case "$1" in
   guest)
     [ "$(cat "$G/power")" = running ] || exit 1
     case "$2" in
-      ping) exit 0 ;;
+      # As Proxmox: the agent's ping is "qm guest cmd <vmid> ping"; there is no "qm guest ping".
+      cmd) [ "$4" = ping ] || { echo "qm $*: not faked" >&2; exit 2; } ;;
+      ping) echo "ERROR: unknown command 'qm guest ping'" >&2; exit 255 ;;
       exec)
         shift 3
         while [ "$1" != -- ]; do shift; done
