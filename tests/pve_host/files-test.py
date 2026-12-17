@@ -458,6 +458,17 @@ class CheckModeOnAFreshHost(unittest.TestCase):
                                         f"runs in check mode though {parent} may not exist: when: {when!r}")
         self.assertGreaterEqual(checked, 1)
 
+    def test_a_hold_is_skipped_while_its_package_is_only_planned(self):
+        """dpkg_selections fails on a package that is not installed, and in a check the install before it only reports a change."""
+        tasks = yaml.safe_load((ROLE / "tasks/packages.yml").read_text())
+        install = next(t for t in tasks if "ansible.builtin.apt" in t)
+        holds = [t for t in tasks if "ansible.builtin.dpkg_selections" in t]
+        self.assertEqual(len(holds), 1)
+        self.assertEqual(sorted(n.split("=")[0] for n in install["ansible.builtin.apt"]["name"]), sorted(holds[0]["loop"]))
+        self.assertLess(tasks.index(install), tasks.index(holds[0]))
+        self.assertTrue(install.get("register"))
+        self.assertEqual(holds[0].get("when"), f"not (ansible_check_mode and {install['register']} is changed)")
+
 
 class KernelPin(unittest.TestCase):
     """The pin the role reads from `proxmox-boot-tool kernel list`, rendered by Ansible with the task's own vars."""
