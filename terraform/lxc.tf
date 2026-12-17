@@ -17,6 +17,7 @@ resource "proxmox_virtual_environment_container" "guest" {
     for_each = each.value.cores == null ? [] : [each.value.cores]
     content {
       cores = cpu.value
+      limit = try(each.value.options.cpulimit, null)
     }
   }
 
@@ -82,7 +83,9 @@ resource "proxmox_virtual_environment_container" "guest" {
     prevent_destroy = true
     # Root-only settings (root_only) are applied from the host, never by this token; a NIC's firewall flag is the
     # owner's, at every index the provider allows (32).
-    ignore_changes = [clone, template, initialization, started, node_name, operating_system, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough,
+    # console is the owner's. vm_id and timeout_start: the provider leaves them empty on import, and setting them then
+    # is an update the gate refuses; a vmid edited later would need a replacement, which prevent_destroy refuses anyway.
+    ignore_changes = [clone, template, initialization, started, node_name, operating_system, console, vm_id, timeout_start, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough,
       network_interface[0].firewall, network_interface[1].firewall, network_interface[2].firewall, network_interface[3].firewall,
       network_interface[4].firewall, network_interface[5].firewall, network_interface[6].firewall, network_interface[7].firewall,
       network_interface[8].firewall, network_interface[9].firewall, network_interface[10].firewall, network_interface[11].firewall,
@@ -138,6 +141,7 @@ resource "proxmox_virtual_environment_container" "disposable" {
     for_each = each.value.cores == null ? [] : [each.value.cores]
     content {
       cores = cpu.value
+      limit = try(each.value.options.cpulimit, null)
     }
   }
 
@@ -202,7 +206,9 @@ resource "proxmox_virtual_environment_container" "disposable" {
   lifecycle {
     # Root-only settings (root_only) are applied from the host, never by this token; a NIC's firewall flag is the
     # owner's, at every index the provider allows (32).
-    ignore_changes = [clone, template, initialization, started, node_name, operating_system, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough,
+    # console is the owner's. vm_id and timeout_start: the provider leaves them empty on import, and setting them then
+    # is an update the gate refuses; a vmid edited later would need a replacement, which prevent_destroy refuses anyway.
+    ignore_changes = [clone, template, initialization, started, node_name, operating_system, console, vm_id, timeout_start, features[0].keyctl, features[0].fuse, features[0].mount, device_passthrough,
       network_interface[0].firewall, network_interface[1].firewall, network_interface[2].firewall, network_interface[3].firewall,
       network_interface[4].firewall, network_interface[5].firewall, network_interface[6].firewall, network_interface[7].firewall,
       network_interface[8].firewall, network_interface[9].firewall, network_interface[10].firewall, network_interface[11].firewall,

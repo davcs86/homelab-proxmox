@@ -212,6 +212,27 @@ class Schema(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertEqual(errors(doc), [])
 
+    def test_an_adopted_guests_cpu_and_balloon_settings(self):
+        """What an existing guest holds and the provider would otherwise reset on import: a VM's sockets, NUMA and balloon
+        minimum, an LXC's CPU limit. Each on its own kind only."""
+        vm, lxc = {"sockets": 4, "numa": True, "balloon": 512}, {"cpulimit": 2}
+        doc = example()
+        guest(doc, "backup")["options"] = guest(doc, "backup").get("options", {}) | vm
+        guest(doc, "db")["options"] |= lxc
+        self.assertEqual(errors(doc), [])
+        for name, options in (("db", vm), ("backup", lxc)):
+            for key, value in options.items():
+                doc = example()
+                guest(doc, name)["options"] = guest(doc, name).get("options", {}) | {key: value}
+                with self.subTest(guest=name, key=key):
+                    self.assertNotEqual(errors(doc), [])
+        for key, bad in (("sockets", 0), ("sockets", "4"), ("numa", 1), ("balloon", -1), ("cpulimit", -1), ("cpulimit", "2")):
+            doc = example()
+            name = "db" if key == "cpulimit" else "backup"
+            guest(doc, name)["options"] = guest(doc, name).get("options", {}) | {key: bad}
+            with self.subTest(key=key, bad=bad):
+                self.assertNotEqual(errors(doc), [])
+
     def test_a_created_lxc_states_swap(self):
         new = {"name": "new", "kind": "lxc", "vmid": 120, "template": "debian-13-standard_13.1-2_amd64.tar.zst", "cores": 1,
                "memory": 512, "disks": [{"storage": "local-zfs", "size": 8}], "network": [{"name": "eth0", "bridge": "vmbr0"}],
