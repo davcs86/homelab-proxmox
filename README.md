@@ -52,7 +52,8 @@ A site's own jobs take `site` and run in its environment `proxmox-<site>` (it sc
 gated plan whose SHA-256 the summary names; with it typed, the apply of that plan; `target_guest` and `first_contact` for
 add-guest), `home-proxmox-host.yml` (`mode` `check` or `converge`; a converge needs `confirm`, the site's name) and
 `home-proxmox-upgrade.yml` (the host's packages; `confirm`, `kernel`).
-A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md`. First builds:
+A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md` (the order and its pitfalls:
+`docs/runbooks/new-node-checklist.md`). First builds:
 `docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
 
 ## Versions

@@ -41,6 +41,8 @@ for its **proxmox-host** caller, and so on).
 
 ## A new node
 
+The order, what to read on the host first and what the first onboarding got wrong: `new-node-checklist.md`.
+
 ### 1. Keys and the environment
 
 On your machine, two new keys for the site (no passphrase; CI holds the private halves):
@@ -262,9 +264,10 @@ or while the running kernel is not the pinned one.
   with no line in `known_hosts` or `known_hosts_guests` has its host key in the apply's summary: pin it with
   **node-admin → pin-host-key** (`host`: its inventory name, `public_key`: that key).
 - **Adding a guest:** the guest's site-file entry, inventory entry and tag with grants in one PR; merge; **deploy**; then
-  one **add-guest** run (`site`, `guest`): the join key (`mint-key`), images, the targeted plan and apply with first
-  contact, `pin-host-key`, the plays. A failed run is resumed by running it again. Add guests **one at a time**: parallel
-  runs push the same `ci-authkey.sops.yaml` and `known_hosts_guests`. First contact refuses an `adopted` guest: it would
+  **add-guest** (`site`, `guest`), two runs as proxmox-apply is: without `plan_sha256`, the join key (`mint-key`), the
+  images and the targeted plan; with the SHA-256 that run prints, the apply with first contact, `pin-host-key` and the
+  plays. Merge nothing between the two: the plan is admitted at one commit. A failed run is resumed by running both
+  again. Add guests **one at a time**: parallel runs push the same `ci-authkey.sops.yaml` and `known_hosts_guests`. First contact refuses an `adopted` guest: it would
   restart a serving guest.
 - **Retiring:** `retired: true`, merged; **proxmox-apply**'s `retire` job snapshots the state and `terraform state rm`s
   it. The guest keeps running; deleting it is yours, in Proxmox. When you delete it, also delete
