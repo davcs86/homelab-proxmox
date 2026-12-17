@@ -44,6 +44,7 @@ guests:
     options:
       unprivileged: true
       swap: 512
+      cpulimit: 2
   - name: app
     kind: vm
     vmid: 111
@@ -101,6 +102,9 @@ guests:
         ip: dhcp
     options:
       cpu: host
+      sockets: 2
+      numa: true
+      balloon: 512
       agent: true
       scsihw: virtio-scsi-single
       ostype: l26

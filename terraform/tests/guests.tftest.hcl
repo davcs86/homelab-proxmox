@@ -317,6 +317,9 @@ run "options_reach_the_resources" {
     condition = (
       proxmox_virtual_environment_vm.guest["web"].agent[0].enabled == true &&
       proxmox_virtual_environment_vm.guest["web"].cpu[0].type == "host" &&
+      proxmox_virtual_environment_vm.guest["web"].cpu[0].sockets == 2 &&
+      proxmox_virtual_environment_vm.guest["web"].cpu[0].numa == true &&
+      proxmox_virtual_environment_vm.guest["web"].memory[0].floating == 512 &&
       proxmox_virtual_environment_vm.guest["web"].scsi_hardware == "virtio-scsi-single" &&
       proxmox_virtual_environment_vm.guest["web"].operating_system[0].type == "l26" &&
       proxmox_virtual_environment_vm.guest["web"].serial_device[0].device == "socket" &&
@@ -330,7 +333,9 @@ run "options_reach_the_resources" {
       proxmox_virtual_environment_container.guest["cache"].unprivileged == true &&
       proxmox_virtual_environment_container.guest["cache"].memory[0].swap == 256 &&
       proxmox_virtual_environment_container.guest["db"].unprivileged == true &&
-      proxmox_virtual_environment_container.guest["db"].memory[0].swap == 512
+      proxmox_virtual_environment_container.guest["db"].memory[0].swap == 512 &&
+      proxmox_virtual_environment_container.guest["db"].cpu[0].limit == 2 &&
+      proxmox_virtual_environment_container.guest["cache"].cpu[0].limit == null
     )
     error_message = "the LXCs' options do not reach the containers"
   }
@@ -341,7 +346,10 @@ run "options_reach_the_resources" {
       length(proxmox_virtual_environment_vm.guest["app"].agent) == 0 &&
       length(proxmox_virtual_environment_vm.guest["app"].operating_system) == 0 &&
       length(proxmox_virtual_environment_vm.guest["app"].serial_device) == 0 &&
-      proxmox_virtual_environment_vm.guest["app"].cpu[0].type == null
+      proxmox_virtual_environment_vm.guest["app"].cpu[0].type == null &&
+      proxmox_virtual_environment_vm.guest["app"].cpu[0].sockets == null &&
+      proxmox_virtual_environment_vm.guest["app"].cpu[0].numa == null &&
+      proxmox_virtual_environment_vm.guest["app"].memory[0].floating == null
     )
     error_message = "an option the site file leaves out is set on app"
   }
