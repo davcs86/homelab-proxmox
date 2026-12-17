@@ -34,7 +34,9 @@ init() {
   terraform init -input=false -no-color -reconfigure -backend-config="path=$1" -lockfile=readonly || fail "terraform init failed"
 }
 
+# Before a site's first apply there is no state file, and terraform state list fails without one: nothing is in the state.
 listing() {
+  [ -f "$state/terraform.tfstate" ] || return 0
   terraform state list || fail "terraform state list failed"
 }
 
