@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pushes Proxmox health to Gatus (pve_host). Fails while the root-access flag exists; the owner deletes it by hand.
+# Pushes Proxmox health, and each guest's, to Gatus (pve_host). Fails while the root-access flag exists; the owner deletes it by hand.
 set -u
 # shellcheck source=/dev/null
 . /etc/pve-heartbeat.env
@@ -22,4 +22,23 @@ done
 [ ! -e /var/lib/homelab/root-access-changed ] || { ok=false; why="$why root-access-changed"; }
 args=(--url-query "success=$ok")
 [ "$ok" = true ] || args+=(--url-query "error=${why# }")
-exec curl -fsS --max-time 15 -X POST -K /etc/pve-heartbeat.curl "${args[@]}" "https://$STATUS_HOST/api/v1/endpoints/$ENDPOINT/external" >/dev/null
+rc=0
+curl -fsS --max-time 15 -X POST -K /etc/pve-heartbeat.curl "${args[@]}" "https://$STATUS_HOST/api/v1/endpoints/$ENDPOINT/external" >/dev/null || rc=1
+# One push a guest of the site file that names an endpoint: name:kind:vmid:endpoint:agent. Up: Proxmox reports it running
+# and it answers (a container runs a command; a VM's agent, where it has one, answers a ping). A guest this node has no
+# status for (another member holds it, or it is gone) is not pushed: silence is what alerts.
+for guest in ${GUESTS[@]+"${GUESTS[@]}"}; do
+  IFS=: read -r name kind vmid endpoint agent <<< "$guest"
+  if [ "$kind" = lxc ]; then tool=pct; else tool=qm; fi
+  status=$("$tool" status "$vmid" 2>/dev/null) || continue
+  gargs=(--url-query "success=true")
+  if [ "$status" != "status: running" ]; then
+    gargs=(--url-query "success=false" --url-query "error=stopped")
+  elif [ "$kind" = lxc ]; then
+    timeout 10 pct exec "$vmid" -- true >/dev/null 2>&1 || gargs=(--url-query "success=false" --url-query "error=no-answer")
+  elif [ "$agent" = 1 ]; then
+    timeout 10 qm guest cmd "$vmid" ping >/dev/null 2>&1 || gargs=(--url-query "success=false" --url-query "error=no-answer")
+  fi
+  curl -fsS --max-time 15 -X POST -K "/etc/pve-heartbeat.d/$name.curl" "${gargs[@]}" "https://$STATUS_HOST/api/v1/endpoints/$endpoint/external" >/dev/null || rc=1
+done
+exit "$rc"

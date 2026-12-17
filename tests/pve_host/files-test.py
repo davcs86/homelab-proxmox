@@ -146,7 +146,7 @@ def render(site_edit=None):
             items.append({"src": src, "dest": str(root) + dest, "mode": mode})
         probe = Path(d, "roles/probe")
         (probe / "tasks").mkdir(parents=True)
-        for part in ("defaults", "templates"):
+        for part in ("defaults", "templates", "filter_plugins"):
             (probe / part).symlink_to(ROLE / part)
         (probe / "tasks/main.yml").write_text(yaml.safe_dump([{"ansible.builtin.template": {
             "src": "{{ item.src }}", "dest": "{{ item.dest }}", "mode": "{{ item.mode }}"}, "loop": items}]))
@@ -194,6 +194,11 @@ class Rendered(unittest.TestCase):
         env = render(cluster)["/etc/pve-heartbeat.env"][0].decode()
         self.assertIn("ENDPOINT=home_pve-heartbeat\n", env)
         self.assertIn("POOLS=(rpool tank)\n", env)
+
+    def test_the_env_file_lists_the_guests_that_name_an_endpoint(self):
+        def named(doc):
+            doc["guests"][0]["heartbeat_endpoint"] = "home_guest-db"
+        self.assertIn("GUESTS=(db:lxc:101:home_guest-db:0)\n", render(named)["/etc/pve-heartbeat.env"][0].decode())
 
     def test_only_the_token_file_is_secret_and_it_is_never_logged(self):
         secret = [dest for f in TEMPLATE_FILES for _, dest, _, no_log in template_tasks(f) if no_log]
@@ -316,28 +321,26 @@ class GuestHeartbeats(unittest.TestCase):
         power, answers = power or {}, answers or {}
         with tempfile.TemporaryDirectory() as d:
             root, bins = Path(d, "root"), Path(d, "bin")
-            for sub in ("etc/pve/lxc", "etc/pve/qemu-server", "etc/pve-heartbeat.d"):
-                (root / sub).mkdir(parents=True)
+            (root / "etc/pve-heartbeat.d").mkdir(parents=True)
             bins.mkdir()
             text = HEARTBEAT.read_text()
-            for p in ("/etc/pve-heartbeat", "/var/lib/homelab", "/etc/pve/"):
+            for p in ("/etc/pve-heartbeat", "/var/lib/homelab"):
                 self.assertIn(p, text)
                 text = text.replace(p, f"{root}{p}")
             Path(d, "hb.sh").write_text(text)
             (root / "etc/pve-heartbeat.env").write_text(
                 "STATUS_HOST=status.example\nENDPOINT=home_proxmox-heartbeat\nPOOLS=(rpool)\nSMART_DEVICES=(/dev/nvme0)\n"
                 f"GUESTS=({' '.join(guests)})\n")
-            for g in guests:
-                _, kind, vmid, _, _ = g.split(":")
-                if here is None or vmid in here:
-                    (root / ("etc/pve/lxc" if kind == "lxc" else "etc/pve/qemu-server") / f"{vmid}.conf").write_text("")
-            Path(d, "state.json").write_text(json.dumps({"power": power, "answers": answers, "failing": list(failing)}))
+            gone = [] if here is None else [g.split(":")[2] for g in guests if g.split(":")[2] not in here]
+            Path(d, "state.json").write_text(json.dumps({"power": power, "answers": answers, "failing": list(failing), "gone": gone}))
             tool = f"""#!/usr/bin/env python3
 import json, sys
 s = json.load(open("{d}/state.json"))
 open("{d}/calls", "a").write(" ".join([sys.argv[0].rsplit("/", 1)[1], *sys.argv[1:]]) + "\\n")
-vmid = sys.argv[2]
+vmid = sys.argv[3] if sys.argv[1] == "guest" else sys.argv[2]
 if sys.argv[1] == "status":
+    if vmid in s["gone"]:
+        sys.exit("Configuration file 'nodes/pve/x/" + vmid + ".conf' does not exist")
     print("status: " + s["power"].get(vmid, "running"))
 else:
     sys.exit(0 if s["answers"].get(vmid, True) else 1)
@@ -391,7 +394,7 @@ sys.exit(22 if any(f in sys.argv[-1] for f in json.load(open("{d}/state.json"))[
         """A cluster's other member holds it, or it is gone: silence is what alerts."""
         rc, pushes, calls = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"], here={"102"})
         self.assertEqual((rc, [p[0] for p in pushes]), (0, ["home_proxmox-heartbeat", "home_guest-app"]))
-        self.assertEqual(calls, ["qm status 102", "qm guest cmd 102 ping"])
+        self.assertEqual(calls, ["pct status 101", "qm status 102", "qm guest cmd 102 ping"])
 
     def test_a_failed_push_fails_the_run_and_the_others_are_still_pushed(self):
         rc, pushes, _ = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"], failing=["home_guest-db"])

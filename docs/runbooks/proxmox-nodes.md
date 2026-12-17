@@ -143,6 +143,13 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
 - **The heartbeat**: an `edge_monitors` entry like the example's `proxmox-heartbeat`, with `site: <site>` and
   `key: gatus_heartbeat_<host>_token` (the key `pve_host` reads); its Gatus endpoint (`<group>_<name>`) is the site
   file's `heartbeat.endpoint`.
+- **A heartbeat for a guest** (optional): the guest's `heartbeat_endpoint` in the site file, and an `edge_monitors`
+  entry with `kind: heartbeat`, `site: <site>` and `key: gatus_heartbeat_guest_<name, - as _>_token`. The host's
+  `pve-heartbeat` pushes it each run: up while Proxmox reports the guest running and it answers (a container runs a
+  command; a VM with `options.agent` answers an agent ping), otherwise `stopped` or `no-answer`. Nothing is installed in
+  the guest. A guest set `state: down` is not pushed: the PR that sets it down removes its monitor. It shows the guest
+  is up on its host, not that the guest reaches the edge; with the host down, every guest's heartbeat is silent too.
+  After adding one: `init-secrets` with `fill_missing`, `deploy`, then `proxmox-host` converge.
 
 ### 4. After the merge
 

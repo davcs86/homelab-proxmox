@@ -1,0 +1,43 @@
+---
+# One token file a guest the host pushes a heartbeat for (site file: guests[].heartbeat_endpoint); pve-heartbeat reads them.
+- name: Every guest heartbeat has its token
+  ansible.builtin.assert:
+    that: item.key in edge_secrets
+    fail_msg: >-
+      No {{ item.key }} in secrets/nodes/{{ pve_site }}/heartbeat.sops.yaml: add the guest's heartbeat to edge_monitors
+      with that key and `site: {{ pve_site }}`, then run init-secrets with fill_missing.
+    quiet: true
+  loop: "{{ pve_host_guest_heartbeat_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Folder of the guests' heartbeat tokens
+  ansible.builtin.file:
+    path: /etc/pve-heartbeat.d
+    state: directory
+    mode: "0700"
+
+- name: Guest heartbeat token and edge address (curl config)
+  ansible.builtin.template:
+    src: pve-heartbeat-guest.curl.j2
+    dest: /etc/pve-heartbeat.d/{{ item.name }}.curl
+    mode: "0600"
+  loop: "{{ pve_host_guest_heartbeat_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Token files on the host
+  ansible.builtin.find:
+    paths: /etc/pve-heartbeat.d
+    patterns: "*.curl"
+  register: _hb_guest_files
+
+- name: Remove the token file of a guest no longer pushed
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ _hb_guest_files.files | map(attribute='path')
+       | difference(pve_host_guest_heartbeat_list | map(attribute='name') | map('regex_replace', '^(.*)$', '/etc/pve-heartbeat.d/\\1.curl'))
+       | list }}
