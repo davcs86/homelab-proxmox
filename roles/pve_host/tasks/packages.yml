@@ -50,12 +50,15 @@
     allow_downgrade: true
     update_cache: true
     cache_valid_time: 3600
+  register: _host_packages
 
+# In a check before the first converge a package is not installed yet, and dpkg_selections fails on one that is not.
 - name: Hold them, so a hand-run upgrade skips them
   ansible.builtin.dpkg_selections:
     name: "{{ item }}"
     selection: hold
   loop: [smartmontools, age]
+  when: not (ansible_check_mode and _host_packages is changed)
 
 - name: Tailscale's version and selection
   ansible.builtin.command: dpkg-query -W -f='${Version} ${db:Status-Want}' tailscale
