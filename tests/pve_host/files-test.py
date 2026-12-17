@@ -308,6 +308,148 @@ def load_filters():
     return module.FilterModule().filters()
 
 
+class GuestHeartbeats(unittest.TestCase):
+    """files/pve-heartbeat with GUESTS: after the host's own push, one push a guest that is on this node, with the guest's
+    own token file; fake pct, qm and curl, the script's absolute paths rewritten under a temporary root."""
+
+    def run_script(self, guests, power=None, answers=None, here=None, failing=()):
+        power, answers = power or {}, answers or {}
+        with tempfile.TemporaryDirectory() as d:
+            root, bins = Path(d, "root"), Path(d, "bin")
+            for sub in ("etc/pve/lxc", "etc/pve/qemu-server", "etc/pve-heartbeat.d"):
+                (root / sub).mkdir(parents=True)
+            bins.mkdir()
+            text = HEARTBEAT.read_text()
+            for p in ("/etc/pve-heartbeat", "/var/lib/homelab", "/etc/pve/"):
+                self.assertIn(p, text)
+                text = text.replace(p, f"{root}{p}")
+            Path(d, "hb.sh").write_text(text)
+            (root / "etc/pve-heartbeat.env").write_text(
+                "STATUS_HOST=status.example\nENDPOINT=home_proxmox-heartbeat\nPOOLS=(rpool)\nSMART_DEVICES=(/dev/nvme0)\n"
+                f"GUESTS=({' '.join(guests)})\n")
+            for g in guests:
+                _, kind, vmid, _, _ = g.split(":")
+                if here is None or vmid in here:
+                    (root / ("etc/pve/lxc" if kind == "lxc" else "etc/pve/qemu-server") / f"{vmid}.conf").write_text("")
+            Path(d, "state.json").write_text(json.dumps({"power": power, "answers": answers, "failing": list(failing)}))
+            tool = f"""#!/usr/bin/env python3
+import json, sys
+s = json.load(open("{d}/state.json"))
+open("{d}/calls", "a").write(" ".join([sys.argv[0].rsplit("/", 1)[1], *sys.argv[1:]]) + "\\n")
+vmid = sys.argv[2]
+if sys.argv[1] == "status":
+    print("status: " + s["power"].get(vmid, "running"))
+else:
+    sys.exit(0 if s["answers"].get(vmid, True) else 1)
+"""
+            fakes = {"zpool": "#!/bin/sh\ncase \"$1\" in status) echo 'all pools are healthy';; list) echo 40%;; esac\n",
+                     "smartctl": "#!/bin/sh\necho PASSED\n", "pct": tool, "qm": tool,
+                     "curl": f"""#!/usr/bin/env python3
+import json, sys
+open("{d}/curl.calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(22 if any(f in sys.argv[-1] for f in json.load(open("{d}/state.json"))["failing"]) else 0)
+"""}
+            for name, body in fakes.items():
+                (bins / name).write_text(body)
+                (bins / name).chmod(0o755)
+            r = subprocess.run(["bash", str(Path(d, "hb.sh"))], env=child_env({"PATH": f"{bins}:{caller_path()}"}),
+                               capture_output=True, text=True, check=False)
+            pushes = []
+            for line in Path(d, "curl.calls").read_text().splitlines():
+                args = json.loads(line)
+                pushes.append((args[-1].rsplit("/endpoints/", 1)[1].removesuffix("/external"),
+                               args[args.index("-K") + 1].removeprefix(str(root)),
+                               [args[i + 1] for i, a in enumerate(args) if a == "--url-query"]))
+            calls = Path(d, "calls").read_text().splitlines() if Path(d, "calls").exists() else []
+        return r.returncode, pushes, calls
+
+    HOST = ("home_proxmox-heartbeat", "/etc/pve-heartbeat.curl", ["success=true"])
+
+    def test_without_guests_only_the_host_is_pushed(self):
+        self.assertEqual(self.run_script([]), (0, [self.HOST], []))
+
+    def test_a_running_guest_that_answers_is_up_with_its_own_token_file(self):
+        rc, pushes, calls = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(pushes, [self.HOST, ("home_guest-db", "/etc/pve-heartbeat.d/db.curl", ["success=true"]),
+                                  ("home_guest-app", "/etc/pve-heartbeat.d/app.curl", ["success=true"])])
+        self.assertEqual(calls, ["pct status 101", "pct exec 101 -- true", "qm status 102", "qm guest cmd 102 ping"])
+
+    def test_a_stopped_guest_and_one_that_does_not_answer_are_down_with_the_reason(self):
+        _, pushes, calls = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"],
+                                           power={"101": "stopped"}, answers={"102": False})
+        self.assertEqual(pushes[1:], [("home_guest-db", "/etc/pve-heartbeat.d/db.curl", ["success=false", "error=stopped"]),
+                                      ("home_guest-app", "/etc/pve-heartbeat.d/app.curl", ["success=false", "error=no-answer"])])
+        self.assertNotIn("pct exec 101 -- true", calls)  # a stopped guest is not asked
+
+    def test_a_vm_without_the_agent_is_up_while_it_runs(self):
+        _, pushes, calls = self.run_script(["backup:vm:105:home_guest-backup:0"])
+        self.assertEqual(pushes[1], ("home_guest-backup", "/etc/pve-heartbeat.d/backup.curl", ["success=true"]))
+        self.assertEqual(calls, ["qm status 105"])
+
+    def test_a_guest_that_is_not_on_this_node_is_not_pushed(self):
+        """A cluster's other member holds it, or it is gone: silence is what alerts."""
+        rc, pushes, calls = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"], here={"102"})
+        self.assertEqual((rc, [p[0] for p in pushes]), (0, ["home_proxmox-heartbeat", "home_guest-app"]))
+        self.assertEqual(calls, ["qm status 102", "qm guest cmd 102 ping"])
+
+    def test_a_failed_push_fails_the_run_and_the_others_are_still_pushed(self):
+        rc, pushes, _ = self.run_script(["db:lxc:101:home_guest-db:0", "app:vm:102:home_guest-app:1"], failing=["home_guest-db"])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual([p[0] for p in pushes], ["home_proxmox-heartbeat", "home_guest-db", "home_guest-app"])
+        rc, pushes, _ = self.run_script(["db:lxc:101:home_guest-db:0"], failing=["home_proxmox-heartbeat"])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual([p[0] for p in pushes], ["home_proxmox-heartbeat", "home_guest-db"])
+
+
+class GuestHeartbeatList(unittest.TestCase):
+    """The filter that reads the site file's guests: who is pushed, and under which token."""
+
+    def setUp(self):
+        self.f = load_filters()["pve_host_guest_heartbeats"]
+
+    def test_only_guests_that_name_an_endpoint_and_are_not_set_down(self):
+        site = {"guests": [
+            {"name": "db", "kind": "lxc", "vmid": 101, "heartbeat_endpoint": "home_guest-db"},
+            {"name": "app-staging", "kind": "vm", "vmid": 102, "heartbeat_endpoint": "home_guest-app-staging", "options": {"agent": True}},
+            {"name": "backup", "kind": "vm", "vmid": 105, "heartbeat_endpoint": "home_guest-backup", "options": {"cpu": "host"}},
+            {"name": "scratch", "kind": "vm", "vmid": 120, "state": "down", "heartbeat_endpoint": "home_guest-scratch"},
+            {"name": "up", "kind": "vm", "vmid": 121, "state": "up", "heartbeat_endpoint": "home_guest-up", "options": {"agent": True}},
+            {"name": "quiet", "kind": "lxc", "vmid": 130}]}
+        self.assertEqual(self.f(site), [
+            {"name": "db", "key": "gatus_heartbeat_guest_db_token", "entry": "db:lxc:101:home_guest-db:0"},
+            {"name": "app-staging", "key": "gatus_heartbeat_guest_app_staging_token", "entry": "app-staging:vm:102:home_guest-app-staging:1"},
+            {"name": "backup", "key": "gatus_heartbeat_guest_backup_token", "entry": "backup:vm:105:home_guest-backup:0"},
+            {"name": "up", "key": "gatus_heartbeat_guest_up_token", "entry": "up:vm:121:home_guest-up:1"}])
+        self.assertEqual(self.f({}), [])
+        self.assertEqual(self.f({"guests": []}), [])
+
+
+class GuestHeartbeatTasks(unittest.TestCase):
+    def setUp(self):
+        self.tasks = yaml.safe_load((ROLE / "tasks/heartbeat-guests.yml").read_text())
+
+    def test_the_role_runs_them_before_the_script_is_enabled(self):
+        imported = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertLess(imported.index("heartbeat-guests.yml"), imported.index("heartbeat.yml"))
+
+    def test_a_missing_token_stops_the_play_with_what_to_run(self):
+        first = self.tasks[0]
+        self.assertIn("ansible.builtin.assert", first)
+        self.assertIn("init-secrets", first["ansible.builtin.assert"]["fail_msg"])
+
+    def test_the_token_files_are_private_never_logged_and_stale_ones_removed(self):
+        (write,) = [t for t in self.tasks if t.get("ansible.builtin.template")]
+        self.assertEqual((write["ansible.builtin.template"]["mode"], write.get("no_log")), ("0600", True))
+        self.assertEqual(write["ansible.builtin.template"]["dest"], "/etc/pve-heartbeat.d/{{ item.name }}.curl")
+        (folder,) = [t for t in self.tasks if t.get("ansible.builtin.file", {}).get("state") == "directory"]
+        self.assertEqual((folder["ansible.builtin.file"]["path"], folder["ansible.builtin.file"]["mode"]), ("/etc/pve-heartbeat.d", "0700"))
+        self.assertTrue([t for t in self.tasks if t.get("ansible.builtin.file", {}).get("state") == "absent"])
+
+    def test_the_env_file_lists_the_guests(self):
+        self.assertIn("GUESTS=(", (ROLE / "templates/pve-heartbeat.env.j2").read_text())
+
+
 class PveshOptions(unittest.TestCase):
     def setUp(self):
         self.f = load_filters()

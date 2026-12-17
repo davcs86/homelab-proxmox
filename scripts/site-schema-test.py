@@ -100,6 +100,15 @@ class Schema(unittest.TestCase):
             g["member"] = "pve-a"
         self.assert_fails(doc, "node")
 
+    def test_a_guest_may_name_the_endpoint_its_host_pushes_for_it(self):
+        doc = example()
+        self.assertFalse([g for g in doc["guests"] if "heartbeat_endpoint" in g])  # optional
+        doc["guests"][0]["heartbeat_endpoint"] = "home_guest-db"
+        self.assertEqual([e.message for e in errors(doc)], [])
+        for bad in ("guest-db", "Home_guest-db", "", 5, {"endpoint": "home_guest-db"}):
+            doc["guests"][0]["heartbeat_endpoint"] = bad
+            self.assert_fails(doc, "heartbeat_endpoint")
+
     def test_a_node_may_state_compressed_swap_in_ram_in_mib(self):
         self.assertNotIn("zram_swap_mib", example())  # optional: without it a node gets no swap
         self.assertEqual([e.message for e in errors(example() | {"zram_swap_mib": 4096})], [])
