@@ -270,6 +270,11 @@
         "adopted": {"description": "An existing guest, brought in by import.", "type": "boolean", "default": false},
         "configure": {"description": "false: Terraform only, in no inventory group.", "type": "boolean", "default": true},
         "retired": {"description": "Terraform forgets it; the guest keeps running.", "type": "boolean", "default": false},
+        "heartbeat_endpoint": {
+          "description": "The Gatus external endpoint key, <group>_<name>, its host pushes for it: up while it runs and answers. None while state is down. Its token: gatus_heartbeat_guest_<name, - as _>_token in secrets/nodes/<site>/heartbeat.sops.yaml.",
+          "type": "string",
+          "pattern": "^[a-z0-9-]+_[a-z0-9-]+$"
+        },
         "state": {
           "description": "Only on a guest Terraform creates. up: add-guest creates it; down: the next apply destroys it and its disks, and up creates it anew. A guest without state is never destroyed.",
           "enum": ["up", "down"]

@@ -85,8 +85,17 @@ def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
     return out
 
 
+def pve_host_guest_heartbeats(site):
+    """The guests the host pushes a heartbeat for: those that name an endpoint and are not set down."""
+    return [{"name": g["name"], "key": f"gatus_heartbeat_guest_{g['name'].replace('-', '_')}_token",
+             "entry": f"{g['name']}:{g['kind']}:{g['vmid']}:{g['heartbeat_endpoint']}:"
+                      f"{1 if g['kind'] == 'vm' and (g.get('options') or {}).get('agent') else 0}"}
+            for g in site.get("guests") or [] if "heartbeat_endpoint" in g and g.get("state") != "down"]
+
+
 class FilterModule:
     def filters(self):
         return {"pve_host_args": pve_host_args, "pve_host_changes": pve_host_changes,
                 "pve_host_grant_findings": pve_host_grant_findings, "pve_host_host_path_findings": pve_host_host_path_findings,
-                "pve_host_floor_ancestors": pve_host_floor_ancestors}
+                "pve_host_floor_ancestors": pve_host_floor_ancestors,
+                "pve_host_guest_heartbeats": pve_host_guest_heartbeats}

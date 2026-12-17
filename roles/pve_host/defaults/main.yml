@@ -16,6 +16,8 @@ pve_host_zram_swap_mib: >-
 pve_host_heartbeat: >-
   {{ pve_host_site.heartbeat if pve_host_site.kind == 'standalone'
      else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first).heartbeat }}
+# The guests this host pushes a heartbeat for (name, key of its token, entry of the env file's GUESTS).
+pve_host_guest_heartbeat_list: "{{ pve_host_site | pve_host_guest_heartbeats }}"
 
 pve_host_rotate_token: false
 pve_host_config_backup_calendar: "Sun *-*-* 03:30:00"

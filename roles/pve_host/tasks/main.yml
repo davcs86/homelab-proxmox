@@ -36,6 +36,9 @@
 - name: Compressed swap in RAM, where the site file states it
   ansible.builtin.import_tasks: swap.yml
 
+- name: Tokens of the guests' heartbeats
+  ansible.builtin.import_tasks: heartbeat-guests.yml
+
 - name: Heartbeat to Gatus
   ansible.builtin.import_tasks: heartbeat.yml
 
