@@ -1,0 +1,24 @@
+# Written by homelab-proxmox (agent_host). No port is published: nothing of Hermes listens on the LAN or the tailnet.
+name: hermes
+services:
+  hermes:
+    image: {{ agent_host_image }}
+    container_name: {{ agent_host_container }}
+    command: ["gateway", "run"]
+    restart: unless-stopped
+    env_file:
+      - {{ agent_host_managed_dir }}/hermes.env
+    extra_hosts:
+      - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
+    volumes:
+      # The same absolute path on both sides: Hermes hands the VM's Docker daemon paths under it for the sandbox's mounts.
+      - {{ agent_host_home }}:{{ agent_host_home }}
+      - {{ agent_host_managed_dir }}/config.yaml:/etc/hermes/config.yaml:ro
+      - {{ agent_host_managed_dir }}/health.py:/etc/hermes/homelab-health.py:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "/etc/hermes/homelab-health.py"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 180s

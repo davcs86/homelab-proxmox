@@ -1,0 +1,11 @@
+# Written by homelab-proxmox (contained_guest). The host calls a verdict stale at 11 minutes.
+[Unit]
+Description=This guest's own health verdict, every two minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

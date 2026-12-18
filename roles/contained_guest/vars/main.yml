@@ -1,0 +1,35 @@
+---
+# The site file that lists this guest (its inventory name is its site-file name), read from the instance at use.
+contained_guest_site: >-
+  {%- set found = [] -%}
+  {%- for f in query('ansible.builtin.fileglob', instance_dir ~ '/nodes/*.yml') | sort -%}
+  {%- set doc = lookup('ansible.builtin.file', f) | ansible.builtin.from_yaml -%}
+  {%- if doc.guests | default([]) | selectattr('name', 'equalto', inventory_hostname) | list | length > 0 -%}
+  {%- set _ = found.append(doc) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ found | first | default({'guests': []}) }}
+contained_guest_site_name: "{{ contained_guest_site.site | default('<site>') }}"
+contained_guest_entry: "{{ contained_guest_site.guests | selectattr('name', 'equalto', inventory_hostname) | first | default({}) }}"
+contained_guest_lan: "{{ contained_guest_site.lan }}"
+# The other contained guests of the site that exist: the only LAN peers, for Tailscale's direct path (udp/41641).
+contained_guest_peers: >-
+  {{ contained_guest_site.guests | selectattr('contained', 'defined') | selectattr('contained')
+     | rejectattr('name', 'equalto', inventory_hostname) | rejectattr('state', 'defined')
+     | map(attribute='lan_address') | list
+     + contained_guest_site.guests | selectattr('contained', 'defined') | selectattr('contained')
+     | rejectattr('name', 'equalto', inventory_hostname) | selectattr('state', 'defined') | rejectattr('state', 'equalto', 'down')
+     | map(attribute='lan_address') | list }}
+contained_guest_lan_interface: "{{ ansible_facts.default_ipv4.interface }}"
+# The same set the host's firewall file drops (scripts/guest-firewall.py).
+contained_guest_nonpublic:
+  - 0.0.0.0/8
+  - 10.0.0.0/8
+  - 100.64.0.0/10
+  - 127.0.0.0/8
+  - 169.254.0.0/16
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 224.0.0.0/3
+# What the guest's own role adds to the probe's configuration (/etc/homelab/probe.json).
+contained_guest_probe: {}

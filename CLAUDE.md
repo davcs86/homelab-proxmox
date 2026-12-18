@@ -44,5 +44,6 @@ From a workspace holding this repository as `home/` and the platform at `ci_plat
 | Build or change the DB host | `docs/runbooks/db-host.md`, `playbooks/db.yml`, `roles/db_host/` |
 | Deploy a Compose app; build or change an app VM | `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
 | What runs where at home | `docs/runbooks/home-side.md` |
+| A local LLM guest, an agent VM, a contained guest, the memory budget | `docs/runbooks/llm-and-agent.md`, `playbooks/llm.yml`, `playbooks/agent.yml`, `roles/contained_guest/` |
 | Set up, operate or upgrade a Proxmox node; adopt or add guests | `docs/runbooks/proxmox-nodes.md` |
 | Releases, compatibility with the platform | `README.md` § Versions, `compat.yml` |

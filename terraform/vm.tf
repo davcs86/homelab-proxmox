@@ -75,7 +75,8 @@ resource "proxmox_virtual_environment_vm" "guest" {
   dynamic "network_device" {
     for_each = each.value.network
     content {
-      bridge = network_device.value.bridge
+      bridge      = network_device.value.bridge
+      mac_address = try(network_device.value.mac, null)
     }
   }
 
@@ -86,6 +87,13 @@ resource "proxmox_virtual_environment_vm" "guest" {
       datastore_id        = try(each.value.disks[0].storage, null)
       user_data_file_id   = "${local.image_storage}:snippets/homelab-nouser.yaml"
       vendor_data_file_id = "${local.image_storage}:snippets/homelab-vendor.yaml"
+
+      dynamic "dns" {
+        for_each = each.value.nameserver == null ? [] : [each.value.nameserver]
+        content {
+          servers = [dns.value]
+        }
+      }
 
       dynamic "ip_config" {
         for_each = anytrue([for n in each.value.network : can(n.ip)]) ? each.value.network : []
@@ -120,8 +128,8 @@ resource "proxmox_virtual_environment_vm" "guest" {
     }
 
     precondition {
-      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["bridge", "ip", "gw"])) == 0])
-      error_message = "${each.key}: a VM network entry takes bridge, ip, gw."
+      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["bridge", "ip", "gw", "mac"])) == 0])
+      error_message = "${each.key}: a VM network entry takes bridge, ip, gw, mac."
     }
   }
 }
@@ -204,7 +212,8 @@ resource "proxmox_virtual_environment_vm" "disposable" {
   dynamic "network_device" {
     for_each = each.value.network
     content {
-      bridge = network_device.value.bridge
+      bridge      = network_device.value.bridge
+      mac_address = try(network_device.value.mac, null)
     }
   }
 
@@ -215,6 +224,13 @@ resource "proxmox_virtual_environment_vm" "disposable" {
       datastore_id        = try(each.value.disks[0].storage, null)
       user_data_file_id   = "${local.image_storage}:snippets/homelab-nouser.yaml"
       vendor_data_file_id = "${local.image_storage}:snippets/homelab-vendor.yaml"
+
+      dynamic "dns" {
+        for_each = each.value.nameserver == null ? [] : [each.value.nameserver]
+        content {
+          servers = [dns.value]
+        }
+      }
 
       dynamic "ip_config" {
         for_each = anytrue([for n in each.value.network : can(n.ip)]) ? each.value.network : []
@@ -248,8 +264,8 @@ resource "proxmox_virtual_environment_vm" "disposable" {
     }
 
     precondition {
-      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["bridge", "ip", "gw"])) == 0])
-      error_message = "${each.key}: a VM network entry takes bridge, ip, gw."
+      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["bridge", "ip", "gw", "mac"])) == 0])
+      error_message = "${each.key}: a VM network entry takes bridge, ip, gw, mac."
     }
   }
 }

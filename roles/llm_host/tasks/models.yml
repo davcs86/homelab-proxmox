@@ -1,0 +1,78 @@
+---
+# Ollama pulls by tag; the pin is the digest the owner signed off. A moved tag fails here and needs a pin change.
+- name: Ollama answers on the tailnet address
+  ansible.builtin.command: /usr/local/bin/ollama list
+  environment:
+    OLLAMA_HOST: "{{ _llm_ip.stdout | trim }}:{{ llm_host_port }}"
+    HOME: "{{ llm_host_home }}"
+  register: _llm_tags
+  retries: 12
+  delay: 5
+  until: _llm_tags.rc == 0
+  changed_when: false
+  check_mode: false
+
+- name: Pull a model Ollama does not hold
+  ansible.builtin.command:
+    argv: [/usr/local/bin/ollama, pull, "{{ item.name }}"]
+  environment:
+    OLLAMA_HOST: "{{ _llm_ip.stdout | trim }}:{{ llm_host_port }}"
+    HOME: "{{ llm_host_home }}"
+  loop: "{{ llm_models }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.name not in (_llm_tags.stdout_lines[1:] | map('split') | map('first') | list)
+  changed_when: true
+
+- name: The models Ollama holds now
+  ansible.builtin.command: /usr/local/bin/ollama list
+  environment:
+    OLLAMA_HOST: "{{ _llm_ip.stdout | trim }}:{{ llm_host_port }}"
+    HOME: "{{ llm_host_home }}"
+  register: _llm_held
+  changed_when: false
+  check_mode: false
+
+# ollama list prints a model's ID: the first 12 hex digits of the digest its registry manifest has.
+- name: Each model is the pinned digest
+  ansible.builtin.assert:
+    that: _held | length == 1 and _held[0][1] | length == 12 and item.digest.startswith(_held[0][1])
+    fail_msg: >-
+      {{ item.name }} is {{ (_held | first | default(['', 'not held']))[1] }} on {{ inventory_hostname }}; the inventory pins
+      {{ item.digest }}. Upstream moved the tag: the owner signs off a new pin.
+    quiet: true
+  vars:
+    _held: "{{ _llm_held.stdout_lines[1:] | map('split') | selectattr('0', 'equalto', item.name) | list }}"
+  loop: "{{ llm_models }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ollama sees the GPU through the render node
+  ansible.builtin.command: journalctl -u ollama.service -b --no-pager -o cat --grep library=Vulkan -n 1
+  register: _llm_gpu
+  changed_when: false
+  check_mode: false
+  failed_when: "'library=Vulkan' not in _llm_gpu.stdout"
+
+- name: Nothing of Ollama listens off the tailnet address
+  ansible.builtin.command: ss -ltnH
+  register: _llm_listen
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    _llm_listen.stdout_lines | map('split') | map(attribute=3) | select('search', ':' ~ llm_host_port ~ '$')
+    | reject('equalto', (_llm_ip.stdout | trim) ~ ':' ~ llm_host_port) | list | length > 0
+
+- name: The probe's verdict now
+  ansible.builtin.systemd_service:
+    name: homelab-probe.service
+    state: restarted
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: /run/homelab/heartbeat
+  register: _llm_verdict
+  when: not ansible_check_mode
+  failed_when: (_llm_verdict.content | b64decode | trim).split() | last != 'ok'

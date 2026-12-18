@@ -1,0 +1,63 @@
+---
+- name: The container is healthy (the gateway runs and Discord is connected)
+  ansible.builtin.command: docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}
+  register: _agent_state
+  changed_when: false
+  check_mode: false
+  retries: 30
+  delay: 10
+  until: _agent_state.stdout | default('') | trim == 'running/healthy'
+
+- name: The container publishes no port
+  ansible.builtin.command: docker port {{ agent_host_container }}
+  register: _agent_ports
+  changed_when: false
+  check_mode: false
+  failed_when: _agent_ports.rc != 0 or _agent_ports.stdout | trim | length > 0
+
+- name: The container's main process
+  ansible.builtin.command: docker inspect --format {{ '{{' }}.State.Pid{{ '}}' }} {{ agent_host_container }}
+  register: _agent_pid
+  changed_when: false
+  check_mode: false
+
+# The API server (8642), the dashboard (9119) and the Webapp (9120): read inside the container's network namespace.
+- name: Nothing of Hermes listens inside the container
+  ansible.builtin.command: nsenter -t {{ _agent_pid.stdout | trim }} -n ss -ltnH
+  register: _agent_listen
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    _agent_listen.rc != 0 or _agent_listen.stdout_lines | map('split') | map(attribute=3)
+    | select('search', ':(8642|9119|9120)$') | list | length > 0
+
+- name: Skills Hermes holds
+  ansible.builtin.find:
+    paths: "{{ agent_host_home }}/skills"
+    file_type: directory
+    recurse: false
+  register: _agent_skills
+
+- name: Every skill is Hermes's own essential one or one the inventory lists
+  ansible.builtin.assert:
+    that: _extra | length == 0
+    fail_msg: "{{ inventory_hostname }} holds skills the inventory's agent_skills does not list: {{ _extra | join(', ') }}"
+    quiet: true
+  vars:
+    _extra: >-
+      {{ _agent_skills.files | default([]) | map(attribute='path') | map('basename') | reject('match', '^\.')
+         | difference(['hermes-agent'] + (agent_skills | default([]))) | list }}
+
+- name: The probe's verdict now
+  ansible.builtin.systemd_service:
+    name: homelab-probe.service
+    state: restarted
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: /run/homelab/heartbeat
+  register: _agent_verdict
+  when: not ansible_check_mode
+  failed_when: (_agent_verdict.content | b64decode | trim).split() | last != 'ok'

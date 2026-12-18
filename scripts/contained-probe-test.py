@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""roles/contained_guest/files/homelab-probe: which checks a configuration turns on, the order of the causes, the one
+line it writes. Commands and HTTP reads are replaced; nothing here touches the machine."""
+import importlib.machinery
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+PROBE = Path(__file__).resolve().parent.parent / "roles/contained_guest/files/homelab-probe"
+LLM = {"lan_interface": "eth0", "lan_address": "192.0.2.50", "ollama": "http://100.64.0.9:11434",
+       "gtt": {"glob": "", "budget_bytes": 1000}}
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("homelab_probe", str(PROBE))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("homelab_probe", loader))
+    loader.exec_module(module)
+    return module
+
+
+class Probe(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="probe-"))
+        self.p = load()
+        self.http = {"/api/version": {"version": "0"}, "/api/ps": {"models": [{"size": 5, "size_vram": 5}]}}
+        self.cmd = {"ip": (0, json.dumps([{"addr_info": [{"local": "192.0.2.50"}]}])), "nft": (0, ""), "docker inspect": (0, "running healthy\n"),
+                    "docker exec": (0, ""), "sha256sum": (0, "abc  /etc/hermes-managed/config.yaml\n")}
+        self.calls = []
+        self.p.get = lambda url, timeout=10: self.http.get("/" + url.split("/", 3)[3])
+
+        def run(argv, timeout=30):
+            self.calls.append(argv)
+            key = " ".join(argv[:2]) if argv[0] == "docker" else argv[0]
+            return self.cmd[key]
+        self.p.run = run
+        (self.tmp / "gtt").write_text("900\n")
+        self.llm = json.loads(json.dumps(LLM))
+        self.llm["gtt"]["glob"] = str(self.tmp / "gtt*")
+        self.jobs = self.tmp / "jobs.json"
+        self.agent = {"lan_interface": "eth0", "lan_address": "192.0.2.50", "ollama": LLM["ollama"], "hermes": {
+            "container": "hermes", "mcp_servers": ["staging"], "jobs": str(self.jobs), "job_providers": ["custom"],
+            "job_models": ["m:1"], "job_base_urls": ["http://llm:11434/v1"], "rendered": {"/etc/hermes-managed/config.yaml": "abc"}}}
+
+    def test_everything_fine_is_ok(self):
+        self.assertEqual((self.p.verdict(self.llm), self.p.verdict(self.agent)), ("ok", "ok"))
+
+    def test_each_cause_of_an_llm_guest(self):
+        cases = {"ollama": lambda: self.http.pop("/api/version"),
+                 "ollama-cpu-spill": lambda: self.http.update({"/api/ps": {"models": [{"size": 5, "size_vram": 4}]}}),
+                 "gtt-over-budget": lambda: (self.tmp / "gtt").write_text("1001\n"),
+                 "lan-drift": lambda: self.cmd.update(ip=(0, json.dumps([{"addr_info": [{"local": "192.0.2.51"}]}]))),
+                 "egress-table": lambda: self.cmd.update(nft=(1, ""))}
+        for cause, breakit in cases.items():
+            with self.subTest(cause=cause):
+                self.setUp()
+                breakit()
+                self.assertEqual(self.p.verdict(self.llm), cause)
+
+    def test_no_loaded_model_and_a_second_gpu_file_pass_or_add_up(self):
+        self.http["/api/ps"] = {"models": []}
+        self.assertEqual(self.p.verdict(self.llm), "ok")
+        (self.tmp / "gtt2").write_text("200\n")
+        self.assertEqual(self.p.verdict(self.llm), "gtt-over-budget")
+
+    def test_each_cause_of_an_agent(self):
+        cases = {"hermes": lambda: self.cmd.update({"docker inspect": (0, "running unhealthy\n")}),
+                 "mcp-auth-staging": lambda: self.cmd.update({"docker exec": (1, "")}),
+                 "job-cloud-pin": lambda: self.jobs.write_text(json.dumps({"jobs": [{"id": "a", "provider": "openrouter"}]})),
+                 "mcp-tools-drift": lambda: self.cmd.update(sha256sum=(0, "def  x\n"))}
+        for cause, breakit in cases.items():
+            with self.subTest(cause=cause):
+                self.setUp()
+                breakit()
+                self.assertEqual(self.p.verdict(self.agent), cause)
+        self.assertIn(["docker", "exec", "hermes", "hermes", "mcp", "test", "staging"], self.calls)
+
+    def test_a_job_may_name_only_the_local_provider_model_and_endpoint(self):
+        ok = [{"id": "a"}, {"id": "b", "provider": "custom", "model": "m:1", "base_url": "http://llm:11434/v1"}, {"id": "c", "model": ""}]
+        self.jobs.write_text(json.dumps({"jobs": ok}))
+        self.assertEqual(self.p.verdict(self.agent), "ok")
+        for bad in ({"model": "gpt"}, {"base_url": "https://example.com/v1"}, {"provider": "openrouter", "model": "m:1"}):
+            self.jobs.write_text(json.dumps({"jobs": [*ok, bad]}))
+            self.assertEqual(self.p.verdict(self.agent), "job-cloud-pin", bad)
+        self.jobs.write_text("not json")
+        self.assertEqual(self.p.verdict(self.agent), "job-cloud-pin")
+
+    def test_the_first_failing_cause_in_the_order_of_the_checks(self):
+        self.http.clear()
+        self.cmd.update(nft=(1, ""), **{"docker inspect": (1, "")})
+        self.assertEqual(self.p.verdict(self.agent), "hermes")
+        self.assertEqual(self.p.verdict(self.llm), "ollama")
+        self.assertEqual([c for c, _, _ in self.p.CHECKS], ["hermes", "ollama", "ollama-cpu-spill", "gtt-over-budget", "mcp-auth-staging",
+                                                           "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift"])
+
+    def test_a_check_that_breaks_or_a_missing_configuration_is_a_cause_never_a_crash(self):
+        self.p.get = lambda *_a, **_k: 1 / 0
+        self.assertEqual(self.p.verdict(self.llm), "ollama")
+        self.assertEqual(self.p.verdict(None), "probe-config")
+
+    def test_it_writes_one_line_the_host_accepts(self):
+        config, out = self.tmp / "probe.json", self.tmp / "heartbeat"
+        config.write_text(json.dumps(self.llm))
+        self.p.CONFIG, self.p.OUT = str(config), str(out)
+        self.p.main()
+        self.assertRegex(out.read_text(), r"\A[0-9]{10} ok\n\Z")
+        for cause, _, _ in self.p.CHECKS:
+            self.assertRegex(cause, r"\A[a-z0-9-]{1,40}\Z")
+
+
+if __name__ == "__main__":
+    unittest.main()

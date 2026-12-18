@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""This guest's own verdict, for the Proxmox host's heartbeat (pve-heartbeat reads it): one line in
+/run/homelab/heartbeat, "<epoch> ok" or "<epoch> <cause>", the first failing cause in CHECKS' order. Which checks run is
+/etc/homelab/probe.json's keys (contained_guest and the guest's own role write it). Reads only; never prints a secret."""
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+CONFIG = os.environ.get("HOMELAB_PROBE_CONFIG", "/etc/homelab/probe.json")
+OUT = os.environ.get("HOMELAB_PROBE_OUT", "/run/homelab/heartbeat")
+
+
+def run(argv, timeout=30):
+    """(exit status, stdout); 255 when the command is missing or does not end in time."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 255, ""
+
+
+def get(url, timeout=10):
+    """The JSON document at url, or None."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310 (the role writes the address)
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def hermes(c):
+    rc, out = run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                   c["hermes"]["container"]])
+    return rc == 0 and out.split() == ["running", "healthy"]
+
+
+def ollama(c):
+    return isinstance(get(c["ollama"] + "/api/version"), dict)
+
+
+def ollama_on_gpu(c):
+    """No loaded model has a part outside the GPU; no loaded model passes."""
+    ps = get(c["ollama"] + "/api/ps")
+    return isinstance(ps, dict) and all(m.get("size_vram") == m.get("size") for m in ps.get("models") or [])
+
+
+def gtt(c):
+    used = 0
+    for path in glob.glob(c["gtt"]["glob"]):
+        try:
+            with open(path, encoding="ascii") as f:
+                used += int(f.read().strip())
+        except (OSError, ValueError):
+            return False
+    return used <= c["gtt"]["budget_bytes"]
+
+
+def mcp_auth(c):
+    """Hermes's own client against its own token store, so a refresh is written back as Hermes writes it."""
+    h = c["hermes"]
+    return all(run(["docker", "exec", h["container"], "hermes", "mcp", "test", name], timeout=60)[0] == 0
+               for name in h["mcp_servers"])
+
+
+def lan(c):
+    rc, out = run(["ip", "-j", "-4", "addr", "show", "dev", c["lan_interface"]])
+    try:
+        held = [a["local"] for i in json.loads(out) for a in i.get("addr_info") or []] if rc == 0 else []
+    except (ValueError, KeyError, TypeError):
+        held = []
+    return held == [c["lan_address"]]
+
+
+def table(_c):
+    return run(["nft", "list", "table", "inet", "homelab"])[0] == 0
+
+
+def jobs_local(c):
+    """Every stored job names no provider, model and endpoint, or the allowed ones. No jobs file: no job."""
+    h = c["hermes"]
+    if not os.path.exists(h["jobs"]):
+        return True
+    doc = load(h["jobs"])
+    jobs = doc.get("jobs") if isinstance(doc, dict) else doc
+    if not isinstance(jobs, list):
+        return False
+    for job in jobs:
+        if not isinstance(job, dict):
+            return False
+        for key, allowed in (("provider", h["job_providers"]), ("model", h["job_models"]), ("base_url", h["job_base_urls"])):
+            if job.get(key) not in (None, "") and job[key] not in allowed:
+                return False
+    return True
+
+
+def config_held(c):
+    """The files Hermes reads its pinned keys from are the ones the role rendered (their SHA-256, left beside them)."""
+    for path, digest in c["hermes"]["rendered"].items():
+        rc, out = run(["sha256sum", path])
+        if rc != 0 or out.split()[:1] != [digest]:
+            return False
+    return True
+
+
+# cause, the configuration key that turns it on, the check. The order is the order of the causes reported.
+CHECKS = (
+    ("hermes", "hermes", hermes),
+    ("ollama", "ollama", ollama),
+    ("ollama-cpu-spill", "ollama", ollama_on_gpu),
+    ("gtt-over-budget", "gtt", gtt),
+    ("mcp-auth-staging", "hermes", mcp_auth),
+    ("lan-drift", "lan_address", lan),
+    ("egress-table", "lan_address", table),
+    ("job-cloud-pin", "hermes", jobs_local),
+    ("mcp-tools-drift", "hermes", config_held),
+)
+
+
+def verdict(config):
+    if not isinstance(config, dict):
+        return "probe-config"
+    for cause, key, check in CHECKS:
+        if key not in config:
+            continue
+        try:
+            good = check(config)
+        except Exception:  # noqa: BLE001 (a check that breaks is a failing check, named by its cause)
+            good = False
+        if not good:
+            return cause
+    return "ok"
+
+
+def main():
+    line = f"{int(time.time())} {verdict(load(CONFIG))}\n"
+    tmp = OUT + ".tmp"
+    with open(tmp, "w", encoding="ascii") as f:
+        f.write(line)
+    os.replace(tmp, OUT)
+    sys.stdout.write(line)
+
+
+if __name__ == "__main__":
+    main()

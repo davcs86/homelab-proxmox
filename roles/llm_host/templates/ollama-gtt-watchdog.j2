@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Written by homelab-proxmox (llm_host). Shared GPU memory is host RAM no cgroup charges: past the site's budget, Ollama
+# is stopped and stays stopped (the probe then reports ollama) until llm-host converges or the owner starts it.
+set -euo pipefail
+used=0
+for f in /sys/class/drm/card*/device/mem_info_gtt_used; do
+  used=$(( used + $(cat "$f") ))
+done
+if [ "$used" -gt {{ llm_host_gpu_budget_bytes }} ] && systemctl is-active --quiet ollama.service; then
+  echo "shared GPU memory in use is $used B, over the budget of {{ llm_host_gpu_budget_bytes }} B: stopping Ollama"
+  systemctl stop ollama.service
+fi

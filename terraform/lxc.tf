@@ -52,8 +52,9 @@ resource "proxmox_virtual_environment_container" "guest" {
   dynamic "network_interface" {
     for_each = each.value.network
     content {
-      name   = try(network_interface.value.name, "eth${network_interface.key}")
-      bridge = network_interface.value.bridge
+      name        = try(network_interface.value.name, "eth${network_interface.key}")
+      bridge      = network_interface.value.bridge
+      mac_address = try(network_interface.value.mac, null)
     }
   }
 
@@ -68,6 +69,13 @@ resource "proxmox_virtual_environment_container" "guest" {
     for_each = each.value.adopted ? [] : [1]
     content {
       hostname = each.key
+
+      dynamic "dns" {
+        for_each = each.value.nameserver == null ? [] : [each.value.nameserver]
+        content {
+          servers = [dns.value]
+        }
+      }
 
       dynamic "ip_config" {
         for_each = anytrue([for n in each.value.network : can(n.ip)]) ? each.value.network : []
@@ -117,8 +125,8 @@ resource "proxmox_virtual_environment_container" "guest" {
     }
 
     precondition {
-      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["name", "bridge", "ip", "gw"])) == 0])
-      error_message = "${each.key}: an LXC network entry takes name, bridge, ip, gw."
+      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["name", "bridge", "ip", "gw", "mac"])) == 0])
+      error_message = "${each.key}: an LXC network entry takes name, bridge, ip, gw, mac."
     }
   }
 }
@@ -178,8 +186,9 @@ resource "proxmox_virtual_environment_container" "disposable" {
   dynamic "network_interface" {
     for_each = each.value.network
     content {
-      name   = try(network_interface.value.name, "eth${network_interface.key}")
-      bridge = network_interface.value.bridge
+      name        = try(network_interface.value.name, "eth${network_interface.key}")
+      bridge      = network_interface.value.bridge
+      mac_address = try(network_interface.value.mac, null)
     }
   }
 
@@ -194,6 +203,13 @@ resource "proxmox_virtual_environment_container" "disposable" {
     for_each = each.value.adopted ? [] : [1]
     content {
       hostname = each.key
+
+      dynamic "dns" {
+        for_each = each.value.nameserver == null ? [] : [each.value.nameserver]
+        content {
+          servers = [dns.value]
+        }
+      }
 
       dynamic "ip_config" {
         for_each = anytrue([for n in each.value.network : can(n.ip)]) ? each.value.network : []
@@ -242,8 +258,8 @@ resource "proxmox_virtual_environment_container" "disposable" {
     }
 
     precondition {
-      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["name", "bridge", "ip", "gw"])) == 0])
-      error_message = "${each.key}: an LXC network entry takes name, bridge, ip, gw."
+      condition     = alltrue([for n in each.value.network : length(setsubtract(keys(n), ["name", "bridge", "ip", "gw", "mac"])) == 0])
+      error_message = "${each.key}: an LXC network entry takes name, bridge, ip, gw, mac."
     }
   }
 }

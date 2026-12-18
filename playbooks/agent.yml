@@ -1,0 +1,36 @@
+---
+# Agent VMs (group agents, Debian 13): Hermes Agent in Docker, from CI over the tailnet (the agent-host workflow), after
+# first contact and the guest play. docs/runbooks/llm-and-agent.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the agent VMs
+  hosts: agents
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_role:
+        name: secrets_load
+
+    - name: Python for Ansible (a fresh image may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Require Debian 13
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+        fail_msg: the Docker pins for agent VMs are Debian 13 (trixie) builds
+  tasks:
+    - name: Pinned Docker
+      ansible.builtin.import_role:
+        name: docker
+
+    - name: Hermes Agent
+      ansible.builtin.import_role:
+        name: agent_host

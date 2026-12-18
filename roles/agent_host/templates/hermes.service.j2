@@ -1,0 +1,16 @@
+# Written by homelab-proxmox (agent_host). A killed Hermes leaves its sandbox containers behind: they go before it starts.
+[Unit]
+Description=Hermes Agent (Compose project hermes)
+Requires=docker.service
+After=docker.service tailscaled.service homelab-egress.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'docker ps -aq --filter label=hermes-agent=1 | xargs -r docker rm -f'
+ExecStart=/usr/bin/docker compose -f {{ agent_host_project_dir }}/compose.yaml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose -f {{ agent_host_project_dir }}/compose.yaml down
+
+[Install]
+WantedBy=multi-user.target

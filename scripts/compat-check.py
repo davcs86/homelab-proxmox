@@ -126,6 +126,72 @@ def host_path_problems(doc):
     return problems
 
 
+def exists(guest):
+    """Whether the guest holds memory on its node: every entry but one set down (deleted)."""
+    return guest.get("state") != "down"
+
+
+def budget_problems(doc):
+    """Σ memory of every guest that exists + the ARC cap + the reserve + shared GPU memory fits the node's MemTotal."""
+    nodes = ([(m["name"], m, f"members/{i}") for i, m in enumerate(doc["members"])] if doc["kind"] == "cluster"
+             else [(None, doc, "")])
+    problems = []
+    for name, node, where in nodes:
+        budget = node.get("memory_budget")
+        if budget is None:
+            continue
+        mine = [(i, g) for i, g in enumerate(doc["guests"]) if exists(g) and (name is None or g.get("member") == name)]
+        problems += [(f"guests/{i}/memory", "a guest of a node with a memory_budget states its memory")
+                     for i, g in mine if "memory" not in g]
+        guests = sum(g.get("memory", 0) for _, g in mine)
+        shared = budget.get("gpu_shared_mib", 0)
+        total = guests + node["arc_max_mib"] + budget["host_reserve_mib"] + shared
+        if total > budget["mem_total_mib"]:
+            problems.append((f"{where}/memory_budget".lstrip("/"),
+                             f"guests {guests} + ARC {node['arc_max_mib']} + reserve {budget['host_reserve_mib']} + shared GPU "
+                             f"{shared} = {total} MiB, over mem_total_mib {budget['mem_total_mib']}"))
+    return problems
+
+
+def covered(job, vmid):
+    """Whether a backup job covers the VMID: its vmid list, or all minus exclude."""
+    def ids(value):
+        return {int(v) for v in str(value).split(",") if v.strip().isdigit()}
+    if job.get("enabled") is False:
+        return False
+    if job.get("all"):
+        return vmid not in ids(job.get("exclude", ""))
+    return vmid in ids(job.get("vmid", ""))
+
+
+def contained_problems(doc):
+    """A contained guest's address is inside lan.subnet, is not the host's or another guest's, and its backup choice is
+    what backup_jobs does."""
+    import ipaddress
+    problems, seen = [], {}
+    for i, g in enumerate(doc["guests"]):
+        if not g.get("contained"):
+            continue
+        lan = doc.get("lan")
+        if lan is None:
+            problems.append((f"guests/{i}/contained", "a contained guest needs the site's lan"))
+            continue
+        address, net = ipaddress.ip_address(g["lan_address"]), ipaddress.ip_network(lan["subnet"], strict=False)
+        if address not in net or address in (net.network_address, net.broadcast_address):
+            problems.append((f"guests/{i}/lan_address", f"{g['lan_address']} is not a host address of lan.subnet {lan['subnet']}"))
+        taken = {lan["host_address"]: "the host's", lan["gateway"]: "the gateway's", lan["dhcp"]: "the DHCP server's",
+                 lan["dns"]: "the resolver's", **seen}
+        if g["lan_address"] in taken:
+            problems.append((f"guests/{i}/lan_address", f"{g['lan_address']} is {taken[g['lan_address']]} address"))
+        seen[g["lan_address"]] = f"{g['name']}'s"
+        jobs = [j["id"] for j in doc["backup_jobs"] if covered(j, g["vmid"])]
+        if g["backup"] == "daily" and len(jobs) != 1:
+            problems.append((f"guests/{i}/backup", f"daily, but {len(jobs)} backup_jobs entries cover VMID {g['vmid']}, not one"))
+        if g["backup"] == "none" and jobs:
+            problems.append((f"guests/{i}/backup", f"none, but backup_jobs {', '.join(jobs)} cover(s) VMID {g['vmid']}"))
+    return problems
+
+
 def reference_problems(doc, stem):
     """Key paths and problems the schema cannot express, for a schema-valid site file."""
     problems = []
@@ -147,6 +213,10 @@ def reference_problems(doc, stem):
         problems += [(f"guests/{i}/member", f"{g['member']!r} is not one of members[].name")
                      for i, g in enumerate(guests) if g["member"] not in members]
     problems += host_path_problems(doc)
+    problems += budget_problems(doc) + contained_problems(doc)
+    # The host reads a VM's verdict through its guest agent.
+    problems += [(f"guests/{i}/heartbeat_probe", "a probed VM needs options.agent: true") for i, g in enumerate(guests)
+                 if g.get("heartbeat_probe") and g["kind"] == "vm" and (g.get("options") or {}).get("agent") is not True]
     for i, t in enumerate(templates):
         if "image" in t and images.get(t["image"], {}).get("content") != "iso":
             problems.append((f"templates/{i}/image", f"{t['image']!r} is not an images[].name of content iso"))

@@ -1,0 +1,158 @@
+---
+# Hermes Agent as one Compose service on a VM that reaches nothing on the LAN; the platform's docker role ran first.
+- name: The inventory and the guest's secrets hold what Hermes needs
+  ansible.builtin.assert:
+    that:
+      - agent_llm_host is defined and agent_llm_host in groups.get('llms', [])
+      - agent_model is defined
+      - agent_model in (hostvars[agent_llm_host].llm_models | default([]) | map(attribute='name') | list)
+      - agent_discord_allowed_users is defined and agent_discord_allowed_users | length > 0
+      - agent_discord_allowed_users | map('string') | reject('match', '^[0-9]{15,22}$') | list | length == 0
+      - agent_discord_home_channel is defined and agent_discord_home_channel | string is match('^[0-9]{15,22}$')
+      - edge_secrets.hermes_discord_bot_token | default('') | length > 0
+      - edge_secrets.hermes_openrouter_api_key | default('') | length > 0
+      - agent_mcp_servers | default([]) | rejectattr('name', 'match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0
+      - agent_mcp_servers | default([]) | rejectattr('url', 'match', '^https://') | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} needs, in the inventory: agent_llm_host (a host of group llms), agent_model (one of its
+      llm_models), agent_discord_allowed_users and agent_discord_home_channel (Discord IDs), agent_mcp_servers with
+      plain names and https URLs; and in secrets/nodes/{{ contained_guest_site_name }}/guests/{{ inventory_hostname }}.sops.yaml:
+      hermes_discord_bot_token and hermes_openrouter_api_key (docs/runbooks/llm-and-agent.md)
+    quiet: true
+  no_log: true
+
+# The container gets the address, not a name its resolver would have to know.
+- name: The LLM guest's tailnet address
+  ansible.builtin.command: tailscale ip -4 {{ agent_llm_host }}
+  register: _agent_llm
+  changed_when: false
+  check_mode: false
+  failed_when: _agent_llm.rc != 0 or _agent_llm.stdout_lines | length != 1
+
+- name: Folder of the files Hermes may read and never write
+  ansible.builtin.file:
+    path: "{{ agent_host_managed_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The keys Ansible owns (Hermes's managed scope)
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ agent_host_managed_dir }}/config.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Hermes
+
+- name: The container's health check
+  ansible.builtin.template:
+    src: health.py.j2
+    dest: "{{ agent_host_managed_dir }}/health.py"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Hermes
+
+- name: Hermes's secrets and settings (environment)
+  ansible.builtin.template:
+    src: hermes.env.j2
+    dest: "{{ agent_host_managed_dir }}/hermes.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart Hermes
+
+- name: The rendered keys' SHA-256, for the probe
+  ansible.builtin.stat:
+    path: "{{ agent_host_managed_dir }}/config.yaml"
+    checksum_algorithm: sha256
+  register: _agent_managed
+
+- name: Egress table, LAN checks and the probe
+  ansible.builtin.import_role:
+    name: contained_guest
+  vars:
+    _agent_rendered: "{{ {agent_host_managed_dir ~ '/config.yaml': _agent_managed.stat.checksum | default('')} }}"
+    contained_guest_probe:
+      ollama: "http://{{ _agent_llm.stdout | trim }}:{{ agent_host_llm_port }}"
+      hermes:
+        container: "{{ agent_host_container }}"
+        mcp_servers: "{{ agent_mcp_servers | default([]) | map(attribute='name') | list }}"
+        jobs: "{{ agent_host_home }}/cron/jobs.json"
+        job_providers: ["{{ agent_host_local.provider }}"]
+        job_models: ["{{ agent_model }}"]
+        job_base_urls: ["{{ agent_host_local.base_url }}"]
+        rendered: "{{ _agent_rendered }}"
+
+- name: Hermes's own home, at the path the container sees it
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}"
+    state: directory
+    owner: "{{ agent_host_uid }}"
+    group: "{{ agent_host_uid }}"
+    mode: "0750"
+
+# Hermes then seeds only its own essential skill; every other skill arrives by a change to the repository.
+- name: No bundled skills
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ agent_host_home }}/.no-bundled-skills"
+    owner: "{{ agent_host_uid }}"
+    group: "{{ agent_host_uid }}"
+    mode: "0644"
+    force: false
+
+- name: Images the VM holds
+  ansible.builtin.command: docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}
+  loop: ["{{ agent_host_image }}", "{{ agent_host_sandbox_image }}"]
+  register: _agent_images
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pull a pinned image the VM lacks (by digest)
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ item.item }}"]
+  loop: "{{ _agent_images.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0
+  changed_when: true
+
+- name: Folder of the Compose project
+  ansible.builtin.file:
+    path: "{{ agent_host_project_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: The Compose project
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ agent_host_project_dir }}/compose.yaml"
+    mode: "0644"
+  vars:
+    _agent_llm_ip: "{{ _agent_llm.stdout | trim }}"
+  notify: Restart Hermes
+
+- name: The unit that starts it
+  ansible.builtin.template:
+    src: hermes.service.j2
+    dest: /etc/systemd/system/hermes.service
+    mode: "0644"
+  notify: Restart Hermes
+
+- name: Restart a changed Hermes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Hermes starts at boot and runs
+  ansible.builtin.systemd_service:
+    name: hermes.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Verify
+  ansible.builtin.import_tasks: verify.yml

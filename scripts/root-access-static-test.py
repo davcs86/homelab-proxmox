@@ -31,7 +31,7 @@ SCOPE = ("terraform", "roles", "playbooks", "templates", ".github/workflows")
 
 # ---- Terraform
 LXC, VM = "proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"
-IPCONFIG = {"ip_config": {"ipv4": {}}}
+IPCONFIG = {"ip_config": {"ipv4": {}}, "dns": {}}
 GUEST_BLOCKS = {
     LXC: {"operating_system": {}, "cpu": {}, "memory": {}, "disk": {}, "mount_point": {}, "network_interface": {}, "features": {},
           "initialization": IPCONFIG},
@@ -475,6 +475,16 @@ def simple_commands(text):
     return [s.strip() for s in out if s.strip()]
 
 
+def firewall_allowed(base, args, rel):
+    """The firewall commands that pass: two reads on a Proxmox host (the daemon's status, one chain's rules), and nft
+    in the role that loads table inet homelab inside a contained guest."""
+    if base == "pve-firewall":
+        return args == ["status"]
+    if base == "iptables":
+        return len(args) == 2 and args[0] == "-S" and not args[1].startswith("-")
+    return base == "nft" and rel.startswith("roles/contained_guest/")
+
+
 def check_command(text, ctx, out, task=False):
     """A command string: each pvesh or pveum call must be plain, and a task's executable literal."""
     for sc in simple_commands(text):
@@ -492,7 +502,7 @@ def check_command(text, ctx, out, task=False):
             out.append(f"{ctx.rel}: a templated or variable executable: {sc}")
         if ".." in exe.split("/"):
             out.append(f"{ctx.rel}: an executable outside the scanned tree: {sc}")
-        if base in FIREWALL_CMDS:
+        if base in FIREWALL_CMDS and not firewall_allowed(base, args, ctx.rel):
             out.append(f"{ctx.rel}: a firewall command: {sc}")
         if base in ("pvesh", "pveum"):
             why = call_finding(base, tokens[i + 1:])
@@ -831,6 +841,8 @@ FORBIDDEN = {
     "firewalld module": (role("  ansible.posix.firewalld:\n    service: ssh\n    state: disabled\n"), "a firewall module"),
     "iptables command": (sh("iptables -A INPUT -p tcp --dport 22 -j DROP"), "a firewall command"),
     "pve-firewall command": (sh("pve-firewall stop"), "a firewall command"),
+    "iptables listing with a change": (sh("iptables -S INPUT -F"), "a firewall command"),
+    "nft outside the contained guest's role": (sh("nft -f /etc/homelab/egress.nft"), "a firewall command"),
     "Proxmox module": (role("  community.proxmox.proxmox_access_acl:\n    path: /\n    roles: Administrator\n"), "a Proxmox Ansible module"),
     # Workflows: provider credentials other than the token
     "PROXMOX_VE_SSH_USERNAME": ({".github/workflows/fx.yml": FLOW % ("    env:\n      PROXMOX_VE_SSH_USERNAME: root\n", "true")},
@@ -1003,6 +1015,10 @@ ALLOWED = {
     "token": sh("pvesh create /access/users/terraform@pve/token/homelab --privsep 1 --output-format json"),
     "token deleted": sh("pvesh delete /access/users/terraform@pve/token/homelab"),
     "reads": sh("pvesh get /cluster/resources --type vm --output-format json"),
+    "the firewall daemon's status": sh("pve-firewall status"),
+    "one chain's rules": sh("iptables -S tap100i0-OUT"),
+    "nft in the contained guest's role": {"roles/contained_guest/tasks/main.yml":
+                                          "- name: x\n  ansible.builtin.command: nft -f /etc/homelab/egress.nft\n"},
     "sudo read": sh("sudo -n pvesh get /nodes/pve/storage"),
     "read through ssh": {".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo pvesh get /cluster/resources --type vm'")},
     "pveum user": sh("pveum user add terraform@pve --comment x"),

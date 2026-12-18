@@ -1,0 +1,11 @@
+# Written by homelab-proxmox (llm_host).
+[Unit]
+Description=Shared GPU memory against the site's budget, every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

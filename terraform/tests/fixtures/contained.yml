@@ -1,0 +1,94 @@
+---
+# Every value is invented. Two contained guests (schemas/site.schema.json): a pinned MAC, a resolver, a GPU render node.
+site: contained
+kind: standalone
+host: pve
+arc_max_mib: 4096
+memory_budget:
+  mem_total_mib: 32000
+  host_reserve_mib: 2048
+  gpu_carveout_mib: 1024
+  gpu_shared_mib: 8192
+lan:
+  host_address: 192.0.2.10
+  subnet: 192.0.2.0/24
+  gateway: 192.0.2.1
+  dhcp: 192.0.2.1
+  dns: 192.0.2.1
+heartbeat:
+  endpoint: home_proxmox-heartbeat
+  pools: [rpool]
+  smart_devices: [/dev/nvme0]
+  interval: 60
+storage: []
+backup_jobs:
+  - id: agent-daily
+    schedule: "03:15"
+    storage: local
+    vmid: "151"
+    mode: snapshot
+    compress: zstd
+    prune-backups: keep-last=7
+images:
+  - name: debian-13-standard_13.1-2_amd64.tar.zst
+    url: https://images.example.com/debian-13-standard_13.1-2_amd64.tar.zst
+    sha256: cf33d637273754925e11ba2dcf272d88f0ae1b324fb059d786851265c2d3fcec
+    content: vztmpl
+templates:
+  - name: tpl-debian13
+    vmid: 9000
+    existing: true
+guests:
+  - name: llm
+    kind: lxc
+    vmid: 150
+    contained: true
+    lan_address: 192.0.2.50
+    nameserver: 192.0.2.1
+    backup: none
+    heartbeat_endpoint: home_guest-llm
+    heartbeat_probe: true
+    template: debian-13-standard_13.1-2_amd64.tar.zst
+    cores: 4
+    memory: 2048
+    disks:
+      - storage: local-zfs
+        size: 32
+    network:
+      - name: eth0
+        bridge: vmbr0
+        ip: dhcp
+        mac: "02:00:00:00:01:50"
+    features: [nesting]
+    root_only: [tun, "dev:/dev/dri/renderD128:gid=992"]
+    options:
+      unprivileged: true
+      swap: 0
+  - name: agent
+    kind: vm
+    vmid: 151
+    contained: true
+    lan_address: 192.0.2.51
+    nameserver: 192.0.2.1
+    backup: daily
+    secrets: node
+    heartbeat_endpoint: home_guest-agent
+    heartbeat_probe: true
+    template: tpl-debian13
+    cores: 2
+    memory: 3072
+    disks:
+      - storage: local-zfs
+        size: 40
+        interface: scsi0
+    network:
+      - bridge: vmbr0
+        ip: dhcp
+        mac: "02:00:00:00:01:51"
+    options:
+      cpu: host
+      agent: true
+      scsihw: virtio-scsi-single
+      ostype: l26
+      serial0: socket
+      vga: serial0

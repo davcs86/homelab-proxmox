@@ -1,0 +1,39 @@
+---
+# The site file's memory budget is checked against what the host holds; every task here only reads.
+- name: The host's memory
+  ansible.builtin.slurp:
+    src: /proc/meminfo
+  register: _pve_meminfo
+
+- name: The GPUs the kernel lists
+  ansible.builtin.find:
+    paths: /sys/class/drm
+    patterns: "card[0-9]"
+    use_regex: false
+    file_type: any
+  register: _pve_cards
+
+- name: Each GPU's carve-out
+  ansible.builtin.slurp:
+    src: "{{ item.path }}/device/mem_info_vram_total"
+  loop: "{{ _pve_cards.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: _pve_vram
+  failed_when: false
+
+- name: The host's memory is the site file's budget
+  ansible.builtin.assert:
+    that:
+      - (_total | int - pve_host_memory_budget.mem_total_mib | int) | abs <= 128
+      - pve_host_memory_budget.gpu_carveout_mib is not defined or _carved | int == pve_host_memory_budget.gpu_carveout_mib | int
+    fail_msg: >-
+      {{ inventory_hostname }} holds MemTotal {{ _total }} MiB and a GPU carve-out of {{ _carved }} MiB;
+      nodes/{{ pve_site }}.yml's memory_budget states mem_total_mib {{ pve_host_memory_budget.mem_total_mib }}
+      (128 MiB of difference pass) and gpu_carveout_mib {{ pve_host_memory_budget.gpu_carveout_mib | default('none') }}
+    quiet: true
+  vars:
+    _total: "{{ ((_pve_meminfo.content | b64decode | regex_search('MemTotal:\\s+(\\d+)', '\\1') | first | int) / 1024) | int }}"
+    _carved: >-
+      {{ ((_pve_vram.results | selectattr('content', 'defined') | map(attribute='content') | map('b64decode') | map('trim')
+           | map('int') | sum) / 1048576) | int }}

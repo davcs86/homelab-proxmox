@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -317,7 +318,8 @@ class GuestHeartbeats(unittest.TestCase):
     """files/pve-heartbeat with GUESTS: after the host's own push, one push a guest that is on this node, with the guest's
     own token file; fake pct, qm and curl, the script's absolute paths rewritten under a temporary root."""
 
-    def run_script(self, guests, power=None, answers=None, here=None, failing=()):
+    def run_script(self, guests, power=None, answers=None, here=None, failing=(), said=None, fw="Status: enabled/running",
+                   chains=()):
         power, answers = power or {}, answers or {}
         with tempfile.TemporaryDirectory() as d:
             root, bins = Path(d, "root"), Path(d, "bin")
@@ -332,7 +334,8 @@ class GuestHeartbeats(unittest.TestCase):
                 "STATUS_HOST=status.example\nENDPOINT=home_proxmox-heartbeat\nPOOLS=(rpool)\nSMART_DEVICES=(/dev/nvme0)\n"
                 f"GUESTS=({' '.join(guests)})\n")
             gone = [] if here is None else [g.split(":")[2] for g in guests if g.split(":")[2] not in here]
-            Path(d, "state.json").write_text(json.dumps({"power": power, "answers": answers, "failing": list(failing), "gone": gone}))
+            Path(d, "state.json").write_text(json.dumps({"power": power, "answers": answers, "failing": list(failing), "gone": gone,
+                                                        "said": said or {}, "fw": fw, "chains": list(chains)}))
             tool = f"""#!/usr/bin/env python3
 import json, sys
 s = json.load(open("{d}/state.json"))
@@ -342,11 +345,27 @@ if sys.argv[1] == "status":
     if vmid in s["gone"]:
         sys.exit("Configuration file 'nodes/pve/x/" + vmid + ".conf' does not exist")
     print("status: " + s["power"].get(vmid, "running"))
+elif sys.argv[-1] == "/run/homelab/heartbeat":
+    if vmid not in s["said"]:
+        sys.exit("cat: /run/homelab/heartbeat: No such file or directory")
+    text = s["said"][vmid] + "\\n"
+    print(json.dumps({{"exitcode": 0, "exited": 1, "out-data": text}}, indent=3) if sys.argv[1] == "guest" else text, end="")
 else:
     sys.exit(0 if s["answers"].get(vmid, True) else 1)
 """
+            firewall = f"""#!/usr/bin/env python3
+import json, sys
+s = json.load(open("{d}/state.json"))
+open("{d}/calls", "a").write(" ".join([sys.argv[0].rsplit("/", 1)[1], *sys.argv[1:]]) + "\\n")
+if sys.argv[1:] == ["status"]:
+    print(s["fw"])
+elif sys.argv[1] == "-S" and len(sys.argv) == 3:
+    sys.exit(0 if sys.argv[2] in s["chains"] else 1)
+else:
+    sys.exit(2)
+"""
             fakes = {"zpool": "#!/bin/sh\ncase \"$1\" in status) echo 'all pools are healthy';; list) echo 40%;; esac\n",
-                     "smartctl": "#!/bin/sh\necho PASSED\n", "pct": tool, "qm": tool,
+                     "smartctl": "#!/bin/sh\necho PASSED\n", "pct": tool, "qm": tool, "pve-firewall": firewall, "iptables": firewall,
                      "curl": f"""#!/usr/bin/env python3
 import json, sys
 open("{d}/curl.calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")
@@ -405,6 +424,58 @@ sys.exit(22 if any(f in sys.argv[-1] for f in json.load(open("{d}/state.json"))[
         self.assertEqual([p[0] for p in pushes], ["home_proxmox-heartbeat", "home_guest-db"])
 
 
+class GuestProbes(GuestHeartbeats):
+    """A probed guest's own verdict is pushed, in one shape only; a contained guest is down unless the firewall runs and
+    holds its NIC's chain. Both only for a guest that runs and answers."""
+    LLM, AGENT = "llm:lxc:106:home_guest-llm:0:1:1", "agent:vm:107:home_guest-agent:1:1:1"
+    CHAINS = ("veth106i0-OUT", "tap107i0-OUT")
+
+    def pushed(self, **kw):
+        kw.setdefault("chains", self.CHAINS)
+        return [p[2] for p in self.run_script([self.LLM, self.AGENT], **kw)[1][1:]]
+
+    def now(self, cause="ok", ago=0):
+        return f"{int(time.time()) - ago} {cause}"
+
+    def test_a_fresh_ok_from_both_kinds_is_up(self):
+        rc, pushes, calls = self.run_script([self.LLM, self.AGENT], said={"106": self.now(), "107": self.now()}, chains=self.CHAINS)
+        self.assertEqual((rc, [p[2] for p in pushes[1:]]), (0, [["success=true"], ["success=true"]]))
+        self.assertEqual(calls, ["pct status 106", "pct exec 106 -- true", "pve-firewall status", "iptables -S veth106i0-OUT",
+                                 "pct exec 106 -- cat /run/homelab/heartbeat", "qm status 107", "qm guest cmd 107 ping",
+                                 "iptables -S tap107i0-OUT", "qm guest exec 107 --timeout 10 -- cat /run/homelab/heartbeat"])
+
+    def test_the_guests_cause_is_the_error(self):
+        self.assertEqual(self.pushed(said={"106": self.now("ollama-cpu-spill"), "107": self.now("mcp-auth-staging")}),
+                         [["success=false", "error=ollama-cpu-spill"], ["success=false", "error=mcp-auth-staging"]])
+
+    def test_an_old_verdict_is_stale_at_eleven_minutes(self):
+        self.assertEqual(self.pushed(said={"106": self.now(ago=700), "107": self.now(ago=600)}),
+                         [["success=false", "error=probe-stale"], ["success=true"]])
+
+    def test_anything_else_the_guest_prints_is_not_passed_on(self):
+        for text in ("", "ok", "123 Not-Plain", "123 ok extra", "123 a&error=b", "x" * 300):
+            with self.subTest(text=text):
+                self.assertEqual(self.pushed(said={"106": text, "107": text}), [["success=false", "error=probe-unreadable"]] * 2)
+        self.assertEqual(self.pushed(said={}), [["success=false", "error=probe-unreadable"]] * 2)
+
+    def test_a_stopped_firewall_or_a_missing_chain_is_guest_firewall(self):
+        said = {"106": self.now(), "107": self.now()}
+        for fw in ("Status: disabled/running", "Status: enabled/stopped", ""):
+            with self.subTest(fw=fw):
+                self.assertEqual(self.pushed(said=said, fw=fw), [["success=false", "error=guest-firewall"]] * 2)
+        self.assertEqual(self.pushed(said=said, fw="Status: enabled/running (pending changes)"), [["success=true"]] * 2)
+        self.assertEqual(self.pushed(said=said, chains=("tap107i0-OUT",)), [["success=false", "error=guest-firewall"], ["success=true"]])
+
+    def test_a_stopped_guest_is_stopped_and_neither_read(self):
+        _, pushes, calls = self.run_script([self.LLM], power={"106": "stopped"})
+        self.assertEqual((pushes[1][2], calls), (["success=false", "error=stopped"], ["pct status 106"]))
+
+    def test_a_guest_with_neither_flag_is_asked_nothing_more(self):
+        _, pushes, calls = self.run_script(["db:lxc:101:home_guest-db:0", "x:lxc:102:home_guest-x:0:0:0"])
+        self.assertEqual([p[2] for p in pushes[1:]], [["success=true"]] * 2)
+        self.assertEqual(calls, ["pct status 101", "pct exec 101 -- true", "pct status 102", "pct exec 102 -- true"])
+
+
 class GuestHeartbeatList(unittest.TestCase):
     """The filter that reads the site file's guests: who is pushed, and under which token."""
 
@@ -426,6 +497,14 @@ class GuestHeartbeatList(unittest.TestCase):
             {"name": "up", "key": "gatus_heartbeat_guest_up_token", "entry": "up:vm:121:home_guest-up:1"}])
         self.assertEqual(self.f({}), [])
         self.assertEqual(self.f({"guests": []}), [])
+
+    def test_a_probed_or_contained_guest_carries_both_flags(self):
+        base = {"kind": "lxc", "vmid": 106, "heartbeat_endpoint": "home_guest-llm"}
+        entries = [e["entry"] for e in self.f({"guests": [
+            {**base, "name": "a", "heartbeat_probe": True, "contained": True}, {**base, "name": "b", "heartbeat_probe": True},
+            {**base, "name": "c", "contained": True}, {**base, "name": "d", "heartbeat_probe": False}]})]
+        self.assertEqual(entries, ["a:lxc:106:home_guest-llm:0:1:1", "b:lxc:106:home_guest-llm:0:1:0",
+                                   "c:lxc:106:home_guest-llm:0:0:1", "d:lxc:106:home_guest-llm:0"])
 
 
 class GuestHeartbeatTasks(unittest.TestCase):

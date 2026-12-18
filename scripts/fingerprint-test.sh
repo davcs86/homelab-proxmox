@@ -13,7 +13,7 @@ pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1${2:+: $2}"; fails=$((fails + 1)); }
 
 # The paths the fingerprint reads and writes; each must appear in the script, so the rewrite below is not vacuous.
-PATHS=(/root/.ssh/authorized_keys /etc/pve/firewall/cluster.fw /etc/network/interfaces /etc/shadow /var/lib/homelab)
+PATHS=(/root/.ssh/authorized_keys /etc/pve/firewall/cluster.fw /etc/pve/local/host.fw /etc/network/interfaces /etc/shadow /var/lib/homelab)
 for p in "${PATHS[@]}"; do
   grep -qF "$p" "$script" || fail "root-fingerprint.sh reads $p" "not found in the script"
 done
@@ -48,6 +48,7 @@ flag="$work/root/var/lib/homelab/root-access-changed"
 
 out="$(bash "$work/fp.sh")"
 expected="absent $work/root/etc/pve/firewall/cluster.fw
+absent $work/root/etc/pve/local/host.fw
 sha256 $work/root/etc/network/interfaces $(sha256sum < "$work/root/etc/network/interfaces" | cut -d' ' -f1)
 sha256 $work/root/root/.ssh/authorized_keys $(sha256sum < "$work/root/root/.ssh/authorized_keys" | cut -d' ' -f1)
 shadow.root $(printf 'root:$y$example:20000:0:99999:7:::\n' | sha256sum | cut -d' ' -f1)

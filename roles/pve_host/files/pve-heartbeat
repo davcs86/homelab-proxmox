@@ -24,21 +24,45 @@ args=(--url-query "success=$ok")
 [ "$ok" = true ] || args+=(--url-query "error=${why# }")
 rc=0
 curl -fsS --max-time 15 -X POST -K /etc/pve-heartbeat.curl "${args[@]}" "https://$STATUS_HOST/api/v1/endpoints/$ENDPOINT/external" >/dev/null || rc=1
-# One push a guest of the site file that names an endpoint: name:kind:vmid:endpoint:agent. Up: Proxmox reports it running
-# and it answers (a container runs a command; a VM's agent, where it has one, answers a ping). A guest this node has no
-# status for (another member holds it, or it is gone) is not pushed: silence is what alerts.
+# One push a guest of the site file that names an endpoint: name:kind:vmid:endpoint:agent[:probe:contained]. Up: Proxmox
+# reports it running and it answers (a container runs a command; a VM's agent, where it has one, answers a ping). A guest
+# this node has no status for (another member holds it, or it is gone) is not pushed: silence is what alerts.
+# contained: also down (guest-firewall) unless the firewall runs and holds the guest's NIC chain; both are reads.
+# probe: the guest's own verdict, "<epoch> ok|<cause>" in /run/homelab/heartbeat; only that shape is passed on.
+fw_status=""
 for guest in ${GUESTS[@]+"${GUESTS[@]}"}; do
-  IFS=: read -r name kind vmid target agent <<< "$guest"
-  if [ "$kind" = lxc ]; then tool=pct; else tool=qm; fi
+  IFS=: read -r name kind vmid target agent probe contained <<< "$guest"
+  if [ "$kind" = lxc ]; then tool=pct; nic="veth${vmid}i0"; else tool=qm; nic="tap${vmid}i0"; fi
   status=$("$tool" status "$vmid" 2>/dev/null) || continue
-  gargs=(--url-query "success=true")
+  down=""
   if [ "$status" != "status: running" ]; then
-    gargs=(--url-query "success=false" --url-query "error=stopped")
+    down="stopped"
   elif [ "$kind" = lxc ]; then
-    timeout 10 pct exec "$vmid" -- true >/dev/null 2>&1 || gargs=(--url-query "success=false" --url-query "error=no-answer")
+    timeout 10 pct exec "$vmid" -- true >/dev/null 2>&1 || down="no-answer"
   elif [ "$agent" = 1 ]; then
-    timeout 10 qm guest cmd "$vmid" ping >/dev/null 2>&1 || gargs=(--url-query "success=false" --url-query "error=no-answer")
+    timeout 10 qm guest cmd "$vmid" ping >/dev/null 2>&1 || down="no-answer"
   fi
+  if [ -z "$down" ] && [ "${contained:-0}" = 1 ]; then
+    [ -n "$fw_status" ] || fw_status=$(pve-firewall status 2>/dev/null || echo unknown)
+    case "$fw_status" in "Status: enabled/running"*) ;; *) down="guest-firewall" ;; esac
+    iptables -S "$nic-OUT" >/dev/null 2>&1 || down="guest-firewall"
+  fi
+  if [ -z "$down" ] && [ "${probe:-0}" = 1 ]; then
+    if [ "$kind" = lxc ]; then
+      said=$(timeout 10 pct exec "$vmid" -- cat /run/homelab/heartbeat 2>/dev/null | head -c 200)
+    else
+      said=$(timeout 15 qm guest exec "$vmid" --timeout 10 -- cat /run/homelab/heartbeat 2>/dev/null | head -c 2000 \
+        | grep -oE '"out-data" *: *"[0-9]+ [a-z0-9-]+\\n"' | grep -oE '[0-9]+ [a-z0-9-]+')
+    fi
+    if [[ "$said" =~ ^([0-9]{1,12})\ ([a-z0-9-]{1,40})$ ]]; then
+      if [ $(( $(date +%s) - BASH_REMATCH[1] )) -gt 660 ]; then down="probe-stale"
+      elif [ "${BASH_REMATCH[2]}" != ok ]; then down="${BASH_REMATCH[2]}"; fi
+    else
+      down="probe-unreadable"
+    fi
+  fi
+  gargs=(--url-query "success=true")
+  [ -z "$down" ] || gargs=(--url-query "success=false" --url-query "error=$down")
   curl -fsS --max-time 15 -X POST -K "/etc/pve-heartbeat.d/$name.curl" "${gargs[@]}" "https://$STATUS_HOST/api/v1/endpoints/$target/external" >/dev/null || rc=1
 done
 exit "$rc"

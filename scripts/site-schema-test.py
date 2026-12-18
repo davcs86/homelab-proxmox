@@ -395,6 +395,67 @@ class Schema(unittest.TestCase):
         self.assertEqual(errors(doc), [])
 
 
+LAN = {"host_address": "192.0.2.10", "subnet": "192.0.2.0/24", "gateway": "192.0.2.1", "dhcp": "192.0.2.1", "dns": "192.0.2.1"}
+BUDGET = {"mem_total_mib": 65536, "host_reserve_mib": 2048, "gpu_carveout_mib": 1024, "gpu_shared_mib": 8192}
+
+
+def contained():
+    """The example with a budget, a LAN, and its scratch container contained, probed and never backed up."""
+    doc = example()
+    doc |= {"memory_budget": dict(BUDGET), "lan": dict(LAN)}
+    doc["backup_jobs"][0] |= {"exclude": "140"}
+    g = guest(doc, "scratch")
+    g |= {"contained": True, "lan_address": "192.0.2.50", "nameserver": "192.0.2.1", "backup": "none", "heartbeat_probe": True,
+          "heartbeat_endpoint": "home_guest-scratch", "root_only": ["tun", "dev:/dev/dri/renderD128:gid=992"]}
+    g["network"] = [{"name": "eth0", "bridge": "vmbr0", "ip": "dhcp", "mac": "BC:24:11:00:00:8C"}]
+    return doc
+
+
+class Contained(unittest.TestCase):
+    def fails(self, edit, *words):
+        doc = contained()
+        edit(doc)
+        text = "\n".join(f"{list(e.absolute_path)} {e.message}" for e in errors(doc))
+        self.assertTrue(text, "the schema accepted it")
+        for w in words:
+            self.assertIn(w, text)
+
+    def test_a_budget_a_lan_and_a_contained_probed_guest_pass(self):
+        self.assertEqual([e.message for e in errors(contained())], [])
+
+    def test_a_contained_guest_states_its_address_resolver_backup_and_mac(self):
+        for key in ("lan_address", "nameserver", "backup"):
+            with self.subTest(key=key):
+                self.fails(lambda d, key=key: guest(d, "scratch").pop(key), key)
+        self.fails(lambda d: guest(d, "scratch")["network"][0].pop("mac"), "mac")
+        self.fails(lambda d: guest(d, "scratch")["network"][0].update(mac="bc:24:11:00:00:8c"))
+        self.fails(lambda d: guest(d, "scratch").update(backup="weekly"))
+        self.fails(lambda d: guest(d, "scratch").update(lan_address="192.0.2.999"))
+
+    def test_a_contained_guest_has_exactly_one_nic(self):
+        self.fails(lambda d: guest(d, "scratch")["network"].append({"name": "eth1", "bridge": "vmbr0", "mac": "BC:24:11:00:00:8D"}))
+        self.fails(lambda d: guest(d, "scratch").pop("network"), "network")
+
+    def test_a_probe_needs_an_endpoint(self):
+        self.fails(lambda d: guest(d, "scratch").pop("heartbeat_endpoint"), "heartbeat_endpoint")
+
+    def test_a_device_is_a_render_node_with_an_optional_gid(self):
+        for item in ("dev:/dev/dri/renderD128", "dev:/dev/dri/renderD129:gid=104"):
+            doc = contained()
+            guest(doc, "scratch")["root_only"] = [item]
+            self.assertEqual([e.message for e in errors(doc)], [], item)
+        for item in ("dev:/dev/sda", "dev:/dev/dri/card0", "dev:/dev/dri/renderD128:gid=x", "dev:/dev/dri/../sda",
+                     "dev:/dev/dri/renderD128:mode=0666"):
+            with self.subTest(item=item):
+                self.fails(lambda d, item=item: guest(d, "scratch").update(root_only=[item]))
+
+    def test_the_budget_states_the_hosts_memory_and_reserve(self):
+        for key in ("mem_total_mib", "host_reserve_mib"):
+            self.fails(lambda d, key=key: d["memory_budget"].pop(key), key)
+        self.fails(lambda d: d["memory_budget"].update(other=1))
+        self.fails(lambda d: d["lan"].pop("dns"), "dns")
+
+
 class CompatCheck(unittest.TestCase):
     """compat-check.py on a copy of the example with caller workflows, against a throwaway platform repository."""
 
@@ -548,6 +609,54 @@ class CompatCheck(unittest.TestCase):
                 self.assert_result(self.run_check(), 1, f"nodes/example.yml: {path}: ", word)
         self.site(cluster)
         self.assert_result(self.run_check(), 0, "nodes/example.yml")
+
+    def test_the_memory_budget_counts_every_guest_that_exists(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        doc = contained()
+        self.site(doc)
+        self.assert_result(self.run_check(), 0, "nodes/example.yml")
+        used = sum(g["memory"] for g in doc["guests"] if g.get("state") != "down") + doc["arc_max_mib"] + 2048 + 8192
+        doc["memory_budget"]["mem_total_mib"] = used - 1
+        self.site(doc)
+        self.assert_result(self.run_check(), 1, "nodes/example.yml: memory_budget: ", f"= {used} MiB, over mem_total_mib {used - 1}")
+        guest(doc, "scratch")["state"] = "down"  # a guest set down does not exist
+        self.site(doc)
+        self.assert_result(self.run_check(), 0)
+        doc = contained()
+        guest(doc, "app").pop("memory")
+        self.site(doc)
+        self.assert_result(self.run_check(), 1, "nodes/example.yml: guests/", "states its memory")
+
+    def test_a_contained_guests_address_and_backup_are_checked_against_the_site(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        cases = [
+            (lambda d: guest(d, "scratch").update(lan_address="198.51.100.5"), "lan_address", "not a host address of lan.subnet"),
+            (lambda d: guest(d, "scratch").update(lan_address="192.0.2.10"), "lan_address", "the host's address"),
+            (lambda d: guest(d, "scratch").update(lan_address="192.0.2.1"), "lan_address", "address"),
+            (lambda d: guest(d, "scratch").update(lan_address="192.0.2.255"), "lan_address", "not a host address"),
+            (lambda d: d["backup_jobs"][0].pop("exclude"), "backup", "none, but backup_jobs pve-setup-guests"),
+            (lambda d: guest(d, "scratch").update(backup="daily"), "backup", "daily, but 0 backup_jobs entries"),
+            (lambda d: d.pop("lan"), "contained", "needs the site's lan"),
+        ]
+        for edit, key, word in cases:
+            with self.subTest(word=word):
+                doc = contained()
+                edit(doc)
+                self.site(doc)
+                self.assert_result(self.run_check(), 1, "nodes/example.yml: guests/", f"/{key}: ", word)
+        doc = contained()
+        guest(doc, "scratch")["backup"] = "daily"
+        doc["backup_jobs"].append({"id": "scratch-daily", "schedule": "02:30", "storage": "local", "vmid": "140", "mode": "snapshot"})
+        self.site(doc)
+        self.assert_result(self.run_check(), 0)
+
+    def test_a_probed_vm_needs_its_agent(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+        doc = contained()
+        guest(doc, "backup").update(heartbeat_probe=True, heartbeat_endpoint="home_guest-backup")
+        guest(doc, "backup").setdefault("options", {})["agent"] = False
+        self.site(doc)
+        self.assert_result(self.run_check(), 1, "/heartbeat_probe: ", "options.agent")
 
     def test_compat_checks_own_host_path_rules_refuse_the_floor_and_its_ancestors(self):
         spec = importlib.util.spec_from_file_location("compat_check", CHECK)

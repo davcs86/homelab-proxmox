@@ -36,6 +36,10 @@
 - name: Compressed swap in RAM, where the site file states it
   ansible.builtin.import_tasks: swap.yml
 
+- name: The memory budget against the host, in check mode
+  ansible.builtin.import_tasks: memory.yml
+  when: ansible_check_mode and pve_host_memory_budget | length > 0
+
 - name: Tokens of the guests' heartbeats
   ansible.builtin.import_tasks: heartbeat-guests.yml
 

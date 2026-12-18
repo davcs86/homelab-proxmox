@@ -94,6 +94,8 @@ jobs:
           command -v age >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends age; }
           python3 home/tests/pve_host/files-test.py
           python3 home/tests/pve_host/preflight-test.py
+      - name: A contained guest's probe (which checks run, the order of the causes, the line the host reads)
+        run: python3 home/scripts/contained-probe-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
         run: python3 home/scripts/root-access-static-test.py
       - name: Restart notice for guests a plan updates in place

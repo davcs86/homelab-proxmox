@@ -1,0 +1,120 @@
+---
+# A contained guest's own layer (the host's is its firewall file, root-only.sh): one nftables table, no IPv6 on the LAN
+# interface, the LAN address checked against the site file, and the probe the host's heartbeat reads.
+- name: The site file marks this guest contained
+  ansible.builtin.assert:
+    that:
+      - contained_guest_entry.contained | default(false) is true
+      - contained_guest_site.lan is defined
+    fail_msg: "{{ inventory_hostname }} is not a contained guest of nodes/{{ contained_guest_site_name }}.yml, or the site states no lan"
+    quiet: true
+
+- name: The LAN address is the one the site file records
+  ansible.builtin.assert:
+    that: ansible_facts.default_ipv4.address == contained_guest_entry.lan_address
+    fail_msg: >-
+      {{ inventory_hostname }} holds {{ ansible_facts.default_ipv4.address }} on {{ contained_guest_lan_interface }};
+      nodes/{{ contained_guest_site_name }}.yml records lan_address {{ contained_guest_entry.lan_address }} (the host's firewall file
+      and the peer's rules name the recorded one)
+    quiet: true
+
+# The Debian 13 images ship it; named so a rebuilt image without it fails here and not at the first boot.
+- name: Packages the table needs are installed
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+
+- name: No IPv6 on the LAN interface (kept across boots)
+  ansible.posix.sysctl:
+    name: "net.ipv6.conf.{{ contained_guest_lan_interface }}.{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/60-homelab-lan.conf
+    reload: false
+  loop:
+    - {key: disable_ipv6, value: "1"}
+    - {key: accept_ra, value: "0"}
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Apply the LAN interface's sysctls
+
+- name: Folder of this role's files
+  ansible.builtin.file:
+    path: /etc/homelab
+    state: directory
+    mode: "0755"
+
+- name: The table (only inet homelab)
+  ansible.builtin.template:
+    src: egress.nft.j2
+    dest: /etc/homelab/egress.nft
+    mode: "0644"
+    validate: nft -c -f %s
+  notify: Load the egress table
+
+- name: The unit that loads it before the network
+  ansible.builtin.template:
+    src: homelab-egress.service.j2
+    dest: /etc/systemd/system/homelab-egress.service
+    mode: "0644"
+  notify: Load the egress table
+
+- name: It loads at every boot
+  ansible.builtin.systemd_service:
+    name: homelab-egress.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Load a changed table and the sysctls now
+  ansible.builtin.meta: flush_handlers
+
+- name: The table is loaded
+  ansible.builtin.command: nft list table inet homelab
+  changed_when: false
+  check_mode: false
+
+- name: The LAN interface has no IPv6 now
+  ansible.builtin.slurp:
+    src: /proc/sys/net/ipv6/conf/{{ contained_guest_lan_interface }}/disable_ipv6
+  register: _contained_v6
+  failed_when: (_contained_v6.content | b64decode | trim) != '1'
+
+- name: Tailscale listens on its fixed port, the one the firewall rules name
+  ansible.builtin.lineinfile:
+    path: /etc/default/tailscaled
+    regexp: ^PORT=
+    line: PORT="41641"
+  notify: Restart Tailscale on its fixed port
+
+- name: The probe's configuration
+  ansible.builtin.copy:
+    content: "{{ _probe | to_nice_json }}\n"
+    dest: /etc/homelab/probe.json
+    mode: "0644"
+  vars:
+    _probe: >-
+      {{ {'lan_interface': contained_guest_lan_interface, 'lan_address': contained_guest_entry.lan_address}
+         | combine(contained_guest_probe) }}
+
+- name: The probe
+  ansible.builtin.copy:
+    src: homelab-probe
+    dest: /usr/local/sbin/homelab-probe
+    mode: "0755"
+
+- name: The probe's units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    mode: "0644"
+  loop: [homelab-probe.service, homelab-probe.timer]
+  notify: Reload systemd for the probe
+
+- name: Reload systemd before the timer starts
+  ansible.builtin.meta: flush_handlers
+
+- name: The probe runs every two minutes
+  ansible.builtin.systemd_service:
+    name: homelab-probe.timer
+    enabled: true
+    state: started
