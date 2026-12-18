@@ -449,6 +449,23 @@ class GuestHeartbeatTasks(unittest.TestCase):
         self.assertEqual((folder["ansible.builtin.file"]["path"], folder["ansible.builtin.file"]["mode"]), ("/etc/pve-heartbeat.d", "0700"))
         self.assertTrue([t for t in self.tasks if t.get("ansible.builtin.file", {}).get("state") == "absent"])
 
+    def test_only_the_file_of_a_guest_no_longer_pushed_is_removed(self):
+        # v0.2.9 compared the files with a path that kept a literal backslash, so every file it had just written was removed.
+        (remove,) = [t for t in self.tasks if t.get("ansible.builtin.file", {}).get("state") == "absent"]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "play.yml").write_text(yaml.safe_dump([{
+                "hosts": "localhost", "gather_facts": False,
+                "vars": {"pve_host_guest_heartbeat_list": [{"name": "db"}, {"name": "xstockstrat-staging"}],
+                         "_hb_guest_files": {"files": [{"path": "/etc/pve-heartbeat.d/db.curl"},
+                                                       {"path": "/etc/pve-heartbeat.d/xstockstrat-staging.curl"},
+                                                       {"path": "/etc/pve-heartbeat.d/gone.curl"}]}},
+                "tasks": [{"ansible.builtin.debug": {"msg": "REMOVE {{ item }}"}, "loop": remove["loop"]}]}]))
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "play.yml"], cwd=tmp,
+                               capture_output=True, text=True,
+                               env={**os.environ, "ANSIBLE_FILTER_PLUGINS": str(ROLE / "filter_plugins")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(re.findall(r'"msg": "REMOVE (.*)"', r.stdout), ["/etc/pve-heartbeat.d/gone.curl"])
+
     def test_the_env_file_lists_the_guests(self):
         self.assertIn("GUESTS=(", (ROLE / "templates/pve-heartbeat.env.j2").read_text())
 
