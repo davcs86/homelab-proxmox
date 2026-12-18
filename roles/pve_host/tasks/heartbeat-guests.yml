@@ -39,5 +39,6 @@
     state: absent
   loop: >-
     {{ _hb_guest_files.files | map(attribute='path')
-       | difference(pve_host_guest_heartbeat_list | map(attribute='name') | map('regex_replace', '^(.*)$', '/etc/pve-heartbeat.d/\\1.curl'))
+       | difference(pve_host_guest_heartbeat_list | map(attribute='name')
+                    | map('regex_replace', '$', '.curl') | map('regex_replace', '^', '/etc/pve-heartbeat.d/'))
        | list }}
