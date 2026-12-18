@@ -1,0 +1,52 @@
+#!/usr/sbin/nft -f
+# Written by homelab-proxmox (contained_guest). Only table inet homelab: Docker's and Tailscale's tables are not touched.
+table inet homelab
+delete table inet homelab
+
+table inet homelab {
+  set nonpublic {
+    type ipv4_addr
+    flags interval
+    elements = { {{ contained_guest_nonpublic | join(', ') }} }
+  }
+
+  # Output and forward (Docker's containers) share it. A bridge is accepted as the way out only, never as the way in.
+  chain egress {
+    ct state established,related accept
+    oifname { "lo", "tailscale0", "docker0" } accept
+    oifname "br-*" accept
+    meta nfproto ipv6 drop
+    udp sport 68 udp dport 67 ip daddr { 255.255.255.255, {{ contained_guest_lan.dhcp }} } accept
+    ip daddr {{ contained_guest_lan.dns }} meta l4proto { tcp, udp } th dport 53 accept
+{% for peer in contained_guest_peers %}
+    ip daddr {{ peer }} udp dport 41641 accept
+{% endfor %}
+    ip daddr @nonpublic drop
+    tcp dport { 80, 443 } accept
+    udp dport { 123, 3478 } accept
+    drop
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    jump egress
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    jump egress
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    iifname { "lo", "tailscale0", "docker0" } accept
+    iifname "br-*" accept
+    meta nfproto ipv6 drop
+    udp sport 67 udp dport 68 accept
+{% for peer in contained_guest_peers %}
+    ip saddr {{ peer }} udp dport 41641 accept
+{% endfor %}
+    drop
+  }
+}

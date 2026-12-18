@@ -10,7 +10,7 @@ sshd_keys='^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication
 
 fingerprint() {
   sshd -T -C user=root | awk -v re="$sshd_keys" '$0 ~ re { print "sshd." $0 }'
-  for f in /root/.ssh/authorized_keys /etc/pve/firewall/cluster.fw /etc/network/interfaces; do
+  for f in /root/.ssh/authorized_keys /etc/pve/firewall/cluster.fw /etc/pve/local/host.fw /etc/network/interfaces; do
     if [ -e "$f" ]; then echo "sha256 $f $(sha256sum < "$f" | cut -d' ' -f1)"; else echo "absent $f"; fi
   done
   echo "shadow.root $(grep '^root:' /etc/shadow | sha256sum | cut -d' ' -f1)"

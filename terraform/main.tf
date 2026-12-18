@@ -21,6 +21,7 @@ locals {
       root_only        = try(g.root_only, [])
       tags             = try(g.tags, [])
       options          = try(g.options, {})
+      nameserver       = try(g.nameserver, null)
     })
   }
 

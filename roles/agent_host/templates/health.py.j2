@@ -1,0 +1,10 @@
+# Written by homelab-proxmox (agent_host). The container's health: the gateway runs, Discord is connected, and the
+# state file is fresh (Hermes stamps it every minute and leaves "running" in it when it is killed).
+import datetime
+import json
+import sys
+
+state = json.load(open("{{ agent_host_home }}/gateway_state.json"))
+age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(state["updated_at"])).total_seconds()
+discord = (state.get("platforms") or {}).get("discord") or {}
+sys.exit(0 if state.get("gateway_state") == "running" and discord.get("state") == "connected" and age < 180 else 1)

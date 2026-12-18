@@ -1,0 +1,14 @@
+---
+# Inventory: llm_models, a list of {name, digest} the owner signed off (the digest /api/tags reports for the name).
+# Hermes refuses a context under 64000 tokens.
+llm_host_context_length: 64000
+# Longer than the probe's period, so a model that spilled to the CPU is still loaded when the probe looks.
+llm_host_keep_alive: 30m
+llm_host_port: 11434
+llm_host_home: /var/lib/ollama
+# The GPU memory Ollama may use, shared (GTT) and carved out together: the site file's budget for this node.
+llm_host_gpu_budget_mib: "{{ contained_guest_site.memory_budget.gpu_shared_mib }}"
+llm_host_gpu_budget_bytes: "{{ llm_host_gpu_budget_mib | int * 1048576 }}"
+# The render node the site file passes in (root_only dev:<path>:gid=<n>), and the gid it carries inside the container.
+llm_host_render_item: "{{ contained_guest_entry.root_only | default([]) | select('match', '^dev:/dev/dri/renderD') | first | default('') }}"
+llm_host_render_gid: "{{ llm_host_render_item | regex_search(':gid=([0-9]+)$', '\\1') | default([''], true) | first }}"

@@ -23,7 +23,8 @@ isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
-        "home-guest.yml": ("guest", "ansible_host")}
+        "home-guest.yml": ("guest", "ansible_host"), "home-llm-host.yml": ("llm", "ansible_host"),
+        "home-agent-host.yml": ("agent", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 UPGRADE = "home-proxmox-upgrade.yml"
@@ -40,9 +41,9 @@ TREES = [{"ref": CALLER_REF, "persist-credentials": False},
 MODE_STEP = "The mode is check or converge"
 GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
-HOME_ROLES = {"db_host", "app_host", "pve_host", "guest"}
+HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
-              "playbooks/guest-update.yml"]
+              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -50,6 +51,9 @@ MODULE_KEYS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.buil
                "shell", "raw", "script", "action", "local_action"}
 D = "roles/db_host/tasks/{}.yml".format
 P = "roles/pve_host/tasks/{}.yml".format
+L = "roles/llm_host/tasks/{}.yml".format
+A = "roles/agent_host/tasks/{}.yml".format
+OLLAMA_TAGS = "/usr/local/bin/ollama list"
 VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
              "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
 # The only tasks check mode runs for real: each reviewed read-only; later tasks and templates read their results.
@@ -65,6 +69,20 @@ PROBES = {
         ("psql -X -tA -d postgres -c \"SELECT current_setting('ssl'), current_setting('max_locks_per_transaction'), "
          "current_setting('server_encoding'), (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)\"", None),
     ("roles/app_host/tasks/verify.yml", "Compose version"): ("docker compose version --short", None),
+    ("roles/contained_guest/tasks/main.yml", "The table is loaded"): ("nft list table inet homelab", None),
+    (L("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
+    (L("models"), "Ollama answers on the tailnet address"): (OLLAMA_TAGS, None),
+    (L("models"), "The models Ollama holds now"): (OLLAMA_TAGS, None),
+    (L("models"), "Ollama sees the GPU through the render node"):
+        ("journalctl -u ollama.service -b --no-pager -o cat --grep library=Vulkan -n 1", None),
+    (L("models"), "Nothing of Ollama listens off the tailnet address"): ("ss -ltnH", None),
+    (A("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ agent_llm_host }}", None),
+    (A("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (A("verify"), "The container is healthy (the gateway runs and Discord is connected)"):
+        ("docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}", None),
+    (A("verify"), "The container publishes no port"): ("docker port {{ agent_host_container }}", None),
+    (A("verify"), "The container's main process"): ("docker inspect --format {{ '{{' }}.State.Pid{{ '}}' }} {{ agent_host_container }}", None),
+    (A("verify"), "Nothing of Hermes listens inside the container"): ("nsenter -t {{ _agent_pid.stdout | trim }} -n ss -ltnH", None),
     (P("preflight"), "Where the root filesystem is mounted from"): ("findmnt -n -o SOURCE,FSTYPE /", None),
     (P("preflight"), "Storage definitions"): ("pvesh get /storage --output-format json", None),
     (P("preflight"), "Guests and templates"): ("pvesh get /cluster/resources --type vm --output-format json", None),

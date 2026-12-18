@@ -482,3 +482,32 @@ run "down_destroys_only_disposable" {
     error_message = "down: ${jsonencode(output.down)}, waiting: ${jsonencode(output.waiting)}"
   }
 }
+
+run "contained_guests_get_their_mac_and_resolver" {
+  command = plan
+
+  variables {
+    site_file = "tests/fixtures/contained.yml"
+    in_state  = ["llm", "agent"]
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_container.guest["llm"].network_interface[0].mac_address == "02:00:00:00:01:50"
+    error_message = "the LXC's MAC: ${jsonencode(proxmox_virtual_environment_container.guest["llm"].network_interface)}"
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_container.guest["llm"].initialization[0].dns[0].servers == tolist(["192.0.2.1"])
+    error_message = "the LXC's resolver: ${jsonencode(proxmox_virtual_environment_container.guest["llm"].initialization)}"
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.guest["agent"].network_device[0].mac_address == "02:00:00:00:01:51"
+    error_message = "the VM's MAC: ${jsonencode(proxmox_virtual_environment_vm.guest["agent"].network_device)}"
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.guest["agent"].initialization[0].dns[0].servers == tolist(["192.0.2.1"])
+    error_message = "the VM's resolver: ${jsonencode(proxmox_virtual_environment_vm.guest["agent"].initialization)}"
+  }
+}

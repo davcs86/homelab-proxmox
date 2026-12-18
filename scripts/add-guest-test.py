@@ -39,7 +39,8 @@ def throwaway_host_key():
 HOST_KEY = throwaway_host_key()
 _VARS = yaml.safe_load((EXAMPLE / "inventory/group_vars/all/main.yml").read_text())
 DEPLOY_KEY, ADMIN_KEYS = _VARS["deploy_ssh_public_key"], _VARS["admin_ssh_public_keys"]
-GUEST_WORKFLOWS = {"home-guest.yml": "guest", "home-db-host.yml": "db", "home-app-host.yml": "app"}
+GUEST_WORKFLOWS = {"home-guest.yml": "guest", "home-db-host.yml": "db", "home-app-host.yml": "app", "home-llm-host.yml": "llm",
+                   "home-agent-host.yml": "agent"}
 
 FAKE_PCT = r"""#!/usr/bin/env bash
 printf '%s\0' pct "$@" >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"
@@ -684,7 +685,8 @@ class Update(unittest.TestCase):
         rendered = render_guest_pins()
         versions = yaml.safe_load((PLATFORM / "versions.yml").read_text())
         db_holds = render_db_holds()
-        self.assertEqual(set(rendered), {"tailscale", *versions["docker_packages_debian13"], *db_holds})
+        self.assertEqual(set(rendered), {"tailscale", *versions["docker_packages_debian13"], *db_holds, "mesa-vulkan-drivers"})
+        self.assertEqual(rendered["mesa-vulkan-drivers"], pins["llm_mesa_vulkan_package_version"])
         self.assertEqual(rendered["tailscale"], versions["tailscale_package_version"])
         self.assertEqual(rendered["pgbouncer"], pins["db_pgbouncer_package_version"])
 

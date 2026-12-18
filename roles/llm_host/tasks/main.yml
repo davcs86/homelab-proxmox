@@ -1,0 +1,156 @@
+---
+# Ollama on the site's GPU render node, inside an unprivileged container that reaches nothing on the LAN.
+- name: The inventory names the models and the site file the GPU's budget and render node
+  ansible.builtin.assert:
+    that:
+      - llm_models is defined and llm_models | length > 0
+      - llm_models | rejectattr('name', 'match', '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$') | list | length == 0
+      - llm_models | rejectattr('digest', 'match', '^[0-9a-f]{64}$') | list | length == 0
+      - contained_guest_site.memory_budget.gpu_shared_mib | default(0) | int > 0
+      - llm_host_render_gid | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }} needs llm_models ({name: <model>:<tag>, digest: <64 hex>}) in the inventory, and in
+      nodes/{{ contained_guest_site_name }}.yml memory_budget.gpu_shared_mib and a root_only item dev:/dev/dri/renderD<n>:gid=<n>
+    quiet: true
+
+- name: This guest's tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: _llm_ip
+  changed_when: false
+  check_mode: false
+  failed_when: _llm_ip.rc != 0 or _llm_ip.stdout_lines | length != 1
+
+- name: Egress table, LAN checks and the probe
+  ansible.builtin.import_role:
+    name: contained_guest
+  vars:
+    contained_guest_probe:
+      ollama: "http://{{ _llm_ip.stdout | trim }}:{{ llm_host_port }}"
+      gtt:
+        glob: /sys/class/drm/card*/device/mem_info_gtt_used
+        budget_bytes: "{{ llm_host_gpu_budget_bytes | int }}"
+
+- name: Pinned Vulkan driver, and zstd for Ollama's archive
+  ansible.builtin.apt:
+    name:
+      - "mesa-vulkan-drivers={{ llm_mesa_vulkan_package_version }}"
+      - zstd
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+    allow_downgrade: true
+
+- name: The driver is held
+  ansible.builtin.dpkg_selections:
+    name: mesa-vulkan-drivers
+    selection: hold
+
+- name: The render group inside the container
+  ansible.builtin.getent:
+    database: group
+    key: render
+
+- name: The render node arrives with the render group's gid
+  ansible.builtin.assert:
+    that: ansible_facts.getent_group.render[1] | string == llm_host_render_gid
+    fail_msg: >-
+      the container's render group is gid {{ ansible_facts.getent_group.render[1] }}; nodes/{{ contained_guest_site_name }}.yml passes the
+      render node with gid={{ llm_host_render_gid }}
+    quiet: true
+
+- name: Ollama's user (render group, no login)
+  ansible.builtin.user:
+    name: ollama
+    system: true
+    home: "{{ llm_host_home }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+    groups: [render]
+    append: true
+
+- name: The version installed
+  ansible.builtin.slurp:
+    src: /usr/local/lib/ollama/.homelab-version
+  register: _llm_marker
+  failed_when: false
+
+- name: Install the pinned Ollama
+  when: (_llm_marker.content | default('') | b64decode | trim) != ollama_version
+  block:
+    - name: Ollama's release archive, its SHA-256 checked
+      ansible.builtin.get_url:
+        url: "https://github.com/ollama/ollama/releases/download/v{{ ollama_version }}/ollama-linux-amd64.tar.zst"
+        dest: /var/tmp/ollama-{{ ollama_version }}.tar.zst
+        checksum: "sha256:{{ ollama_linux_amd64_sha256 }}"
+        mode: "0600"
+
+    - name: Remove the other version's libraries
+      ansible.builtin.file:
+        path: /usr/local/lib/ollama
+        state: absent
+
+    - name: Unpack it under /usr/local
+      ansible.builtin.unarchive:
+        src: /var/tmp/ollama-{{ ollama_version }}.tar.zst
+        dest: /usr/local
+        remote_src: true
+        owner: root
+        group: root
+      when: not ansible_check_mode
+
+    - name: Record the version
+      ansible.builtin.copy:
+        content: "{{ ollama_version }}\n"
+        dest: /usr/local/lib/ollama/.homelab-version
+        mode: "0644"
+      when: not ansible_check_mode
+      notify: Restart Ollama
+
+    - name: Remove the archive
+      ansible.builtin.file:
+        path: /var/tmp/ollama-{{ ollama_version }}.tar.zst
+        state: absent
+
+- name: Folder of Ollama's settings
+  ansible.builtin.file:
+    path: /etc/ollama
+    state: directory
+    mode: "0755"
+
+- name: Settings
+  ansible.builtin.template:
+    src: ollama.env.j2
+    dest: /etc/ollama/ollama.env
+    mode: "0644"
+  notify: Restart Ollama
+
+- name: Start script and watchdog
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /usr/local/sbin/{{ item }}
+    mode: "0755"
+  loop: [ollama-serve, ollama-gtt-watchdog]
+  notify: Restart Ollama
+
+- name: Units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    mode: "0644"
+  loop: [ollama.service, ollama-gtt-watchdog.service, ollama-gtt-watchdog.timer]
+  notify: Restart Ollama
+
+- name: Restart a changed Ollama now
+  ansible.builtin.meta: flush_handlers
+
+- name: Ollama and its watchdog run
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [ollama.service, ollama-gtt-watchdog.timer]
+
+- name: Models and verification
+  ansible.builtin.import_tasks: models.yml

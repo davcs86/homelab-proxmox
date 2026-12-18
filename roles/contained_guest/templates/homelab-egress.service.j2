@@ -1,0 +1,17 @@
+# Written by homelab-proxmox (contained_guest). Loaded before any interface is up; Debian's nftables.service is not used
+# (its file starts with flush ruleset).
+[Unit]
+Description=Egress allowlist (table inet homelab)
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/homelab/egress.nft
+ExecReload=/usr/sbin/nft -f /etc/homelab/egress.nft
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,17 @@
+# Written by homelab-proxmox (llm_host).
+[Unit]
+Description=Ollama, on the tailnet address only
+After=tailscaled.service network-online.target
+Wants=tailscaled.service network-online.target
+
+[Service]
+User=ollama
+Group=ollama
+SupplementaryGroups=render
+EnvironmentFile=/etc/ollama/ollama.env
+ExecStart=/usr/local/sbin/ollama-serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

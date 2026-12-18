@@ -1,0 +1,10 @@
+# Written by homelab-proxmox (contained_guest). The Proxmox host reads the verdict and pushes it (pve-heartbeat).
+[Unit]
+Description=This guest's own health verdict, for the host's heartbeat
+
+[Service]
+Type=oneshot
+RuntimeDirectory=homelab
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/sbin/homelab-probe
+TimeoutStartSec=100

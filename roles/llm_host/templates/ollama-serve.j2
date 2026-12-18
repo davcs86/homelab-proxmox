@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Written by homelab-proxmox (llm_host). Ollama on the tailnet address only (systemd retries until Tailscale has one),
+# told to leave free whatever GPU memory is above the site's budget.
+set -euo pipefail
+ip="$(tailscale ip -4 2>/dev/null | head -n 1)"
+[ -n "$ip" ] || { echo "ollama-serve: no tailnet address yet" >&2; exit 1; }
+total=0
+for f in /sys/class/drm/card*/device/mem_info_gtt_total /sys/class/drm/card*/device/mem_info_vram_total; do
+  total=$(( total + $(cat "$f") ))
+done
+over=$(( total - GPU_BUDGET_BYTES ))
+[ "$over" -gt 0 ] || over=0
+export OLLAMA_HOST="$ip:$PORT" OLLAMA_GPU_OVERHEAD="$over"
+exec /usr/local/bin/ollama serve

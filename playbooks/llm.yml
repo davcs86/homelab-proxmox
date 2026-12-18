@@ -1,0 +1,26 @@
+---
+# Local LLM guests (group llms, Debian 13 unprivileged LXC with the GPU's render node): from CI over the tailnet (the
+# llm-host workflow), after first contact and the guest play. docs/runbooks/llm-and-agent.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the LLM guests
+  hosts: llms
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Python for Ansible (a fresh template may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Require Debian 13
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+        fail_msg: the Mesa pin is a Debian 13 (trixie) build
+  roles:
+    - llm_host

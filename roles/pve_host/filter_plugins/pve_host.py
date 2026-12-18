@@ -86,10 +86,15 @@ def pve_host_host_path_findings(site, host_path_pattern, bind_pattern):
 
 
 def pve_host_guest_heartbeats(site):
-    """The guests the host pushes a heartbeat for: those that name an endpoint and are not set down."""
+    """The guests the host pushes a heartbeat for: those that name an endpoint and are not set down. A guest that is
+    probed or contained carries both flags after the agent's (pve-heartbeat)."""
+    def flags(g):
+        extra = (g.get("heartbeat_probe") is True, g.get("contained") is True)
+        return "".join(f":{int(x)}" for x in extra) if any(extra) else ""
+
     return [{"name": g["name"], "key": f"gatus_heartbeat_guest_{g['name'].replace('-', '_')}_token",
              "entry": f"{g['name']}:{g['kind']}:{g['vmid']}:{g['heartbeat_endpoint']}:"
-                      f"{1 if g['kind'] == 'vm' and (g.get('options') or {}).get('agent') else 0}"}
+                      f"{1 if g['kind'] == 'vm' and (g.get('options') or {}).get('agent') else 0}{flags(g)}"}
             for g in site.get("guests") or [] if "heartbeat_endpoint" in g and g.get("state") != "down"]
 
 

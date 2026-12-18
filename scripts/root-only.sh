@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # root-only.sh <site-file.json> <guest> [--check], as root on the node holding the guest: adds what root_only lists and
 # the guest lacks, never removes, never restarts. --check changes nothing and exits 1 on any difference, either way.
-# Needs compat-check.py beside it and ../schemas/site.schema.json; every input is checked before anything is written.
+# A contained guest also gets its firewall file (guest-firewall.py) and firewall=1 on its NIC, rewritten when they differ.
+# Needs compat-check.py and guest-firewall.py beside it and ../schemas/site.schema.json; inputs are checked before any write.
 set -euo pipefail
 { [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ "${3:---check}" = --check ]; } \
   || { echo "usage: root-only.sh <site-file.json> <guest> [--check]" >&2; exit 2; }
@@ -16,7 +17,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-LXC_DIR, LOCK_DIR = "/etc/pve/lxc", "/run/lock/lxc"
+LXC_DIR, LOCK_DIR, FW_DIR = "/etc/pve/lxc", "/run/lock/lxc", "/etc/pve/firewall"
+DEV = re.compile(r"dev:(/dev/dri/renderD[0-9]{1,3})(?::gid=([0-9]{1,5}))?")
+DEV_SLOTS = 256
 TUN = ["lxc.cgroup2.devices.allow: c 10:200 rwm", "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"]
 HOSTPCI_SLOTS = 16
 BIND = re.compile(r"bind:((?:/[A-Za-z0-9._-]+)+):((?:/[A-Za-z0-9._-]+)+)")  # stricter than the schema: no = , ; or quote
@@ -35,6 +38,9 @@ try:
     spec = importlib.util.spec_from_file_location("compat_check", here / "compat-check.py")
     compat = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(compat)
+    spec = importlib.util.spec_from_file_location("guest_firewall", here / "guest-firewall.py")
+    guest_firewall = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guest_firewall)
     site = json.load(open(site_file))
     path_problems = compat.host_path_problems(site)
 except Exception as e:  # noqa: BLE001  fail closed on any unreadable input
@@ -65,7 +71,8 @@ def allowed(item):
 bad = [i for i, item in enumerate(items) if not allowed(item)]
 if bad:
     refuse(f"{name}: root_only item(s) {bad} do not match the schema")
-if not items and not check:
+contained = guest.get("contained") is True
+if not items and not contained and not check:
     sys.exit(0)
 
 
@@ -103,6 +110,43 @@ def device(i):
     return i.split(".")[0]
 
 
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def fw_option(text, key):
+    """The value of an [OPTIONS] key of a Proxmox firewall file, or None."""
+    section = None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]").split()[0].upper() if line.strip("[]").split() else None
+        elif section == "OPTIONS" and ":" in line and line.split(":", 1)[0].strip().lower() == key:
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def switch_problems():
+    """Why this node does not filter its guests' NICs while leaving the host itself unfiltered."""
+    node = os.uname().nodename.split(".")[0]
+    cluster, host = read(f"{FW_DIR}/cluster.fw"), read(f"/etc/pve/nodes/{node}/host.fw")
+    out = []
+    if fw_option(cluster, "enable") != "1":
+        out.append("datacenter-firewall-off")
+    if fw_option(host, "enable") != "0":
+        out.append("host-firewall-not-off")
+    if fw_option(host, "nftables") == "1":
+        out.append("host-firewall-nftables")
+    status = subprocess.run(["pve-firewall", "status"], capture_output=True, text=True, check=False).stdout
+    if not status.startswith("Status: enabled/running"):
+        out.append("firewall-not-running")
+    return out
+
+
 missing, extra, features_new, lines_new, pci_new = [], [], None, [], {}
 cfg = config("pct" if kind == "lxc" else "qm")
 for key in ("hookscript", "args"):
@@ -117,7 +161,7 @@ if kind == "lxc":
     feats = dict(f.split("=", 1) for f in cfg.get("features", "").split(",") if "=" in f)
     mounts = [m for m in feats.get("mount", "").split(";") if m]
     dev_tun = [k for k, v in cfg.items() if re.fullmatch(r"dev\d+", k) and v.split(",")[0].removeprefix("path=") == "/dev/net/tun"]
-    accounted = set()
+    accounted, dev_ok, dev_new = set(), set(), {}
     for item in items:
         if item in ("keyctl", "fuse"):
             if feats.get(item) != "1":
@@ -136,6 +180,19 @@ if kind == "lxc":
             if want:
                 lines_new += want
                 missing.append(item)
+        elif item.startswith("dev:"):
+            dev_path, gid = DEV.fullmatch(item).groups()
+            slots = {k: v.split(",") for k, v in cfg.items() if re.fullmatch(r"dev\d+", k)}
+            held = [k for k, v in slots.items() if v[0].removeprefix("path=") == dev_path]
+            dev_ok |= {k for k in held if gid is None or f"gid={gid}" in slots[k][1:]}
+            if not dev_ok & set(held):
+                if held:
+                    refuse(f"{name}: {held[0]} passes {dev_path} with another gid")
+                slot = next((f"dev{i}" for i in range(DEV_SLOTS) if f"dev{i}" not in slots and f"dev{i}" not in dev_new), None)
+                if slot is None:
+                    refuse(f"{name}: no free dev slot for {item}")
+                dev_new[slot] = dev_path + (f",gid={gid}" if gid else "")
+                missing.append(item)
         else:
             host, target = BIND.fullmatch(item).groups()
             found = [i for i, (k, v) in enumerate(have) if k == "lxc.mount.entry" and len(v) > 1 and v[0] == host
@@ -152,7 +209,7 @@ if kind == "lxc":
     if "tun" not in items and (dev_tun or tun_lines):
         extra.append("tun")
         accounted |= set(tun_lines)
-    extra += [k for k in cfg if re.fullmatch(r"dev\d+", k) and k not in dev_tun]
+    extra += [k for k in cfg if re.fullmatch(r"dev\d+", k) and k not in dev_tun and k not in dev_ok]
     extra += [k for k, v in cfg.items() if re.fullmatch(r"mp\d+", k) and re.match(r"(volume=)?/", v)]
     extra += [have[i][0] for i in range(len(have)) if i not in accounted]
     if any(i in ("keyctl", "fuse") or i.startswith("mount:") for i in missing):
@@ -177,6 +234,29 @@ else:
         pci_new[slot] = item[8:]
         missing.append(item)
     extra += sorted(k for k in used if k not in matched)
+    dev_new = {}
+
+fw_file = fw_net0 = None
+if contained:
+    try:
+        expected = guest_firewall.render(site, name)
+    except SystemExit as e:
+        refuse(str(e.code))
+    net0 = cfg.get("net0", "")
+    if not net0:
+        refuse(f"{name}: a contained guest has net0")
+    extra += [f"nic:{k}" for k in sorted(cfg) if re.fullmatch(r"net\d+", k) and k != "net0"]
+    switch = switch_problems()
+    if read(f"{FW_DIR}/{vmid}.fw") != expected:
+        fw_file = expected
+        missing.append("firewall-file")
+    if "firewall=1" not in net0.split(","):
+        fw_net0 = ",".join([p for p in net0.split(",") if not p.startswith("firewall=")] + ["firewall=1"])
+        missing.append("firewall-flag")
+    if check:
+        missing += switch
+    elif switch:
+        refuse(f"{name} is contained, but this node would not filter it ({', '.join(switch)}): the runbook's datacenter switch")
 
 if check:
     for item in missing:
@@ -192,6 +272,20 @@ if features_new is not None:
     subprocess.run(["pct", "set", str(vmid), "--features", features_new], check=True)
 for slot, dev in pci_new.items():
     subprocess.run(["qm", "set", str(vmid), f"--{slot}", dev], check=True)
+for slot, dev in dev_new.items():
+    subprocess.run(["pct", "set", str(vmid), f"--{slot}", dev], check=True)
+if fw_file is not None:
+    # Before the flag: a NIC with firewall=1 and no file would be filtered by nothing but the defaults.
+    tmp = f"{FW_DIR}/{vmid}.fw.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w") as f:
+            f.write(fw_file)
+        os.replace(tmp, f"{FW_DIR}/{vmid}.fw")
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+if fw_net0 is not None:
+    subprocess.run(["pct" if kind == "lxc" else "qm", "set", str(vmid), "--net0", fw_net0], check=True)
 if lines_new:
     # pct's own lock for this guest; raw lxc.* lines (pct set takes none) go to the main section, by rename on pmxcfs.
     with open(f"{LOCK_DIR}/pve-config-{vmid}.lock", "a") as lock:

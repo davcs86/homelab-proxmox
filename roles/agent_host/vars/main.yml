@@ -1,0 +1,69 @@
+---
+# The keys Ansible owns, as Hermes's managed scope reads them (a managed leaf, a list included, replaces Hermes's own).
+agent_host_auxiliary: >-
+  {%- set out = {} -%}
+  {%- for task in agent_host_auxiliary_tasks -%}
+  {%- set _ = out.update({task: agent_host_local | combine({'fallback_chain': []})}) -%}
+  {%- endfor -%}
+  {{ out }}
+agent_host_mcp: >-
+  {%- set out = {} -%}
+  {%- for s in agent_mcp_servers | default([]) -%}
+  {%- set _ = out.update({s.name: {'url': s.url, 'auth': 'oauth',
+        'oauth': {'client_id': s.client_id, 'redirect_port': s.redirect_port | int, 'scope': s.scope},
+        'tools': {'include': s.tools_include}}}) -%}
+  {%- endfor -%}
+  {{ out }}
+agent_host_managed:
+  model:
+    provider: "{{ agent_host_local.provider }}"
+    default: "{{ agent_model }}"
+    base_url: "{{ agent_host_local.base_url }}"
+    context_length: "{{ agent_host_context_length | int }}"
+    ollama_num_ctx: "{{ agent_host_context_length | int }}"
+  fallback_providers: []
+  auxiliary: "{{ agent_host_auxiliary }}"
+  cron:
+    model: "{{ agent_model }}"
+    model_provider: "{{ agent_host_local.provider }}"
+    allow_agent_scheduling: false
+  terminal:
+    backend: docker
+    docker_image: "{{ agent_host_sandbox_image }}"
+    docker_network: false
+    docker_forward_env: []
+    docker_env: {}
+    docker_volumes: []
+    docker_extra_args: []
+    docker_mount_cwd_to_workspace: false
+    docker_run_as_host_user: false
+    container_persistent: false
+    docker_persist_across_processes: false
+    lifetime_seconds: "{{ agent_host_sandbox_lifetime_seconds | int }}"
+  approvals:
+    mode: manual
+    cron_mode: deny
+    unattended_mode: deny
+    single_query_mode: deny
+  agent:
+    disabled_toolsets: "{{ agent_host_disabled_toolsets }}"
+  delegation:
+    max_concurrent_children: 1
+  skills:
+    write_approval: true
+  web:
+    search_backend: "{{ agent_host_web_search_backend }}"
+    extract_backend: "{{ agent_host_web_extract_backend }}"
+    keyless_fallback: false
+    keyless_rescue: false
+  platforms:
+    api_server:
+      enabled: false
+  webapp:
+    enabled: false
+  unauthorized_dm_behavior: ignore
+  discord:
+    require_mention: "{{ agent_host_discord_require_mention | bool }}"
+    allow_from: "{{ agent_discord_allowed_users | map('string') | list }}"
+    allow_all_users: false
+  mcp_servers: "{{ agent_host_mcp }}"

@@ -1,0 +1,7 @@
+# Written by homelab-proxmox (llm_host).
+[Unit]
+Description=Stop Ollama when shared GPU memory passes the site's budget
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ollama-gtt-watchdog

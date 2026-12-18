@@ -10,7 +10,7 @@ fails=0
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1${2:+: $2}"; fails=$((fails + 1)); }
 
-PATHS=(/etc/pve/lxc /run/lock/lxc)
+PATHS=(/etc/pve/lxc /run/lock/lxc /etc/pve/firewall /etc/pve/nodes)
 for p in "${PATHS[@]}"; do
   grep -qF "$p" "$script" || fail "root-only.sh uses $p" "not found in the script"
 done
@@ -20,9 +20,10 @@ for p in "${PATHS[@]}"; do sed_args+=(-e "s#$p#$work/root$p#g"); done
 # The layout the workflows ship: scripts/root-only.sh beside compat-check.py, schemas/site.schema.json above.
 mkdir -p "$work/scripts" "$work/schemas"
 sed "${sed_args[@]}" "$script" > "$work/scripts/root-only.sh"
-cp "$here/compat-check.py" "$work/scripts/"
+cp "$here/compat-check.py" "$here/guest-firewall.py" "$work/scripts/"
 cp "$here/../schemas/site.schema.json" "$work/schemas/"
-mkdir -p "$work/bin" "$work/root/etc/pve/lxc" "$work/root/etc/pve/qemu-server" "$work/root/run/lock/lxc"
+mkdir -p "$work/bin" "$work/root/etc/pve/lxc" "$work/root/etc/pve/qemu-server" "$work/root/run/lock/lxc" \
+  "$work/root/etc/pve/firewall" "$work/root/etc/pve/nodes/$(uname -n | cut -d. -f1)"
 export CONF_DIR="$work/root/etc/pve" CALLS="$work/calls"
 
 # pct/qm config print the main section (before the first [section]) without raw lxc.* keys; set edits it in place.
@@ -31,8 +32,13 @@ cat > "$work/bin/pct" <<'EOF'
 conf="$CONF_DIR/lxc/$2.conf"
 case "$1" in
   config) [ "$#" -eq 2 ] || exit 2; awk '/^\[/{exit} !/^lxc\./' "$conf" ;;
-  set) echo "pct $*" >> "$CALLS"; [ "$3" = --features ] || exit 2
-       if grep -q '^features:' "$conf"; then sed -i "0,/^features:.*/s//features: $4/" "$conf"; else sed -i "1i features: $4" "$conf"; fi ;;
+  set) echo "pct $*" >> "$CALLS"
+       case "$3" in
+         --features) if grep -q '^features:' "$conf"; then sed -i "0,/^features:.*/s//features: $4/" "$conf"; else sed -i "1i features: $4" "$conf"; fi ;;
+         --dev[0-9]*) sed -i "1i ${3#--}: $4" "$conf" ;;
+         --net0) sed -i "s|^net0:.*|net0: $4|" "$conf" ;;
+         *) exit 2 ;;
+       esac ;;
   *) echo "pct $*: not faked" >&2; exit 2 ;;
 esac
 EOF
@@ -41,7 +47,9 @@ cat > "$work/bin/qm" <<'EOF'
 conf="$CONF_DIR/qemu-server/$2.conf"
 case "$1" in
   config) [ "$#" -eq 2 ] || exit 2; awk '/^\[/{exit} {print}' "$conf" ;;
-  set) echo "qm $*" >> "$CALLS"; [[ "$3" =~ ^--hostpci[0-9]+$ ]] || exit 2; sed -i "1i ${3#--}: $4" "$conf" ;;
+  set) echo "qm $*" >> "$CALLS"
+       if [ "$3" = --net0 ]; then sed -i "s|^net0:.*|net0: $4|" "$conf"
+       elif [[ "$3" =~ ^--hostpci[0-9]+$ ]]; then sed -i "1i ${3#--}: $4" "$conf"; else exit 2; fi ;;
   *) echo "qm $*: not faked" >&2; exit 2 ;;
 esac
 EOF
@@ -51,7 +59,11 @@ cat > "$work/bin/pvesh" <<'EOF'
 [ "$*" = "get /cluster/mapping/pci/gpu0 --output-format json" ] || exit 2
 printf '{"id": "gpu0", "map": ["id=10de:2204,iommu-group=1,node=%s,path=0000:01:00.0"]}\n' "$(uname -n | cut -d. -f1)"
 EOF
-chmod +x "$work/bin/pct" "$work/bin/qm" "$work/bin/pvesh"
+# The firewall daemon's status is the file's content, so a test can stop it.
+# shellcheck disable=SC2016  # the fake expands $* and $CONF_DIR when it runs
+printf '#!/usr/bin/env bash\n[ "$*" = status ] || exit 2\ncat "$CONF_DIR/fw-status"\n' > "$work/bin/pve-firewall"
+echo "Status: enabled/running (pending changes)" > "$work/root/etc/pve/fw-status"
+chmod +x "$work/bin/pct" "$work/bin/qm" "$work/bin/pvesh" "$work/bin/pve-firewall"
 export PATH="$work/bin:$PATH"
 
 cat > "$work/site.json" <<'EOF'
@@ -187,6 +199,79 @@ printf '{"site": "example", "kind": "standalone", "host": "pve", "data_roots": [
   "guests": [{"name": "ct", "kind": "lxc", "vmid": 201, "root_only": ["bind:/etc/x:/x"]}]}\n' > "$work/bad.json"
 if bash "$work/scripts/root-only.sh" "$work/bad.json" ct > /dev/null 2>&1; then fail "refused: a data root on the floor" "exit 0"
 else pass "refused: a data root on the floor"; fi
+
+# A GPU render node is a devN passthrough with the guest's gid, added once; another device is named by --check.
+cat > "$work/gpu.json" <<'EOF'
+{"site": "example", "kind": "standalone", "host": "pve", "data_roots": ["/tank"], "storage": [],
+ "lan": {"host_address": "192.0.2.10", "subnet": "192.0.2.0/24", "gateway": "192.0.2.1", "dhcp": "192.0.2.1", "dns": "192.0.2.1"},
+ "guests": [{"name": "llm", "kind": "lxc", "vmid": 210, "root_only": ["tun", "dev:/dev/dri/renderD128:gid=992"],
+             "contained": true, "lan_address": "192.0.2.50"},
+            {"name": "agent", "kind": "vm", "vmid": 211, "contained": true, "lan_address": "192.0.2.51"}]}
+EOF
+gpu() { bash "$work/scripts/root-only.sh" "$work/gpu.json" "$@"; }
+llm="$work/root/etc/pve/lxc/210.conf"
+agent="$work/root/etc/pve/qemu-server/211.conf"
+fw="$work/root/etc/pve/firewall"
+node="$work/root/etc/pve/nodes/$(uname -n | cut -d. -f1)"
+printf '[OPTIONS]\n\nenable: 1\n' > "$fw/cluster.fw"
+printf '[OPTIONS]\n\nenable: 0\n' > "$node/host.fw"
+printf 'arch: amd64\ndev0: /dev/net/tun\nhostname: llm\nnet0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:02:10,ip=dhcp,type=veth\n' > "$llm"
+: > "$CALLS"
+out="$(gpu llm)"
+if grep -qx 'pct set 210 --dev1 /dev/dri/renderD128,gid=992' "$CALLS" && grep -qx 'dev0: /dev/net/tun' "$llm" \
+  && grep -qx 'added llm dev:/dev/dri/renderD128:gid=992' <<< "$out"; then pass "a render node goes to the first free dev slot with its gid"
+else fail "a render node goes to the first free dev slot with its gid" "$out / $(cat "$CALLS")"; fi
+if grep -qx 'net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:02:10,ip=dhcp,type=veth,firewall=1' "$llm" \
+  && grep -qx 'OUT ACCEPT -source 192.0.2.50 -dest 192.0.2.51 -p udp -dport 41641' "$fw/210.fw" && grep -qx 'ipfilter: 1' "$fw/210.fw" \
+  && [ "$(tail -n 1 "$fw/210.fw")" = "IN DROP" ] && grep -qx 'added llm firewall-file' <<< "$out" && grep -qx 'added llm firewall-flag' <<< "$out"
+then pass "a contained guest gets its firewall file, with its peer, and firewall=1 on its NIC"
+else fail "a contained guest gets its firewall file, with its peer, and firewall=1 on its NIC" "$out / $(cat "$llm")"; fi
+before="$(sha256sum "$llm" "$fw/210.fw")"
+: > "$CALLS"
+if out="$(gpu llm)" && [ -z "$out" ] && [ ! -s "$CALLS" ] && [ "$(sha256sum "$llm" "$fw/210.fw")" = "$before" ] && out="$(gpu llm --check)" && [ -z "$out" ]
+then pass "no-op on rerun, and --check passes"; else fail "no-op on rerun, and --check passes" "$out / $(cat "$CALLS")"; fi
+echo "OUT ACCEPT" >> "$fw/210.fw"
+sed -i 's/,firewall=1$/,firewall=0/' "$llm"
+if out="$(gpu llm --check)"; then fail "--check names an edited firewall file and a cleared flag" "exit 0"
+elif grep -qx 'missing llm firewall-file' <<< "$out" && grep -qx 'missing llm firewall-flag' <<< "$out"; then pass "--check names an edited firewall file and a cleared flag"
+else fail "--check names an edited firewall file and a cleared flag" "$out"; fi
+gpu llm > /dev/null
+if [ "$(tail -n 1 "$fw/210.fw")" = "IN DROP" ] && grep -q ',firewall=1$' "$llm" && ! grep -q 'firewall=0' "$llm"; then pass "a run restores both"
+else fail "a run restores both" "$(cat "$llm")"; fi
+printf 'dev5: /dev/dri/card0\n' >> "$llm"
+if out="$(gpu llm --check)"; then fail "--check names a device the site file does not list" "exit 0"
+elif grep -qx 'extra llm dev5' <<< "$out" && ! grep -q 'dev1' <<< "$out"; then pass "--check names a device the site file does not list"
+else fail "--check names a device the site file does not list" "$out"; fi
+sed -i '/^dev5/d' "$llm"
+printf 'name: agent\nnet0: virtio=02:00:00:00:02:11,bridge=vmbr0\n' > "$agent"
+: > "$CALLS"
+gpu agent > /dev/null
+if grep -qx 'qm set 211 --net0 virtio=02:00:00:00:02:11,bridge=vmbr0,firewall=1' "$CALLS" && grep -qx 'IN ACCEPT -source 192.0.2.50 -dest 192.0.2.51 -p udp -dport 41641' "$fw/211.fw"
+then pass "a contained VM gets the same"; else fail "a contained VM gets the same" "$(cat "$CALLS")"; fi
+# The node must filter guests and leave itself unfiltered: otherwise nothing is written and --check names why.
+rm "$fw/211.fw"; printf 'name: agent\nnet0: virtio=02:00:00:00:02:11,bridge=vmbr0\n' > "$agent"
+for broken in cluster-off host-on host-missing nftables stopped; do
+  printf '[OPTIONS]\n\nenable: 1\n' > "$fw/cluster.fw"; printf '[OPTIONS]\n\nenable: 0\n' > "$node/host.fw"
+  echo "Status: enabled/running" > "$work/root/etc/pve/fw-status"
+  case "$broken" in
+    cluster-off) rm "$fw/cluster.fw"; want=datacenter-firewall-off ;;
+    host-on) printf '[OPTIONS]\n\nenable: 1\n' > "$node/host.fw"; want=host-firewall-not-off ;;
+    host-missing) rm "$node/host.fw"; want=host-firewall-not-off ;;
+    nftables) printf '[OPTIONS]\n\nenable: 0\nnftables: 1\n' > "$node/host.fw"; want=host-firewall-nftables ;;
+    stopped) echo "Status: enabled/stopped" > "$work/root/etc/pve/fw-status"; want=firewall-not-running ;;
+  esac
+  : > "$CALLS"
+  if gpu agent > /dev/null 2>&1; then fail "refused while the node would not filter it: $broken" "exit 0"
+  elif [ -s "$CALLS" ] || [ -e "$fw/211.fw" ]; then fail "refused while the node would not filter it: $broken" "something was written"
+  elif out="$(gpu agent --check)" || ! grep -qx "missing agent $want" <<< "$out"; then fail "--check names $want" "$out"
+  else pass "refused, nothing written, and --check names it: $broken"; fi
+done
+printf '[OPTIONS]\n\nenable: 1\n' > "$fw/cluster.fw"; printf '[OPTIONS]\n\nenable: 0\n' > "$node/host.fw"
+echo "Status: enabled/running" > "$work/root/etc/pve/fw-status"
+marks="$(sha256sum "$fw/cluster.fw" "$node/host.fw")"
+gpu agent > /dev/null; gpu llm > /dev/null
+if [ "$(sha256sum "$fw/cluster.fw" "$node/host.fw")" = "$marks" ]; then pass "the datacenter and host files are never written"
+else fail "the datacenter and host files are never written"; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

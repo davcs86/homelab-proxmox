@@ -54,7 +54,7 @@ add-guest), `home-proxmox-host.yml` (`mode` `check` or `converge`; a converge ne
 `home-proxmox-upgrade.yml` (the host's packages; `confirm`, `kernel`).
 A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md` (the order and its pitfalls:
 `docs/runbooks/new-node-checklist.md`). First builds:
-`docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`; what runs where at home: `docs/runbooks/home-side.md`.
+`docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`, `docs/runbooks/llm-and-agent.md`; what runs where at home: `docs/runbooks/home-side.md`.
 
 ## Versions
 

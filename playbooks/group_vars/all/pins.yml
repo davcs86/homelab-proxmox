@@ -38,3 +38,20 @@ pve_age_package_version: "1.2.1-1+b5"
 # Proxmox hosts (pve_host) whose site file states zram_swap_mib, held: the only build in Debian trixie's main amd64 index
 # on 2026-12-17 (apt-cache policy on a Proxmox VE 9 host; .deb SHA-256 4df54f087272f90099f104b4c9eb9dba3508f5fa5bc879e095a872f2cca88239).
 pve_zram_generator_package_version: "1.2.1-2"
+
+# LLM guests (llm_host): newest Ollama at least two weeks old on 2026-12-18 (released 2026-12-04, GitHub releases). Its
+# main Linux archive carries the Vulkan backend an integrated Radeon needs; the -rocm one does not serve it.
+ollama_version: "0.40.21"
+# ollama-linux-amd64.tar.zst of ollama_version: the digest GitHub's release API reports, equal to a download's SHA-256.
+ollama_linux_amd64_sha256: "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b"
+# LLM guests (llm_host), held: the only build in Debian trixie's index on 2026-12-18 (apt-cache policy in a Debian 13
+# container); RADV for an integrated Radeon through the render node alone.
+llm_mesa_vulkan_package_version: "25.0.7-2+deb13u1"
+
+# Agent VMs (agent_host): newest Hermes Agent at least two weeks old on 2026-12-18 (v0.23.6, 2026-12-02); v1.0.x was
+# first released on 2026-12-08. The config keys agent_host writes are this version's.
+hermes_version: "0.23.6"
+# nousresearch/hermes-agent:v0.23.6, the index digest Docker Hub's registry answers for the tag (read 2026-12-18).
+hermes_image_sha256: "0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b"
+# nousresearch/hermes-sandbox:v0.23.6-desktop, the image Hermes runs the agent's commands in; same registry, same day.
+hermes_sandbox_image_sha256: "9bcea80aae9d70848750032b6be2da19d17e18a740542e1919e8e07d41608fa2"

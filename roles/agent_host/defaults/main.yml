@@ -1,0 +1,47 @@
+---
+# Inventory: agent_llm_host (the llm guest's inventory name), agent_model (one of that guest's llm_models names),
+# agent_discord_allowed_users (Discord user IDs), agent_discord_home_channel, agent_mcp_servers
+# ({name, url, client_id, redirect_port, scope, tools_include}). SOPS (the guest's file): hermes_discord_bot_token,
+# hermes_openrouter_api_key.
+agent_host_home: /opt/data
+agent_host_managed_dir: /etc/hermes-managed
+agent_host_project_dir: /opt/hermes-compose
+agent_host_container: hermes
+# The image's own default for HERMES_UID and HERMES_GID.
+agent_host_uid: 10000
+agent_host_context_length: 64000
+agent_host_llm_port: 11434
+# One model, one request at a time: a job waits behind a full-context chat turn (about 5 minutes on the first host).
+agent_host_cron_timeout_seconds: 1800
+agent_host_sandbox_lifetime_seconds: 300
+agent_host_disabled_toolsets: [browser, cronjob, vision]
+agent_host_web_search_backend: ddgs
+agent_host_web_extract_backend: firecrawl
+agent_host_discord_require_mention: true
+agent_host_image: "nousresearch/hermes-agent:v{{ hermes_version }}@sha256:{{ hermes_image_sha256 }}"
+agent_host_sandbox_image: "nousresearch/hermes-sandbox:v{{ hermes_version }}-desktop@sha256:{{ hermes_sandbox_image_sha256 }}"
+# Every background task Hermes names; each is pinned to the local model so none falls back to a cloud provider.
+agent_host_auxiliary_tasks:
+  - vision
+  - compression
+  - approval
+  - review
+  - mcp
+  - title_generation
+  - memory_query_rewrite
+  - tts_audio_tags
+  - voice_chat
+  - triage_specifier
+  - kanban_decomposer
+  - profile_describer
+  - goal_judge
+  - group_router
+  - curator
+  - monitor
+  - background_review
+  - moa_reference
+  - moa_aggregator
+agent_host_local:
+  provider: custom
+  model: "{{ agent_model }}"
+  base_url: "http://{{ agent_llm_host }}:{{ agent_host_llm_port }}/v1"
