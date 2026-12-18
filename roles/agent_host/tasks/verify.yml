@@ -31,11 +31,13 @@
     _agent_listen.rc != 0 or _agent_listen.stdout_lines | map('split') | map(attribute=3)
     | select('search', ':(8642|9119|9120)$') | list | length > 0
 
+# Hermes files a skill under a category folder: skills/<category>/<skill>/SKILL.md.
 - name: Skills Hermes holds
   ansible.builtin.find:
     paths: "{{ agent_host_home }}/skills"
-    file_type: directory
-    recurse: false
+    patterns: SKILL.md
+    recurse: true
+    depth: 3
   register: _agent_skills
 
 - name: Every skill is Hermes's own essential one or one the inventory lists
@@ -45,7 +47,7 @@
     quiet: true
   vars:
     _extra: >-
-      {{ _agent_skills.files | default([]) | map(attribute='path') | map('basename') | reject('match', '^\.')
+      {{ _agent_skills.files | default([]) | map(attribute='path') | map('dirname') | map('basename')
          | difference(['hermes-agent'] + (agent_skills | default([]))) | list }}
 
 - name: The probe's verdict now
@@ -60,4 +62,10 @@
     src: /run/homelab/heartbeat
   register: _agent_verdict
   when: not ansible_check_mode
-  failed_when: (_agent_verdict.content | b64decode | trim).split() | last != 'ok'
+  failed_when: (_agent_verdict.content | b64decode | trim).split() | last is not match('^(ok|mcp-auth-.*)$')
+
+# Signing in to an MCP server is the owner's, in a browser, after this run: the heartbeat stays red until then.
+- name: An MCP server still waits for the owner's sign-in
+  ansible.builtin.debug:
+    msg: "{{ (_agent_verdict.content | b64decode | trim).split() | last }}: sign Hermes in (docs/runbooks/llm-and-agent.md)"
+  when: not ansible_check_mode and (_agent_verdict.content | b64decode | trim).split() | last != 'ok'

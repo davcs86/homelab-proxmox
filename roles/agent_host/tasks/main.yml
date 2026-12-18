@@ -29,6 +29,12 @@
   check_mode: false
   failed_when: _agent_llm.rc != 0 or _agent_llm.stdout_lines | length != 1
 
+# contained_guest flushes handlers before the unit exists on a first run: the restart waits for the unit.
+- name: Whether the unit exists yet
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hermes.service
+  register: _agent_unit
+
 - name: Folder of the files Hermes may read and never write
   ansible.builtin.file:
     path: "{{ agent_host_managed_dir }}"
@@ -142,6 +148,7 @@
     src: hermes.service.j2
     dest: /etc/systemd/system/hermes.service
     mode: "0644"
+  register: _agent_unit_written
   notify: Restart Hermes
 
 - name: Restart a changed Hermes now
