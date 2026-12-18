@@ -216,16 +216,21 @@ jobs:
             "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" > "$RUNNER_TEMP/root-only/site.json"
           jq '.proxmox_host_addresses' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/host-addresses.json"
           # A guest Proxmox does not hold yet has nothing to check: add-guest creates it and installs both.
-          held=""
+          held="" absent=""
           for g in $guests; do
             vmid="$(jq -r --arg g "$g" '.guests[] | select(.name == $g) | .vmid' "$RUNNER_TEMP/root-only/site.json")"
             if jq -e --argjson v "$vmid" 'any(.[]; .vmid == $v)' "$RUNNER_TEMP/resources.json" > /dev/null; then
               held="$held $g"
             else
               echo "$g: not created yet"
+              absent="$absent $g"
             fi
           done
           [ -n "$held" ] || exit 0
+          # A held guest's file names only the peers Proxmox holds: add-guest rewrites every guest's file once it creates the rest.
+          jq --arg absent "$absent" '($absent | split(" ")) as $a | .guests |= map(select(.name as $n | $a | index($n) | not))' \
+            "$RUNNER_TEMP/root-only/site.json" > "$RUNNER_TEMP/root-only/site.held.json"
+          mv "$RUNNER_TEMP/root-only/site.held.json" "$RUNNER_TEMP/root-only/site.json"
           # shellcheck disable=SC2086  # one name per word
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
             --resources "$RUNNER_TEMP/resources.json" --addresses "$RUNNER_TEMP/host-addresses.json" $held > "$RUNNER_TEMP/where.txt"
