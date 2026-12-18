@@ -4,3 +4,4 @@
     name: hermes.service
     state: restarted
     daemon_reload: true
+  when: _agent_unit.stat.exists or _agent_unit_written is defined
