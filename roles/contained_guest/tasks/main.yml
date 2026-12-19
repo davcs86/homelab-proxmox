@@ -47,7 +47,8 @@
   ansible.builtin.copy:
     content: |
       # Written by homelab-proxmox (contained_guest). The interface is renamed after systemd-sysctl ran at boot.
-      ACTION=="move", SUBSYSTEM=="net", ENV{INTERFACE}=="{{ contained_guest_lan_interface }}", RUN+="/usr/lib/systemd/systemd-sysctl --prefix=/net/ipv6/conf/{{ contained_guest_lan_interface }}"
+      ACTION=="move", SUBSYSTEM=="net", ENV{INTERFACE}=="{{ contained_guest_lan_interface }}", \
+        RUN+="/usr/lib/systemd/systemd-sysctl --prefix=/net/ipv6/conf/{{ contained_guest_lan_interface }}"
     dest: /etc/udev/rules.d/60-homelab-lan.rules
     owner: root
     group: root
