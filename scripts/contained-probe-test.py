@@ -26,7 +26,7 @@ class Probe(unittest.TestCase):
         self.p = load()
         self.http = {"/api/version": {"version": "0"}, "/api/ps": {"models": [{"size": 5, "size_vram": 5}]}}
         self.cmd = {"ip": (0, json.dumps([{"addr_info": [{"local": "192.0.2.50"}]}])), "nft": (0, ""), "docker inspect": (0, "running healthy\n"),
-                    "docker exec": (0, ""), "sha256sum": (0, "abc  /etc/hermes-managed/config.yaml\n")}
+                    "docker exec": (0, ""), "sha256sum": (0, "abc  /etc/hermes-managed/config.yaml\n"), "guard": (0, "ok\n")}
         self.calls = []
         self.p.get = lambda url, timeout=10: self.http.get("/" + url.split("/", 3)[3])
 
@@ -40,7 +40,7 @@ class Probe(unittest.TestCase):
         self.llm["gtt"]["glob"] = str(self.tmp / "gtt*")
         self.jobs = self.tmp / "jobs.json"
         self.agent = {"lan_interface": "eth0", "lan_address": "192.0.2.50", "ollama": LLM["ollama"], "hermes": {
-            "container": "hermes", "mcp_servers": ["staging"], "jobs": str(self.jobs), "job_providers": ["custom"],
+            "container": "hermes", "config_guard": ["guard", "config.yaml", "store"], "mcp_servers": ["staging"], "jobs": str(self.jobs), "job_providers": ["custom"],
             "job_models": ["m:1"], "job_base_urls": ["http://llm:11434/v1"], "rendered": {"/etc/hermes-managed/config.yaml": "abc"}}}
 
     def test_everything_fine_is_ok(self):
@@ -66,6 +66,7 @@ class Probe(unittest.TestCase):
 
     def test_each_cause_of_an_agent(self):
         cases = {"hermes": lambda: self.cmd.update({"docker inspect": (0, "running unhealthy\n")}),
+                 "hermes-config": lambda: self.cmd.update(guard=(1, "")),
                  "mcp-auth-staging": lambda: self.cmd.update({"docker exec": (1, "")}),
                  "job-cloud-pin": lambda: self.jobs.write_text(json.dumps({"jobs": [{"id": "a", "provider": "openrouter"}]})),
                  "mcp-tools-drift": lambda: self.cmd.update(sha256sum=(0, "def  x\n"))}
@@ -75,6 +76,7 @@ class Probe(unittest.TestCase):
                 breakit()
                 self.assertEqual(self.p.verdict(self.agent), cause)
         self.assertIn(["docker", "exec", "hermes", "hermes", "mcp", "test", "staging"], self.calls)
+        self.assertIn(["guard", "config.yaml", "store"], self.calls)
 
     def test_a_job_may_name_only_the_local_provider_model_and_endpoint(self):
         ok = [{"id": "a"}, {"id": "b", "provider": "custom", "model": "m:1", "base_url": "http://llm:11434/v1"}, {"id": "c", "model": ""}]
@@ -91,8 +93,8 @@ class Probe(unittest.TestCase):
         self.cmd.update(nft=(1, ""), **{"docker inspect": (1, "")})
         self.assertEqual(self.p.verdict(self.agent), "hermes")
         self.assertEqual(self.p.verdict(self.llm), "ollama")
-        self.assertEqual([c for c, _, _ in self.p.CHECKS], ["hermes", "ollama", "ollama-cpu-spill", "gtt-over-budget", "mcp-auth-staging",
-                                                           "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift"])
+        self.assertEqual([c for c, _, _ in self.p.CHECKS], ["hermes", "hermes-config", "ollama", "ollama-cpu-spill", "gtt-over-budget",
+                                                           "mcp-auth-staging", "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift"])
 
     def test_a_check_that_breaks_or_a_missing_configuration_is_a_cause_never_a_crash(self):
         self.p.get = lambda *_a, **_k: 1 / 0

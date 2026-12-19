@@ -7,6 +7,8 @@ agent_host_home: /opt/data
 agent_host_managed_dir: /etc/hermes-managed
 agent_host_project_dir: /opt/hermes-compose
 agent_host_container: hermes
+# Copies of Hermes's own settings file that parse (and the broken ones put aside), where the agent cannot write.
+agent_host_config_copies: /var/lib/homelab/hermes-config
 # The image's own default for HERMES_UID and HERMES_GID.
 agent_host_uid: 10000
 agent_host_context_length: 64000
