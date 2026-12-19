@@ -73,7 +73,7 @@
     mode: "0755"
   when: _contained_networkd.stat.exists
 
-- name: systemd-networkd keeps IPv6 off the LAN interface
+- name: No IPv6 on the LAN interface under systemd-networkd
   ansible.builtin.copy:
     content: |
       # Written by homelab-proxmox (contained_guest). No IPv6 on the LAN interface.
