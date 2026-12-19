@@ -58,6 +58,38 @@
     - Reload the udev rules
     - Apply the LAN interface's sysctls
 
+# netplan (cloud-init) asks networkd for an IPv6 link-local address, and networkd then switches IPv6 on again.
+- name: Whether netplan rendered the LAN interface for systemd-networkd
+  ansible.builtin.stat:
+    path: /run/systemd/network/10-netplan-{{ contained_guest_lan_interface }}.network
+  register: _contained_networkd
+
+- name: Folder of the LAN interface's networkd drop-in
+  ansible.builtin.file:
+    path: /etc/systemd/network/10-netplan-{{ contained_guest_lan_interface }}.network.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: _contained_networkd.stat.exists
+
+- name: systemd-networkd keeps IPv6 off the LAN interface
+  ansible.builtin.copy:
+    content: |
+      # Written by homelab-proxmox (contained_guest). No IPv6 on the LAN interface.
+      [Network]
+      LinkLocalAddressing=no
+      IPv6AcceptRA=no
+    dest: /etc/systemd/network/10-netplan-{{ contained_guest_lan_interface }}.network.d/homelab.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: _contained_networkd.stat.exists
+  notify:
+    - Reload systemd-networkd's files
+    - Reconfigure the LAN interface
+    - Apply the LAN interface's sysctls
+
 - name: Folder of this role's files
   ansible.builtin.file:
     path: /etc/homelab

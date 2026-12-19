@@ -9,6 +9,7 @@
       - agent_discord_allowed_users is defined and agent_discord_allowed_users | length > 0
       - agent_discord_allowed_users | map('string') | reject('match', '^[0-9]{15,22}$') | list | length == 0
       - agent_discord_home_channel is defined and agent_discord_home_channel | string is match('^[0-9]{15,22}$')
+      - agent_discord_free_response_channels | default([]) | map('string') | reject('match', '^[0-9]{15,22}$') | list | length == 0
       - edge_secrets.hermes_discord_bot_token | default('') | length > 0
       - edge_secrets.hermes_openrouter_api_key | default('') | length > 0
       - agent_mcp_servers | default([]) | rejectattr('name', 'match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0

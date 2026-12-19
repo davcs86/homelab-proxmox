@@ -20,6 +20,10 @@ agent_host_disabled_toolsets: [browser, cronjob, vision]
 agent_host_web_search_backend: ddgs
 agent_host_web_extract_backend: firecrawl
 agent_host_discord_require_mention: true
+# Hermes's own defaults; the inventory's agent_discord_* of the same names change them.
+agent_host_discord_thread_require_mention: "{{ agent_discord_thread_require_mention | default(false) }}"
+agent_host_discord_auto_thread: "{{ agent_discord_auto_thread | default(true) }}"
+agent_host_discord_free_response_channels: "{{ agent_discord_free_response_channels | default([]) }}"
 agent_host_image: "nousresearch/hermes-agent:v{{ hermes_version }}@sha256:{{ hermes_image_sha256 }}"
 agent_host_sandbox_image: "nousresearch/hermes-sandbox:v{{ hermes_version }}-desktop@sha256:{{ hermes_sandbox_image_sha256 }}"
 # Every background task Hermes names; each is pinned to the local model so none falls back to a cloud provider.

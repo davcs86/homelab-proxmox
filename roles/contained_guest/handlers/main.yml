@@ -9,6 +9,14 @@
   ansible.builtin.command: udevadm control --reload
   changed_when: true
 
+- name: Reload systemd-networkd's files
+  ansible.builtin.command: networkctl reload
+  changed_when: true
+
+- name: Reconfigure the LAN interface
+  ansible.builtin.command: networkctl reconfigure {{ contained_guest_lan_interface }}
+  changed_when: true
+
 - name: Apply the LAN interface's sysctls
   ansible.builtin.command: sysctl -p /etc/sysctl.d/60-homelab-lan.conf
   changed_when: true
