@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """This guest's own verdict, for the Proxmox host's heartbeat (pve-heartbeat reads it): one line in
 /run/homelab/heartbeat, "<epoch> ok" or "<epoch> <cause>", the first failing cause in CHECKS' order. Which checks run is
-/etc/homelab/probe.json's keys (contained_guest and the guest's own role write it). Reads only; never prints a secret."""
+/etc/homelab/probe.json's keys (contained_guest and the guest's own role write it). Reads only, but for the guard of Hermes's settings file it runs; never prints a secret."""
 import glob
 import json
 import os
@@ -44,6 +44,11 @@ def hermes(c):
     rc, out = run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
                    c["hermes"]["container"]])
     return rc == 0 and out.split() == ["running", "healthy"]
+
+
+def hermes_config(c):
+    """The guard's own verdict: Hermes's settings file parses, or was just replaced by a copy that does."""
+    return run(c["hermes"]["config_guard"])[0] == 0
 
 
 def ollama(c):
@@ -117,6 +122,7 @@ def config_held(c):
 # cause, the configuration key that turns it on, the check. The order is the order of the causes reported.
 CHECKS = (
     ("hermes", "hermes", hermes),
+    ("hermes-config", "hermes", hermes_config),
     ("ollama", "ollama", ollama),
     ("ollama-cpu-spill", "ollama", ollama_on_gpu),
     ("gtt-over-budget", "gtt", gtt),

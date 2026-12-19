@@ -9,6 +9,7 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'docker ps -aq --filter label=hermes-agent=1 | xargs -r docker rm -f'
+ExecStartPre=-/usr/local/sbin/hermes-config-guard {{ agent_host_home }}/config.yaml {{ agent_host_config_copies }}
 ExecStart=/usr/bin/docker compose -f {{ agent_host_project_dir }}/compose.yaml up -d --remove-orphans
 ExecStop=/usr/bin/docker compose -f {{ agent_host_project_dir }}/compose.yaml down
 

@@ -153,6 +153,13 @@ sudo docker exec hermes hermes mcp test staging; echo $?  # 0
 The identity provider's client for it is a public `mcp` client whose `redirect_uris` is exactly `http://127.0.0.1:<redirect_port>/callback`.
 The token is kept in Hermes's home on the VM (`/opt/data/mcp-tokens/`, in the daily backup) and refreshed by Hermes.
 
+## Hermes's own settings file
+
+Hermes and its agent write `/opt/data/config.yaml` (the keys the role pins are in `/etc/hermes-managed/config.yaml`, which they cannot write).
+A write that leaves it unparseable stops every turn, so `hermes-config-guard` runs with the probe every two minutes and before Hermes starts:
+a file that parses is copied to `/var/lib/homelab/hermes-config` (root only, the last five), and a broken one is put aside there and
+replaced by the newest copy that parses. Each replacement is one line in `journalctl -t hermes-config-guard`.
+
 ## Heartbeats and what a red one means
 
 Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<epoch> <cause>`); the host's `pve-heartbeat` reads it
@@ -166,6 +173,7 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `ollama-cpu-spill` | a loaded model is partly on the CPU | the model or context is too large for `gpu_shared_mib` |
 | `gtt-over-budget` | the driver reports more shared GPU memory in use than the budget | the watchdog has stopped Ollama; `journalctl -u ollama-gtt-watchdog` |
 | `hermes` | the container is not healthy: gateway not running, Discord not connected, or its state file is stale | `docker logs hermes` |
+| `hermes-config` | Hermes's own settings file (`/opt/data/config.yaml`) does not parse and no copy that parses is held | `journalctl -t hermes-config-guard`; the copies in `/var/lib/homelab/hermes-config` |
 | `mcp-auth-<name>` | Hermes cannot use that MCP server's token | sign in again (above) |
 | `lan-drift` | the LAN interface holds an address other than `lan_address` | the router's reservation |
 | `egress-table` | table `inet homelab` is not loaded | `systemctl status homelab-egress` |

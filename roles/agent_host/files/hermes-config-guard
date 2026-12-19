@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Hermes's own settings file (the one Hermes and its agent write) must parse: one that does is copied to a folder only
+root reads; one that does not is put aside there and replaced by the newest copy that parses (then Hermes's own
+last-good backups). Exit 0: it parses now. Exit 1: it does not and nothing held could replace it.
+usage: hermes-config-guard <config.yaml> <folder of copies>"""
+import glob
+import os
+import sys
+import syslog
+import time
+
+import yaml
+
+KEEP = 5
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def parses(path):
+    """Whether path holds one YAML mapping."""
+    try:
+        with open(path, "rb") as f:
+            return isinstance(yaml.load(f, Loader=LOADER), dict)  # noqa: S506 (a safe loader)
+    except (OSError, ValueError, yaml.YAMLError):
+        return False
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def held(store, kind):
+    """The copies of one kind, newest first."""
+    return sorted(glob.glob(os.path.join(store, f"config.yaml.{kind}.*")), reverse=True)
+
+
+def keep(store, kind, data):
+    """Store data as the newest copy of its kind, unless the newest already is it; drop all but the last KEEP."""
+    copies = held(store, kind)
+    if copies and read(copies[0]) == data:
+        return
+    path = os.path.join(store, f"config.yaml.{kind}.{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    for old in held(store, kind)[KEEP:]:
+        os.unlink(old)
+
+
+def replace(config, data, like):
+    """Put data in config's place in one step, with the owner and mode the broken file had."""
+    tmp = config + ".guard-tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        os.fchown(f.fileno(), like.st_uid, like.st_gid)
+        os.fchmod(f.fileno(), like.st_mode & 0o777)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, config)
+
+
+def guard(config, store):
+    """(exit status, what happened)."""
+    if not os.path.exists(config):
+        return 0, "absent"
+    os.makedirs(store, mode=0o700, exist_ok=True)
+    if parses(config):
+        keep(store, "good", read(config))
+        return 0, "ok"
+    like = os.stat(config)
+    keep(store, "broken", read(config))
+    theirs = sorted(glob.glob(os.path.join(os.path.dirname(config), "backups/config/config.yaml.good.*")), reverse=True)
+    for source in held(store, "good") + theirs:
+        if parses(source):
+            replace(config, read(source), like)
+            return 0, f"restored from {source}"
+    return 1, "broken, and no copy that parses"
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    status, what = guard(sys.argv[1], sys.argv[2])
+    if what not in ("ok", "absent"):
+        syslog.openlog("hermes-config-guard")
+        syslog.syslog(syslog.LOG_WARNING, f"{sys.argv[1]}: {what}")
+    print(what)
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()

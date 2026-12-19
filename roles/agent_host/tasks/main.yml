@@ -71,6 +71,21 @@
   no_log: true
   notify: Restart Hermes
 
+# Hermes and its agent write {{ agent_host_home }}/config.yaml; a write that broke it once stopped every turn.
+- name: PyYAML, for the guard of Hermes's own settings file
+  ansible.builtin.apt:
+    name: python3-yaml
+    state: present
+    cache_valid_time: 86400
+
+- name: The guard of Hermes's own settings file
+  ansible.builtin.copy:
+    src: hermes-config-guard
+    dest: /usr/local/sbin/hermes-config-guard
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: The rendered keys' SHA-256, for the probe
   ansible.builtin.stat:
     path: "{{ agent_host_managed_dir }}/config.yaml"
@@ -86,6 +101,7 @@
       ollama: "http://{{ _agent_llm.stdout | trim }}:{{ agent_host_llm_port }}"
       hermes:
         container: "{{ agent_host_container }}"
+        config_guard: ["/usr/local/sbin/hermes-config-guard", "{{ agent_host_home }}/config.yaml", "{{ agent_host_config_copies }}"]
         mcp_servers: "{{ agent_mcp_servers | default([]) | map(attribute='name') | list }}"
         jobs: "{{ agent_host_home }}/cron/jobs.json"
         job_providers: ["{{ agent_host_local.provider }}"]
