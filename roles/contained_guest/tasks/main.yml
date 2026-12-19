@@ -37,6 +37,27 @@
     label: "{{ item.key }}"
   notify: Apply the LAN interface's sysctls
 
+# A VM's interface takes its name after systemd applied the sysctls; systemd's own rule runs only when it is added.
+- name: Whether this guest runs udev (a VM does, a container does not)
+  ansible.builtin.stat:
+    path: /run/udev/control
+  register: _contained_udev
+
+- name: The LAN interface's sysctls are applied again when it is renamed
+  ansible.builtin.copy:
+    content: |
+      # Written by homelab-proxmox (contained_guest). The interface is renamed after systemd-sysctl ran at boot.
+      ACTION=="move", SUBSYSTEM=="net", ENV{INTERFACE}=="{{ contained_guest_lan_interface }}", \
+        RUN+="/usr/lib/systemd/systemd-sysctl --prefix=/net/ipv6/conf/{{ contained_guest_lan_interface }}"
+    dest: /etc/udev/rules.d/60-homelab-lan.rules
+    owner: root
+    group: root
+    mode: "0644"
+  when: _contained_udev.stat.exists
+  notify:
+    - Reload the udev rules
+    - Apply the LAN interface's sysctls
+
 - name: Folder of this role's files
   ansible.builtin.file:
     path: /etc/homelab
