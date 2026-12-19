@@ -122,6 +122,10 @@ agents:
       agent_model: "some-model:9b"
       agent_discord_allowed_users: ["<a Discord user ID>"]
       agent_discord_home_channel: "<a Discord channel ID>"
+      # Optional. Channels answered without a mention; a mention needed in threads too; no thread opened on a mention.
+      agent_discord_free_response_channels: ["<a Discord channel ID>"]
+      agent_discord_thread_require_mention: true
+      agent_discord_auto_thread: false
       agent_mcp_servers:
         - name: staging
           url: https://app-staging.example.com/agent/mcp

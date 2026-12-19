@@ -66,4 +66,10 @@ agent_host_managed:
     require_mention: "{{ agent_host_discord_require_mention | bool }}"
     allow_from: "{{ agent_discord_allowed_users | map('string') | list }}"
     allow_all_users: false
+    allow_bots: none
+    thread_require_mention: "{{ agent_host_discord_thread_require_mention | bool }}"
+    auto_thread: "{{ agent_host_discord_auto_thread | bool }}"
+    free_response_auto_thread: false
+    free_response_channels: "{{ agent_host_discord_free_response_channels | map('string') | join(',') }}"
+  group_sessions_per_user: true
   mcp_servers: "{{ agent_host_mcp }}"
