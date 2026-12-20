@@ -33,7 +33,8 @@ class Probe(unittest.TestCase):
         def run(argv, timeout=30):
             self.calls.append(argv)
             key = " ".join(argv[:2]) if argv[0] == "docker" else argv[0]
-            return self.cmd[key]
+            named = [k for k in self.cmd if argv[0] == "docker" and k.startswith(key + " ") and k.split()[2] in argv]
+            return self.cmd[named[0] if named else key]
         self.p.run = run
         (self.tmp / "gtt").write_text("900\n")
         self.llm = json.loads(json.dumps(LLM))
@@ -42,6 +43,32 @@ class Probe(unittest.TestCase):
         self.agent = {"lan_interface": "eth0", "lan_address": "192.0.2.50", "ollama": LLM["ollama"], "hermes": {
             "container": "hermes", "config_guard": ["guard", "config.yaml", "store"], "mcp_servers": ["staging"], "jobs": str(self.jobs), "job_providers": ["custom"],
             "job_models": ["m:1"], "job_base_urls": ["http://llm:11434/v1"], "rendered": {"/etc/hermes-managed/config.yaml": "abc"}}}
+
+    def memory(self):
+        """An agent guest with Honcho beside Hermes: every container runs, the queue is empty, a dump is fresh."""
+        (self.tmp / "honcho-1.dump").write_text("x")
+        self.cmd.update({"docker inspect memory-database": (0, "running\n"), "docker inspect memory-api": (0, "running\n"),
+                         "docker inspect memory-deriver": (0, "running\n"), "docker exec memory-database": (0, "0\n"),
+                         "docker exec memory-api": (0, "")})
+        return dict(self.agent, memory={"queue_minutes": 30, "dumps": str(self.tmp), "dump_hours": 26})
+
+    def test_each_cause_of_the_memory_and_none_without_it(self):
+        import os
+        cases = {"honcho-db": lambda: self.cmd.update({"docker inspect memory-database": (0, "exited\n")}),
+                 "honcho-api": lambda: self.cmd.update({"docker exec memory-api": (1, "")}),
+                 "honcho-deriver": lambda: self.cmd.update({"docker inspect memory-deriver": (1, "")}),
+                 "honcho-queue": lambda: self.cmd.update({"docker exec memory-database": (0, "3\n")}),
+                 "memory-dump-stale": lambda: os.utime(self.tmp / "honcho-1.dump", (1, 1))}
+        self.assertEqual(self.p.verdict(self.memory()), "ok")
+        for cause, breakit in cases.items():
+            with self.subTest(cause=cause):
+                self.setUp()
+                config = self.memory()
+                breakit()
+                self.assertEqual(self.p.verdict(config), cause)
+        self.setUp()
+        self.p.verdict(self.agent)
+        self.assertFalse([c for c in self.calls if any(str(a).startswith("memory-") for a in c)])
 
     def test_everything_fine_is_ok(self):
         self.assertEqual((self.p.verdict(self.llm), self.p.verdict(self.agent)), ("ok", "ok"))
@@ -94,7 +121,8 @@ class Probe(unittest.TestCase):
         self.assertEqual(self.p.verdict(self.agent), "hermes")
         self.assertEqual(self.p.verdict(self.llm), "ollama")
         self.assertEqual([c for c, _, _ in self.p.CHECKS], ["hermes", "hermes-config", "ollama", "ollama-cpu-spill", "gtt-over-budget",
-                                                           "mcp-auth-staging", "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift"])
+                                                           "mcp-auth-staging", "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift",
+                                                       "honcho-db", "honcho-api", "honcho-deriver", "honcho-queue", "memory-dump-stale"])
 
     def test_a_check_that_breaks_or_a_missing_configuration_is_a_cause_never_a_crash(self):
         self.p.get = lambda *_a, **_k: 1 / 0

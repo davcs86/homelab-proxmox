@@ -1,0 +1,82 @@
+# Written by homelab-proxmox (agent_host). Honcho, Hermes's memory. No port is published; Hermes reaches the API on the
+# network {{ agent_host_memory_network }}, which holds only the two of them.
+name: memory
+services:
+  database:
+    image: {{ agent_host_memory_database_image }}
+    container_name: memory-database
+    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=96MB"]
+    restart: unless-stopped
+    env_file:
+      - {{ agent_host_memory_secrets }}/database.env
+    volumes:
+      - pgdata:/var/lib/postgresql/data/
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      retries: 12
+    mem_limit: 384m
+    networks: [backend]
+  embed:
+    image: {{ agent_host_memory_embed_image }}
+    container_name: memory-embed
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - embed:/root/.ollama
+    mem_limit: 768m
+    cpus: 2
+    networks: [backend]
+  # Migrations, then the vector columns at the embedding model's size; the API refuses to start on another size.
+  init:
+    image: {{ agent_host_memory_image }}
+    container_name: memory-init
+    entrypoint: ["sh", "-c", "/app/.venv/bin/python scripts/provision_db.py && /app/.venv/bin/python scripts/configure_embeddings.py --yes"]
+    restart: "no"
+    depends_on:
+      database:
+        condition: service_healthy
+    env_file:
+      - {{ agent_host_memory_secrets }}/honcho.env
+    networks: [backend]
+  api:
+    image: {{ agent_host_memory_image }}
+    container_name: memory-api
+    entrypoint: ["/app/.venv/bin/fastapi", "run", "--host", "0.0.0.0", "--workers", "1", "src/main.py"]
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    env_file:
+      - {{ agent_host_memory_secrets }}/honcho.env
+    extra_hosts:
+      - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
+    mem_limit: 384m
+    networks:
+      backend: {}
+      api:
+        aliases: [{{ agent_host_memory_api_name }}]
+  deriver:
+    image: {{ agent_host_memory_image }}
+    container_name: memory-deriver
+    entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    env_file:
+      - {{ agent_host_memory_secrets }}/honcho.env
+    extra_hosts:
+      - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
+    mem_limit: 512m
+    networks: [backend]
+networks:
+  backend: {}
+  api:
+    name: {{ agent_host_memory_network }}
+    external: true
+volumes:
+  pgdata: {}
+  embed: {}

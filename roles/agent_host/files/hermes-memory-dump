@@ -1,0 +1,10 @@
+#!/bin/sh
+# A consistent copy of Honcho's database beside the VM's own backup. usage: hermes-memory-dump <folder> <kept>
+set -eu
+dir=$1
+kept=$2
+out="$dir/honcho-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker exec memory-database pg_dump -U postgres -Fc postgres > "$out.tmp"
+test -s "$out.tmp"
+mv "$out.tmp" "$out"
+ls -1t "$dir"/honcho-*.dump | tail -n +"$((kept + 1))" | xargs -r rm -f

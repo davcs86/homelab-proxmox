@@ -1,0 +1,18 @@
+# Written by homelab-proxmox (agent_host). The network outlives the project, so Hermes starts whether or not memory does.
+[Unit]
+Description=Hermes's memory (Compose project memory)
+Requires=docker.service
+After=docker.service tailscaled.service homelab-egress.service network-online.target
+Wants=network-online.target
+Before=hermes.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=900
+ExecStartPre=/bin/sh -c 'docker network inspect {{ agent_host_memory_network }} >/dev/null 2>&1 || docker network create {{ agent_host_memory_network }}'
+ExecStart=/usr/bin/docker compose -f {{ agent_host_memory_dir }}/compose.yaml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose -f {{ agent_host_memory_dir }}/compose.yaml down
+
+[Install]
+WantedBy=multi-user.target

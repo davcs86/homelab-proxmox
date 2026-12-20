@@ -14,6 +14,7 @@
       - edge_secrets.hermes_openrouter_api_key | default('') | length > 0
       - agent_mcp_servers | default([]) | rejectattr('name', 'match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0
       - agent_mcp_servers | default([]) | rejectattr('url', 'match', '^https://') | list | length == 0
+      - agent_host_memory in ['', 'honcho']
     fail_msg: >-
       {{ inventory_hostname }} needs, in the inventory: agent_llm_host (a host of group llms), agent_model (one of its
       llm_models), agent_discord_allowed_users and agent_discord_home_channel (Discord IDs), agent_mcp_servers with
@@ -62,6 +63,10 @@
     mode: "0644"
   notify: Restart Hermes
 
+- name: Hermes's memory
+  ansible.builtin.include_tasks: memory.yml
+  when: agent_host_memory == 'honcho'
+
 - name: Hermes's secrets and settings (environment)
   ansible.builtin.template:
     src: hermes.env.j2
@@ -98,7 +103,13 @@
     name: contained_guest
   vars:
     _agent_rendered: "{{ {agent_host_managed_dir ~ '/config.yaml': _agent_managed.stat.checksum | default('')} }}"
-    contained_guest_probe:
+    _agent_probe_memory:
+      memory:
+        queue_minutes: "{{ agent_host_memory_queue_minutes | int }}"
+        dumps: "{{ agent_host_memory_dumps }}"
+        dump_hours: 26
+    contained_guest_probe: "{{ _agent_probe | combine(_agent_probe_memory if agent_host_memory == 'honcho' else {}) }}"
+    _agent_probe:
       ollama: "http://{{ _agent_llm.stdout | trim }}:{{ agent_host_llm_port }}"
       hermes:
         container: "{{ agent_host_container }}"
@@ -177,6 +188,10 @@
     enabled: true
     state: started
     daemon_reload: true
+
+- name: Hermes's memory plugin
+  ansible.builtin.include_tasks: memory_plugin.yml
+  when: agent_host_memory == 'honcho'
 
 - name: Verify
   ansible.builtin.import_tasks: verify.yml

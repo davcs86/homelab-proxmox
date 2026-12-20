@@ -1,0 +1,8 @@
+# Written by homelab-proxmox (agent_host).
+[Unit]
+Description=Dump of Hermes's memory (Honcho's database)
+After=memory.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hermes-memory-dump {{ agent_host_memory_dumps }} {{ agent_host_memory_dumps_kept }}
