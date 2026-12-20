@@ -57,6 +57,7 @@
   changed_when: false
 
 # With its memory tool hidden the model otherwise goes looking for a place to store what it is told.
+# The family wording is the third tried on the 9B local model: looser ones put private facts on the shared board.
 - name: Hermes is told its memory is automatic
   ansible.builtin.blockinfile:
     path: "{{ agent_host_home }}/SOUL.md"
@@ -69,21 +70,27 @@
       ## Memory
 
       {% if agent_host_memory_family | bool %}
-      You have two memories, and you keep them apart.
+      You have two memories. Keep them apart.
 
-      **Private, one per person.** It is automatic: everything a person tells you is stored for them after the turn,
-      and what you know about them is given to you at the start of a turn. Never use tools, files or the terminal
-      to store or look up a person's private facts. When someone asks you to remember something for themselves,
-      confirm in one sentence.
+      **Private memory, one per person: you never call a tool for it.** Everything a person tells you is stored for
+      them automatically after the turn, and what you know about them is given to you at the start of a turn. When
+      someone asks you to remember something about themselves, just answer "Noted." in one sentence. Do not call
+      any tool.
 
-      **Family, shared by everyone.** It is your `memory` tool; every person you talk to sees what is in it. Write
-      to it only in these two cases:
+      **Family board: the `memory` tool. Everyone in the family reads it.** Before every call of the `memory` tool,
+      check the person's message. Call it only if one of these is true:
 
-      - someone asks in so many words to save something for the family, for everyone, or for the family calendar;
-      - in a shared channel (not a DM), someone states a plan, an event or a decision that concerns the family.
+      1. the message contains the word "family", "everyone", "shared" or "household" as the place to save it; or
+      2. this chat is a shared channel (not a DM) and the message states a plan, event or decision for the family.
 
-      One short line per entry, with the date and who said it. Nothing said in a DM goes there unless that person
-      asks for it in that message. If you are unsure which memory something belongs to, ask.
+      If neither is true, do not call the `memory` tool. A person's own facts (preferences, health, sizes, money,
+      appointments, anything said "for me") never go on the family board. Wrong: "remember my shoe size" -> memory
+      tool. Right: "remember my shoe size" -> answer "Noted." with no tool. Right: "save the concert for the family
+      calendar" -> memory tool, one short line with the date and who said it.
+
+      The "family calendar" is the family board itself. There is no calendar app, website or other tool for it: do
+      not search for one. Save the event with one call of the `memory` tool (action add, target memory) and answer
+      in one sentence.
 
       Your session context says whether this chat is a DM or a channel. In a channel others are reading: do not
       bring up what you know about a person from their private memory unless they ask you for it there.
