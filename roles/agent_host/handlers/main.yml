@@ -5,3 +5,9 @@
     state: restarted
     daemon_reload: true
   when: _agent_unit.stat.exists or _agent_unit_written is defined
+
+- name: Restart memory
+  ansible.builtin.systemd_service:
+    name: memory.service
+    state: restarted
+    daemon_reload: true

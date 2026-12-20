@@ -78,6 +78,8 @@ PROBES = {
     (L("models"), "Nothing of Ollama listens off the tailnet address"): ("ss -ltnH", None),
     (A("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ agent_llm_host }}", None),
     (A("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (A("memory"), "Images of the memory project the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (A("memory"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
     (A("verify"), "The container is healthy (the gateway runs and Discord is connected)"):
         ("docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}", None),
     (A("verify"), "The container publishes no port"): ("docker port {{ agent_host_container }}", None),

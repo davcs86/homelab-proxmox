@@ -14,7 +14,7 @@ agent_host_mcp: >-
         'tools': {'include': s.tools_include}}}) -%}
   {%- endfor -%}
   {{ out }}
-agent_host_managed:
+agent_host_managed_base:
   model:
     provider: "{{ agent_host_local.provider }}"
     default: "{{ agent_model }}"
@@ -73,3 +73,37 @@ agent_host_managed:
     free_response_channels: "{{ agent_host_discord_free_response_channels | map('string') | join(',') }}"
   group_sessions_per_user: true
   mcp_servers: "{{ agent_host_mcp }}"
+# Honcho is the memory; Hermes's own MEMORY.md and USER.md belong to the profile, so everybody would share them.
+agent_host_managed_memory:
+  memory:
+    provider: honcho
+    memory_enabled: false
+    user_profile_enabled: false
+agent_host_managed: "{{ agent_host_managed_base | combine(agent_host_managed_memory if agent_host_memory == 'honcho' else {}) }}"
+# Honcho's plugin reads this file; mounted read-only over Hermes's home, where the agent could otherwise rewrite it.
+agent_host_memory_aliases: >-
+  {%- set out = {} -%}
+  {%- for p in agent_memory_people | default([]) -%}
+  {%- set _ = out.update({p.discord | string: p.name}) -%}
+  {%- endfor -%}
+  {{ out }}
+agent_host_memory_plugin:
+  baseUrl: "http://{{ agent_host_memory_api_name }}:8000"
+  workspace: "{{ agent_host_memory_workspace }}"
+  aiPeer: "{{ agent_host_memory_ai_peer }}"
+  pinUserPeer: false
+  runtimePeerPrefix: "unmapped-"
+  userPeerAliases: "{{ agent_host_memory_aliases }}"
+  sessionPeerPrefix: true
+  recallMode: context
+  dialecticCadence: 9999
+  dialecticDepth: 1
+  dialecticReasoningLevel: minimal
+  dialecticDynamic: false
+  reasoningHeuristic: false
+  firstTurnDialecticWait: 0
+  injection:
+    sessionStart: [peerCard, peerRepresentation]
+  observation:
+    user: {observeMe: true, observeOthers: false}
+    ai: {observeMe: false, observeOthers: false}

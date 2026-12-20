@@ -51,3 +51,22 @@ agent_host_local:
   provider: custom
   model: "{{ agent_model }}"
   base_url: "http://{{ agent_llm_host }}:{{ agent_host_llm_port }}/v1"
+# Memory. Inventory: agent_memory (honcho turns it on), agent_memory_people ([{name, discord}]: whose memory a Discord
+# ID's messages land in), agent_memory_workspace, agent_memory_embedding_model and agent_memory_embedding_dimensions.
+agent_host_memory: "{{ agent_memory | default('') }}"
+agent_host_memory_dir: /opt/memory
+agent_host_memory_secrets: "{{ agent_host_managed_dir }}/memory"
+agent_host_memory_dumps: /var/lib/homelab/memory-dumps
+agent_host_memory_dumps_kept: 7
+agent_host_memory_network: memory-api
+agent_host_memory_api_name: honcho-api
+agent_host_memory_workspace: "{{ agent_memory_workspace | default('household') }}"
+agent_host_memory_ai_peer: hermes
+# Embeddings run on CPU beside Honcho: on the LLM guest an embedding model evicts the chat model on every turn.
+agent_host_memory_embedding_model: "{{ agent_memory_embedding_model | default('nomic-embed-text') }}"
+agent_host_memory_embedding_dimensions: "{{ agent_memory_embedding_dimensions | default(768) }}"
+# Work the deriver has not done after this long turns the heartbeat red (honcho-queue).
+agent_host_memory_queue_minutes: 30
+agent_host_memory_image: "ghcr.io/plastic-labs/honcho:v{{ honcho_version }}@sha256:{{ honcho_image_sha256 }}"
+agent_host_memory_database_image: "pgvector/pgvector:pg15@sha256:{{ honcho_pgvector_image_sha256 }}"
+agent_host_memory_embed_image: "ollama/ollama:{{ ollama_version }}@sha256:{{ ollama_image_sha256 }}"

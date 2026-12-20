@@ -119,6 +119,39 @@ def config_held(c):
     return True
 
 
+def _running(name):
+    rc, out = run(["docker", "inspect", "-f", "{{.State.Status}}", name])
+    return rc == 0 and out.strip() == "running"
+
+
+def honcho_db(_c):
+    return _running("memory-database") and run(["docker", "exec", "memory-database", "pg_isready", "-U", "postgres"])[0] == 0
+
+
+def honcho_api(_c):
+    """Honcho's own health route, read inside its container: it publishes no port."""
+    code = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=10)"
+    return _running("memory-api") and run(["docker", "exec", "memory-api", "/app/.venv/bin/python", "-c", code])[0] == 0
+
+
+def honcho_deriver(_c):
+    return _running("memory-deriver")
+
+
+def honcho_queue(c):
+    """No message has waited for the deriver longer than the configuration allows."""
+    sql = ("select count(*) from queue where not processed and created_at < now() - interval '%d minutes'"
+           % int(c["memory"]["queue_minutes"]))
+    rc, out = run(["docker", "exec", "memory-database", "psql", "-U", "postgres", "-Atc", sql])
+    return rc == 0 and out.strip() == "0"
+
+
+def memory_dump(c):
+    """The newest dump of Honcho's database is younger than the configuration's hours."""
+    dumps = glob.glob(os.path.join(c["memory"]["dumps"], "honcho-*.dump"))
+    return bool(dumps) and time.time() - max(os.path.getmtime(d) for d in dumps) < int(c["memory"]["dump_hours"]) * 3600
+
+
 # cause, the configuration key that turns it on, the check. The order is the order of the causes reported.
 CHECKS = (
     ("hermes", "hermes", hermes),
@@ -131,6 +164,11 @@ CHECKS = (
     ("egress-table", "lan_address", table),
     ("job-cloud-pin", "hermes", jobs_local),
     ("mcp-tools-drift", "hermes", config_held),
+    ("honcho-db", "memory", honcho_db),
+    ("honcho-api", "memory", honcho_api),
+    ("honcho-deriver", "memory", honcho_deriver),
+    ("honcho-queue", "memory", honcho_queue),
+    ("memory-dump-stale", "memory", memory_dump),
 )
 
 
