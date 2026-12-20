@@ -48,6 +48,7 @@
     argv:
       - docker
       - exec
+      - -i
       - memory-api
       - /app/.venv/bin/python
       - -c
