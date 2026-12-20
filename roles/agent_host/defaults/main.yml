@@ -51,6 +51,9 @@ agent_host_local:
   provider: custom
   model: "{{ agent_model }}"
   base_url: "http://{{ agent_llm_host }}:{{ agent_host_llm_port }}/v1"
+# agent_swap_mib (inventory): compressed swap in the VM's own RAM; 0 or absent adds none.
+agent_host_swap_mib: "{{ agent_swap_mib | default(0) }}"
+agent_host_swap_algorithm: zstd
 # Memory. Inventory: agent_memory (honcho turns it on), agent_memory_people ([{name, discord}]: whose memory a Discord
 # ID's messages land in), agent_memory_workspace, agent_memory_embedding_model and agent_memory_embedding_dimensions.
 agent_host_memory: "{{ agent_memory | default('') }}"

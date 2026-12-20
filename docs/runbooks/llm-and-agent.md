@@ -93,6 +93,9 @@ pinned by SHA-256 (`pins.yml`), Mesa's Vulkan driver at a held version, binds Ol
 fails if the digest it holds is not the pinned one (upstream moved the tag: the owner signs off a new digest). A new Ollama or model is
 a pin change and a release, never an in-place upgrade.
 
+`agent_swap_mib` in the inventory gives the agent VM that much compressed swap in its own RAM (zram, `zstd`): a VM
+has no swap allowance on the host as a container has. Check with `swapon --show` in the guest.
+
 ## Memory (Honcho)
 
 `agent_memory: honcho` in the inventory adds a second Compose project, `memory`, beside Hermes: Honcho's API and
