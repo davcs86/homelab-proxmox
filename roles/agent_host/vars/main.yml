@@ -73,11 +73,12 @@ agent_host_managed_base:
     free_response_channels: "{{ agent_host_discord_free_response_channels | map('string') | join(',') }}"
   group_sessions_per_user: true
   mcp_servers: "{{ agent_host_mcp }}"
-# Honcho is the memory; Hermes's own MEMORY.md and USER.md belong to the profile, so everybody would share them.
+# Honcho is each person's memory. Hermes's own MEMORY.md and USER.md belong to the profile, so everybody shares them:
+# USER.md is off, and MEMORY.md is on only as the family's memory.
 agent_host_managed_memory:
   memory:
     provider: honcho
-    memory_enabled: false
+    memory_enabled: "{{ agent_host_memory_family | bool }}"
     user_profile_enabled: false
 agent_host_managed: "{{ agent_host_managed_base | combine(agent_host_managed_memory if agent_host_memory == 'honcho' else {}) }}"
 # Honcho's plugin reads this file; mounted read-only over Hermes's home, where the agent could otherwise rewrite it.
