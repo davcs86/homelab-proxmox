@@ -97,6 +97,8 @@ agent_host_memory_plugin:
   userPeerAliases: "{{ agent_host_memory_aliases }}"
   sessionPeerPrefix: true
   recallMode: context
+  # Without it the plugin asks Honcho to reason at the start of every session: 66 of 85 model calls in one test.
+  recallSync: true
   dialecticCadence: 9999
   dialecticDepth: 1
   dialecticReasoningLevel: minimal
