@@ -1,0 +1,47 @@
+---
+# Behaviour checks of the memory rules: prompts replayed against the live model beside the gateway, judged by what they
+# leave behind (files/hermes-evals). Never started by a converge: `systemctl start --no-block hermes-evals` on the guest.
+- name: The behaviour checks' runner and launcher
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [hermes-evals, hermes-evals-run]
+
+- name: A folder for their cases
+  ansible.builtin.file:
+    path: /usr/local/share/hermes-evals
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Their cases
+  ansible.builtin.copy:
+    src: hermes-evals-cases.json
+    dest: /usr/local/share/hermes-evals/cases.json
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: A folder for their results
+  ansible.builtin.file:
+    path: "{{ agent_host_evals_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: The unit that runs them once
+  ansible.builtin.template:
+    src: hermes-evals.service.j2
+    dest: /etc/systemd/system/hermes-evals.service
+    mode: "0644"
+  register: _agent_evals_unit
+
+- name: Systemd reads that unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _agent_evals_unit is changed

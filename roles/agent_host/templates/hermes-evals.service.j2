@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/agent_host). Started by hand: `systemctl start --no-block hermes-evals`.
+[Unit]
+Description=Behaviour checks of Hermes's memory rules against the live model (about 35 minutes)
+After=hermes.service memory.service
+Requires=hermes.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hermes-evals-run {{ agent_host_container }} {{ agent_host_uid }} {{ agent_host_home }} \
+  {{ agent_host_evals_dir }} {{ agent_host_evals_kept }}
+TimeoutStartSec=3h

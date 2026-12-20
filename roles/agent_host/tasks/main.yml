@@ -198,5 +198,9 @@
   ansible.builtin.include_tasks: memory_plugin.yml
   when: agent_host_memory == 'honcho'
 
+- name: Behaviour checks of the memory rules, run by hand
+  ansible.builtin.include_tasks: evals.yml
+  when: agent_host_memory == 'honcho'
+
 - name: Verify
   ansible.builtin.import_tasks: verify.yml

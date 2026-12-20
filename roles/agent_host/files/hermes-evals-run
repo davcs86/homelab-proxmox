@@ -1,0 +1,15 @@
+#!/bin/sh
+# hermes-evals-run <container> <uid> <home> <folder> <kept> [hermes-evals arguments]
+# One run of the behaviour checks beside the live gateway; <folder>/<time>.json holds the result, .log the progress.
+set -eu
+container=$1 uid=$2 home=$3 folder=$4 kept=$5
+shift 5
+name=$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$folder"
+rc=0
+docker exec -i -u "$uid" -e "HOME=$home" -e "HERMES_EVALS_CASES=$(base64 -w0 /usr/local/share/hermes-evals/cases.json)" \
+  -w /opt/hermes "$container" /opt/hermes/.venv/bin/python - env:HERMES_EVALS_CASES "$@" \
+  < /usr/local/sbin/hermes-evals > "$folder/$name.json" 2> "$folder/$name.log" || rc=$?
+ls -1t "$folder"/*.json 2>/dev/null | tail -n +"$((kept + 1))" | while read -r old; do rm -f "$old" "${old%.json}.log"; done
+echo "hermes-evals: $folder/$name.json (exit $rc)"
+exit "$rc"
