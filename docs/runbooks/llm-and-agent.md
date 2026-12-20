@@ -105,6 +105,9 @@ Hermes reaches the API on a Docker network the two share. The deriver's model ca
   the VM's backup. Honcho's auth is on; the key is scoped to one workspace.
 - **Settings.** `/etc/hermes-managed/honcho.json` is mounted read-only into Hermes's home. Memory is injected at the
   start of a session; Hermes's own `MEMORY.md` and `USER.md` are off, since every person would share them.
+- **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
+  a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in
+  a shared channel, never from a DM unasked. The model keeps that rule, nothing enforces it; the file is readable.
 - **Dumps.** `memory-dump.timer` writes `/var/lib/homelab/memory-dumps/honcho-<time>.dump` nightly and keeps 7.
   Restore: `systemctl stop hermes memory`, `docker volume rm memory_pgdata`, `systemctl start memory`, then
   `docker exec -i memory-database pg_restore -U postgres -d postgres --clean --if-exists < <dump>` and

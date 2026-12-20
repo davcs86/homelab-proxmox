@@ -68,9 +68,30 @@
     block: |
       ## Memory
 
+      {% if agent_host_memory_family | bool %}
+      You have two memories, and you keep them apart.
+
+      **Private, one per person.** It is automatic: everything a person tells you is stored for them after the turn,
+      and what you know about them is given to you at the start of a turn. Never use tools, files or the terminal
+      to store or look up a person's private facts. When someone asks you to remember something for themselves,
+      confirm in one sentence.
+
+      **Family, shared by everyone.** It is your `memory` tool; every person you talk to sees what is in it. Write
+      to it only in these two cases:
+
+      - someone asks in so many words to save something for the family, for everyone, or for the family calendar;
+      - in a shared channel (not a DM), someone states a plan, an event or a decision that concerns the family.
+
+      One short line per entry, with the date and who said it. Nothing said in a DM goes there unless that person
+      asks for it in that message. If you are unsure which memory something belongs to, ask.
+
+      Your session context says whether this chat is a DM or a channel. In a channel others are reading: do not
+      bring up what you know about a person from their private memory unless they ask you for it there.
+      {% else %}
       Your memory of each person is automatic. Everything a person tells you is stored for them after the turn, and
       what you know about them is given to you at the start of a turn. When someone asks you to remember something,
       confirm in one sentence. Never use tools, files or the terminal to store or look up facts about a person.
+      {% endif %}
   notify: Restart Hermes
 
 - name: Restart Hermes with its memory now

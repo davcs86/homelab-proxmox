@@ -54,6 +54,8 @@ agent_host_local:
 # Memory. Inventory: agent_memory (honcho turns it on), agent_memory_people ([{name, discord}]: whose memory a Discord
 # ID's messages land in), agent_memory_workspace, agent_memory_embedding_model and agent_memory_embedding_dimensions.
 agent_host_memory: "{{ agent_memory | default('') }}"
+# agent_memory_family (inventory): Hermes's own notes file, which every person shares, is the family's memory.
+agent_host_memory_family: "{{ agent_memory_family | default(false) }}"
 agent_host_memory_dir: /opt/memory
 agent_host_memory_secrets: "{{ agent_host_managed_dir }}/memory"
 agent_host_memory_dumps: /var/lib/homelab/memory-dumps
