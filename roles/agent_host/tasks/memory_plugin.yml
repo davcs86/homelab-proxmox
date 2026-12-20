@@ -5,23 +5,56 @@
     path: "{{ agent_host_home }}/plugins/honcho"
   register: _agent_memory_plugin
 
+# As Hermes's own user: what the install records must be Hermes's to read at its next start.
 - name: Install Honcho's plugin at its pin (pins.yml)
   ansible.builtin.command:
-    argv: [docker, exec, "{{ agent_host_container }}", hermes, plugins, install, honcho, --ref, "{{ honcho_plugin_ref }}", --yes-deps, --enable]
+    argv:
+      - docker
+      - exec
+      - -u
+      - "{{ agent_host_uid }}"
+      - -e
+      - "HOME={{ agent_host_home }}"
+      - "{{ agent_host_container }}"
+      - hermes
+      - plugins
+      - install
+      - honcho
+      - --ref
+      - "{{ honcho_plugin_ref }}"
+      - --yes-deps
+      - --enable
   when: not ansible_check_mode and not _agent_memory_plugin.stat.exists
   changed_when: true
   notify: Restart Hermes
 
-# The install ran as root inside the container; Hermes runs as its own user.
-- name: The plugin's files are Hermes's
-  ansible.builtin.file:
-    path: "{{ agent_host_home }}/{{ item }}"
-    state: directory
-    owner: "{{ agent_host_uid }}"
-    group: "{{ agent_host_uid }}"
-    recurse: true
-  loop: [plugins, installs]
+# Hermes v0.23.6's own write of that file on --enable has left it unparseable; the guard then puts the last good copy back.
+- name: Hermes's own settings file parses after the install
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/hermes-config-guard, "{{ agent_host_home }}/config.yaml", "{{ agent_host_config_copies }}"]
   when: not ansible_check_mode and not _agent_memory_plugin.stat.exists
+  changed_when: false
+
+- name: Whether Hermes's own settings file lists enabled plugins
+  ansible.builtin.command:
+    argv: [grep, -c, "^  enabled:$", "{{ agent_host_home }}/config.yaml"]
+  register: _agent_memory_enabled
+  changed_when: false
+  failed_when: _agent_memory_enabled.stdout | default('') | trim != '1'
+
+# Hermes rebuilds its Python environment at every start from this list: a plugin missing here loses its dependency.
+- name: Honcho is in Hermes's list of enabled plugins
+  ansible.builtin.lineinfile:
+    path: "{{ agent_host_home }}/config.yaml"
+    insertafter: "^  enabled:$"
+    line: "    - honcho"
+  notify: Restart Hermes
+
+- name: The guard holds a copy with that line
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/hermes-config-guard, "{{ agent_host_home }}/config.yaml", "{{ agent_host_config_copies }}"]
+  when: not ansible_check_mode
+  changed_when: false
 
 # With its memory tool hidden the model otherwise goes looking for a place to store what it is told.
 - name: Hermes is told its memory is automatic
