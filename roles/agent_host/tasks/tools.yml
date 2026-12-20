@@ -1,0 +1,53 @@
+---
+# Tool servers beside Hermes: each built on the guest from one commit of its repository, by that repository's Dockerfile.
+- name: Folder of the tools project
+  ansible.builtin.file:
+    path: "{{ agent_host_tools_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Images of the tools project the VM holds
+  ansible.builtin.command: docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ agent_host_tools_image }}/{{ item.name }}:{{ item.commit }}
+  loop: "{{ agent_host_tool_servers }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _agent_tool_images
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Build a tool server the VM lacks, from its pinned commit
+  ansible.builtin.command:
+    argv: [docker, build, --quiet, --tag, "{{ agent_host_tools_image }}/{{ item.item.name }}:{{ item.item.commit }}",
+           "{{ item.item.repo }}.git#{{ item.item.commit }}"]
+  loop: "{{ _agent_tool_images.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0
+  changed_when: true
+
+- name: The tools project
+  ansible.builtin.template:
+    src: tools-compose.yaml.j2
+    dest: "{{ agent_host_tools_dir }}/compose.yaml"
+    mode: "0644"
+  notify: Restart tools
+
+- name: The unit that starts it
+  ansible.builtin.template:
+    src: tools.service.j2
+    dest: /etc/systemd/system/tools.service
+    mode: "0644"
+  notify: Restart tools
+
+- name: Restart a changed tools project now
+  ansible.builtin.meta: flush_handlers
+
+- name: The tools project starts at boot and runs
+  ansible.builtin.systemd_service:
+    name: tools.service
+    enabled: true
+    state: started
+    daemon_reload: true

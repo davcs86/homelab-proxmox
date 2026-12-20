@@ -1,0 +1,26 @@
+# Written by homelab-proxmox (agent_host). No port is published: only Hermes, on the shared network, reaches a tool server.
+name: tools
+services:
+{% for s in agent_host_tool_servers %}
+  tool-{{ s.name }}:
+    image: {{ agent_host_tools_image }}/{{ s.name }}:{{ s.commit }}
+    container_name: tool-{{ s.name }}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: {{ agent_host_tools_memory }}
+    pids_limit: 128
+{% if s.env | default({}) %}
+    environment:
+{% for k, v in (s.env | dictsort) %}
+      {{ k }}: {{ v | string | to_json }}
+{% endfor %}
+{% endif %}
+    networks: [tools]
+{% endfor %}
+networks:
+  tools:
+    name: {{ agent_host_tools_network }}
+    external: true

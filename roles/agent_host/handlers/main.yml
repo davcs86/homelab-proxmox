@@ -12,6 +12,12 @@
     state: restarted
     daemon_reload: true
 
+- name: Restart tools
+  ansible.builtin.systemd_service:
+    name: tools.service
+    state: restarted
+    daemon_reload: true
+
 - name: Systemd reads the checks' unit
   ansible.builtin.systemd_service:
     daemon_reload: true

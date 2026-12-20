@@ -13,7 +13,15 @@ agent_host_mcp: >-
         'oauth': {'client_id': s.client_id, 'redirect_port': s.redirect_port | int, 'scope': s.scope},
         'tools': {'include': s.tools_include}}}) -%}
   {%- endfor -%}
+  {%- for s in agent_host_tool_servers -%}
+  {%- set _ = out.update({s.name: {'url': 'http://tool-' ~ s.name ~ ':' ~ s.port ~ (s.path | default('/mcp')),
+        'tools': {'include': s.tools_include}}}) -%}
+  {%- endfor -%}
   {{ out }}
+# The networks Hermes joins beside its own: memory's and the tool servers'.
+agent_host_networks: >-
+  {{ ([{'key': 'memory', 'name': agent_host_memory_network}] if agent_host_memory == 'honcho' else [])
+     + ([{'key': 'tools', 'name': agent_host_tools_network}] if agent_host_tool_servers else []) }}
 agent_host_managed_base:
   model:
     provider: "{{ agent_host_local.provider }}"
