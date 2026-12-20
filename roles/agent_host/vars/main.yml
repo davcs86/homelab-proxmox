@@ -80,7 +80,15 @@ agent_host_managed_memory:
     provider: honcho
     memory_enabled: "{{ agent_host_memory_family | bool }}"
     user_profile_enabled: false
-agent_host_managed: "{{ agent_host_managed_base | combine(agent_host_managed_memory if agent_host_memory == 'honcho' else {}) }}"
+# Hermes's per-platform lists name a preset; a toolset it leaves off by default is added beside the preset.
+agent_host_managed_toolsets:
+  platform_toolsets:
+    cli: "{{ ['hermes-cli'] + agent_host_extra_toolsets }}"
+    discord: "{{ ['hermes-discord'] + agent_host_extra_toolsets }}"
+agent_host_managed: >-
+  {{ agent_host_managed_base
+     | combine(agent_host_managed_memory if agent_host_memory == 'honcho' else {})
+     | combine(agent_host_managed_toolsets if agent_host_extra_toolsets | length > 0 else {}) }}
 # Honcho's plugin reads this file; mounted read-only over Hermes's home, where the agent could otherwise rewrite it.
 agent_host_memory_aliases: >-
   {%- set out = {} -%}

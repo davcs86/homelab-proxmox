@@ -93,6 +93,10 @@ pinned by SHA-256 (`pins.yml`), Mesa's Vulkan driver at a held version, binds Ol
 fails if the digest it holds is not the pinned one (upstream moved the tag: the owner signs off a new digest). A new Ollama or model is
 a pin change and a release, never an in-place upgrade.
 
+Tools: `browser`, `cronjob` and `vision` are off unless the inventory's `agent_disabled_toolsets` leaves them out, and
+`agent_extra_toolsets` adds ones Hermes ships off (`kanban`). A scheduled job still cannot schedule jobs
+(`cron.allow_agent_scheduling: false`) and a command that needs approval is denied in one (`approvals.cron_mode: deny`).
+
 `agent_swap_mib` in the inventory gives the agent VM that much compressed swap in its own RAM (zram, `zstd`): a VM
 has no swap allowance on the host as a container has. Check with `swapon --show` in the guest.
 

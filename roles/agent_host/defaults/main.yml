@@ -16,7 +16,10 @@ agent_host_llm_port: 11434
 # One model, one request at a time: a job waits behind a full-context chat turn (about 5 minutes on the first host).
 agent_host_cron_timeout_seconds: 1800
 agent_host_sandbox_lifetime_seconds: 300
-agent_host_disabled_toolsets: [browser, cronjob, vision]
+# Off unless the inventory's agent_disabled_toolsets says otherwise: each lets Hermes act with nobody watching or reach further.
+agent_host_disabled_toolsets: "{{ agent_disabled_toolsets | default(['browser', 'cronjob', 'vision']) }}"
+# agent_extra_toolsets (inventory): toolsets Hermes leaves off by default (kanban, ...), added to Discord's and the shell's.
+agent_host_extra_toolsets: "{{ agent_extra_toolsets | default([]) }}"
 agent_host_web_search_backend: ddgs
 agent_host_web_extract_backend: firecrawl
 agent_host_discord_require_mention: true
