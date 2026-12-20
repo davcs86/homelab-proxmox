@@ -18,7 +18,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
 {% if agent_host_memory == 'honcho' %}
       - {{ agent_host_managed_dir }}/honcho.json:{{ agent_host_home }}/honcho.json:ro
-    networks: [default, memory]
+{% endif %}
+{% if agent_host_networks %}
+    networks: [{{ (['default'] + agent_host_networks | map(attribute='key') | list) | join(', ') }}]
 {% endif %}
     healthcheck:
       test: ["CMD", "/opt/hermes/.venv/bin/python", "/etc/hermes/homelab-health.py"]
@@ -26,9 +28,11 @@ services:
       timeout: 10s
       retries: 3
       start_period: 180s
-{% if agent_host_memory == 'honcho' %}
+{% if agent_host_networks %}
 networks:
-  memory:
-    name: {{ agent_host_memory_network }}
+{% for n in agent_host_networks %}
+  {{ n.key }}:
+    name: {{ n.name }}
     external: true
+{% endfor %}
 {% endif %}

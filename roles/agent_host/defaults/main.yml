@@ -86,3 +86,10 @@ agent_host_memory_queue_minutes: 30
 agent_host_memory_image: "ghcr.io/plastic-labs/honcho:v{{ honcho_version }}@sha256:{{ honcho_image_sha256 }}"
 agent_host_memory_database_image: "pgvector/pgvector:pg15@sha256:{{ honcho_pgvector_image_sha256 }}"
 agent_host_memory_embed_image: "ollama/ollama:{{ ollama_version }}@sha256:{{ ollama_image_sha256 }}"
+# Tool servers beside Hermes (agent_tool_servers: name, repo, commit, port, tools_include, and path and env if needed):
+# each is built on the guest from that commit and reached over a network of its own, with no port published.
+agent_host_tool_servers: "{{ agent_tool_servers | default([]) }}"
+agent_host_tools_dir: /opt/tools
+agent_host_tools_network: hermes-tools
+agent_host_tools_image: homelab-tool
+agent_host_tools_memory: 256m

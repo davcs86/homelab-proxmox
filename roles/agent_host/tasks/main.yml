@@ -14,12 +14,18 @@
       - edge_secrets.hermes_openrouter_api_key | default('') | length > 0
       - agent_mcp_servers | default([]) | rejectattr('name', 'match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0
       - agent_mcp_servers | default([]) | rejectattr('url', 'match', '^https://') | list | length == 0
+      - agent_host_tool_servers | rejectattr('name', 'match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0
+      - agent_host_tool_servers | rejectattr('repo', 'match', '^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') | list | length == 0
+      - agent_host_tool_servers | rejectattr('commit', 'match', '^[0-9a-f]{40}$') | list | length == 0
+      - agent_host_tool_servers | map(attribute='tools_include') | map('length') | select('eq', 0) | list | length == 0
+      - agent_host_tool_servers | map(attribute='port') | map('int') | select('lt', 1) | list | length == 0
       - agent_host_memory in ['', 'honcho']
       - agent_host_swap_mib | int >= 0 and agent_host_swap_mib | int <= 8192
     fail_msg: >-
       {{ inventory_hostname }} needs, in the inventory: agent_llm_host (a host of group llms), agent_model (one of its
       llm_models), agent_discord_allowed_users and agent_discord_home_channel (Discord IDs), agent_mcp_servers with
-      plain names and https URLs; and in secrets/nodes/{{ contained_guest_site_name }}/guests/{{ inventory_hostname }}.sops.yaml:
+      plain names and https URLs, agent_tool_servers each with a name, a GitHub repo, a 40-character commit, a port and
+      tools_include; and in secrets/nodes/{{ contained_guest_site_name }}/guests/{{ inventory_hostname }}.sops.yaml:
       hermes_discord_bot_token and hermes_openrouter_api_key (docs/runbooks/llm-and-agent.md)
     quiet: true
   no_log: true
@@ -71,6 +77,10 @@
 - name: Hermes's memory
   ansible.builtin.include_tasks: memory.yml
   when: agent_host_memory == 'honcho'
+
+- name: Hermes's tool servers
+  ansible.builtin.include_tasks: tools.yml
+  when: agent_host_tool_servers | length > 0
 
 - name: Hermes's secrets and settings (environment)
   ansible.builtin.template:

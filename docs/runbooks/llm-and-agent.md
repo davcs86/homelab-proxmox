@@ -116,6 +116,10 @@ Hermes reaches the API on a Docker network the two share. The deriver's model ca
   peers: `<name>` for DMs and `<name>-public` for every other chat. Every chat is given the public one of every person in
   `agent_memory_people`; only a person's own DMs are given their private one. The patch fails the converge, changing nothing, when the plugin's code is not the pinned ref's: read
   the script against the new code before moving `honcho_plugin_ref`. A private Discord channel counts as a channel.
+- **Tool servers.** `agent_tool_servers` (name, repo, commit, port, tools_include; path and env if needed) runs each as a container of
+  the Compose project `tools`, built on the guest from that commit by the repository's own Dockerfile: read-only, no capability, no
+  published port, reached by Hermes alone over the network `hermes-tools`. Read the code at the commit before naming it, and hand
+  Hermes only the tools it needs: every tool costs prompt on every turn. To move a server, change `commit`.
 - **Checks.** Two kinds. Exact ones run in CI (`scripts/hermes-memory-split-test.py`): which memory a chat uses and
   is given. Behaviour ones replay prompts against the live model beside the gateway, as a fake Discord DM or channel
   from made-up people, and judge what is left behind (the family file, scheduled jobs, Honcho's peers, the reply):

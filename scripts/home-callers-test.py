@@ -79,6 +79,8 @@ PROBES = {
     (A("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ agent_llm_host }}", None),
     (A("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
     (A("memory"), "Images of the memory project the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (A("tools"), "Images of the tools project the VM holds"):
+        ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ agent_host_tools_image }}/{{ item.name }}:{{ item.commit }}", None),
     (A("memory"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
     (A("verify"), "The container is healthy (the gateway runs and Discord is connected)"):
         ("docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}", None),
