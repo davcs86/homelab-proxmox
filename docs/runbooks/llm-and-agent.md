@@ -109,8 +109,8 @@ Hermes reaches the API on a Docker network the two share. The deriver's model ca
 - **Settings.** `/etc/hermes-managed/honcho.json` is mounted read-only into Hermes's home. Memory is injected at the
   start of a session; Hermes's own `MEMORY.md` and `USER.md` are off, since every person would share them.
 - **Private and public memory.** The role patches the plugin (`files/hermes-memory-split`) so a person has two Honcho
-  peers: `<name>` for DMs and `<name>-public` for every other chat. A channel is given only the public one; a DM is
-  given both. The patch fails the converge, changing nothing, when the plugin's code is not the pinned ref's: read
+  peers: `<name>` for DMs and `<name>-public` for every other chat. Every chat is given the public one of every person in
+  `agent_memory_people`; only a person's own DMs are given their private one. The patch fails the converge, changing nothing, when the plugin's code is not the pinned ref's: read
   the script against the new code before moving `honcho_plugin_ref`. A private Discord channel counts as a channel.
 - **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
   a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in
