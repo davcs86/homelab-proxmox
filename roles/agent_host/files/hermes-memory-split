@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Give each person two Honcho peers in the plugin: a private one for DMs, a public one elsewhere.
+
+Usage: hermes-memory-split <plugin dir> <suffix>. Prints "patched" when it changed a file. It fails,
+changing nothing, when the plugin's code is not the code this was written for (pins.yml's ref).
+"""
+import pathlib
+import sys
+
+MARK = "# homelab: split"
+
+PEERS_HEAD = '''
+_HOMELAB_PUBLIC_SUFFIX = %r
+_HOMELAB_DM_KEY = re.compile(r"^agent[:-][^:-]+[:-][^:-]+[:-]dm([:-]|$)")
+
+
+def homelab_public_suffix(key: Any) -> str:
+    """"" for a DM and for a chat the gateway did not key; the suffix for every other gateway chat."""  # homelab: split
+    text = str(key or "")
+    if not text.startswith("agent") or _HOMELAB_DM_KEY.match(text):
+        return ""
+    return _HOMELAB_PUBLIC_SUFFIX
+
+'''
+
+PEERS_WRAP = '''    def _resolve_user_peer_id(self, key: str) -> str:
+        """The person's private peer in a DM, their public one in any other gateway chat."""
+        return self._sanitize_id(self._homelab_private_peer_id(key) + homelab_public_suffix(key))
+
+    def _peer_id_for_runtime_id(self, runtime_id: str, key: str | None = None) -> str:
+        base = self._homelab_runtime_peer_id(runtime_id, key)
+        if runtime_id.startswith(BOT_AUTHOR_PREFIX):
+            return base
+        return self._sanitize_id(base + homelab_public_suffix(key))
+
+'''
+
+CONTEXT_STEP = '''        def _homelab_public() -> None:
+            """In a DM, add what the person said in shared chats: their public peer."""
+            from .session_peers import _HOMELAB_PUBLIC_SUFFIX, homelab_public_suffix
+            if homelab_public_suffix(session_key) or not str(session_key).startswith("agent"):
+                return
+            try:
+                public = self._sanitize_id(session.user_peer_id + _HOMELAB_PUBLIC_SUFFIX)
+                shared, _ = self._peer_context_strings(public, search_query=user_message or None, target=public)
+            except HonchoAuthError:
+                raise
+            except Exception as e:
+                logger.debug("Public peer context fetch failed: %s", e)
+                return
+            if shared:
+                own = result.get("representation") or ""
+                result["representation"] = (own + "\\n\\n" if own else "") + "Said in shared chats:\\n" + shared
+
+'''
+
+
+def swap(text: str, old: str, new: str) -> str:
+    if text.count(old) != 1:
+        sys.exit(f"hermes-memory-split: expected once, found {text.count(old)} times: {old!r}")
+    return text.replace(old, new)
+
+
+def main() -> None:
+    plugin, suffix = pathlib.Path(sys.argv[1]), sys.argv[2]
+    peers, context = plugin / "session_peers.py", plugin / "session_context.py"
+    p, c = peers.read_text(), context.read_text()
+    if MARK in p and MARK in c:
+        return
+    if MARK in p or MARK in c:
+        sys.exit("hermes-memory-split: half patched; reinstall the plugin")
+    p = swap(p, "\nclass HonchoPeerUnresolvedError(RuntimeError):", PEERS_HEAD % suffix + "\nclass HonchoPeerUnresolvedError(RuntimeError):")
+    p = swap(p, "    def _resolve_user_peer_id(self, key: str) -> str:\n",
+             PEERS_WRAP + "    def _homelab_private_peer_id(self, key: str) -> str:\n")
+    p = swap(p, "    def _peer_id_for_runtime_id(self, runtime_id: str, key: str | None = None) -> str:\n        \"\"\"Honcho",
+             "    def _homelab_runtime_peer_id(self, runtime_id: str, key: str | None = None) -> str:\n        \"\"\"Honcho")
+    p = swap(p, "        peer_id = self._peer_id_for_runtime_id(runtime_id)\n",
+             "        peer_id = self._peer_id_for_runtime_id(runtime_id, key)\n")
+    c = swap(c, "        def _ai() -> None:\n", CONTEXT_STEP + "        def _ai() -> None:\n")
+    c = swap(c, '            (_user, logging.WARNING, "Failed to fetch user context from Honcho: %s"),\n',
+             '            (_user, logging.WARNING, "Failed to fetch user context from Honcho: %s"),\n'
+             '            (_homelab_public, logging.DEBUG, "Failed to fetch public peer context: %s"),  ' + MARK + "\n")
+    for path, text in ((peers, p), (context, c)):
+        compile(text, str(path), "exec")
+    peers.write_text(p)
+    context.write_text(c)
+    print("patched")
+
+
+if __name__ == "__main__":
+    main()
