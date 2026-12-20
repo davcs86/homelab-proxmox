@@ -737,6 +737,16 @@ class ZramSwap(unittest.TestCase):
         self.assertEqual(self.rendered(pve_host_site=cluster, inventory_hostname="b"), "2048")
         self.assertEqual(self.rendered(pve_host_site=cluster, inventory_hostname="a"), "0")
 
+    def test_a_node_reads_its_own_compression_and_none_is_empty(self):
+        import jinja2
+        text = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["pve_host_zram_swap_algorithm"]
+        render = lambda **v: jinja2.Environment().from_string(text).render(**v).strip()
+        one = {"kind": "standalone", "host": "pve", "zram_swap_mib": 4096}
+        self.assertEqual(render(pve_host_site=one | {"zram_swap_algorithm": "zstd"}, inventory_hostname="pve"), "zstd")
+        self.assertEqual(render(pve_host_site=one, inventory_hostname="pve"), "")
+        cluster = {"kind": "cluster", "members": [{"name": "a"}, {"name": "b", "zram_swap_algorithm": "lz4"}]}
+        self.assertEqual(render(pve_host_site=cluster, inventory_hostname="b"), "lz4")
+
     def test_the_role_runs_it_and_every_task_needs_a_stated_size(self):
         main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         self.assertIn("swap.yml", [t.get("ansible.builtin.import_tasks") for t in main])
@@ -756,8 +766,12 @@ class ZramSwap(unittest.TestCase):
     def test_one_device_of_the_stated_size_in_the_administrators_file(self):
         conf = self.task("ansible.builtin.copy")["ansible.builtin.copy"]
         self.assertEqual(conf["dest"], "/etc/systemd/zram-generator.conf")  # replaces the vendor file of the same name
-        self.assertEqual(conf["content"].replace("{{ pve_host_zram_swap_mib }}", "4096"),
-                         "# Managed by Ansible (roles/pve_host).\n[zram0]\nzram-size = 4096\n")
+        import jinja2
+        render = lambda alg: jinja2.Environment(trim_blocks=True).from_string(conf["content"]).render(  # as Ansible renders
+            pve_host_zram_swap_mib="4096", pve_host_zram_swap_algorithm=alg)
+        head = "# Managed by Ansible (roles/pve_host).\n[zram0]\nzram-size = 4096\n"
+        self.assertEqual(render(""), head)  # none stated: the kernel's default
+        self.assertEqual(render("zstd"), head + "compression-algorithm = zstd\n")
 
     def test_a_changed_size_recreates_the_device_and_swap_is_on(self):
         install, conf = self.task("ansible.builtin.apt")["register"], self.task("ansible.builtin.copy")["register"]

@@ -23,6 +23,7 @@
     "heartbeat": {"description": "Standalone only: the node's heartbeat.", "$ref": "#/$defs/heartbeat"},
     "arc_max_mib": {"description": "Standalone only: the node's ZFS ARC cap (zfs_arc_max) in MiB.", "$ref": "#/$defs/arc_max_mib"},
     "zram_swap_mib": {"description": "Standalone only, optional: compressed swap in RAM (one zram device) of this size in MiB; without it the role leaves the node's swap alone.", "$ref": "#/$defs/zram_swap_mib"},
+    "zram_swap_algorithm": {"description": "Standalone only, optional: the compression of that device; without it the kernel's default. Needs zram_swap_mib.", "$ref": "#/$defs/zram_swap_algorithm"},
     "memory_budget": {"description": "Standalone only, optional: the node's memory budget; compat-check then refuses a site whose guests, ARC cap, reserve and shared GPU memory exceed it.", "$ref": "#/$defs/memory_budget"},
     "lan": {
       "description": "The LAN its contained guests sit on: the host's own address, the subnet, gateway, DHCP server and resolver the router hands out. Required once a guest is contained.",
@@ -50,6 +51,7 @@
           "heartbeat": {"$ref": "#/$defs/heartbeat"},
           "arc_max_mib": {"$ref": "#/$defs/arc_max_mib"},
           "zram_swap_mib": {"$ref": "#/$defs/zram_swap_mib"},
+          "zram_swap_algorithm": {"$ref": "#/$defs/zram_swap_algorithm"},
           "memory_budget": {"$ref": "#/$defs/memory_budget"}
         }
       }
@@ -136,6 +138,7 @@
           "heartbeat": {"$ref": "#/$defs/standalone_only"},
           "arc_max_mib": {"$ref": "#/$defs/standalone_only"},
           "zram_swap_mib": {"$ref": "#/$defs/standalone_only"},
+          "zram_swap_algorithm": {"$ref": "#/$defs/standalone_only"},
           "memory_budget": {"$ref": "#/$defs/standalone_only"},
           "guests": {"items": {"required": ["member"]}}
         }
@@ -145,6 +148,7 @@
   "$defs": {
     "arc_max_mib": {"type": "integer", "minimum": 64},
     "zram_swap_mib": {"type": "integer", "minimum": 64},
+    "zram_swap_algorithm": {"enum": ["lzo-rle", "lzo", "lz4", "zstd"]},
     "ipv4": {"type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$"},
     "memory_budget": {
       "description": "MiB. mem_total_mib: the host's MemTotal; host_reserve_mib: kept for the host itself; gpu_carveout_mib: the firmware's fixed GPU memory (already outside MemTotal); gpu_shared_mib: host RAM a guest's GPU workload may map (GTT), counted like a guest.",

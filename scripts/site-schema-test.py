@@ -124,6 +124,11 @@ class Schema(unittest.TestCase):
         self.assertEqual([e.message for e in errors(doc)], [])
         self.assert_fails(doc | {"zram_swap_mib": 2048}, "zram_swap_mib")  # a cluster states it per member
 
+    def test_a_node_may_state_the_compression_of_that_swap(self):
+        self.assertEqual([e.message for e in errors(example() | {"zram_swap_mib": 4096, "zram_swap_algorithm": "zstd"})], [])
+        for bad in ("gzip", "", 1):
+            self.assert_fails(example() | {"zram_swap_mib": 4096, "zram_swap_algorithm": bad}, "zram_swap_algorithm")
+
     def test_the_arc_cap_is_required_of_every_node_in_mib(self):
         self.assertEqual(example()["arc_max_mib"], 4096)
         doc = example()
