@@ -24,8 +24,9 @@ services:
     environment:
       OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_MODELS: /models
     volumes:
-      - embed:/root/.ollama
+      - embed:/models
     mem_limit: 768m
     cpus: 2
     networks: [backend]
