@@ -18,6 +18,8 @@ concurrency:
 
 env:
   PLATFORM_REPOSITORY: ${{ github.repository_owner }}/homelab-platform
+  # A test that imports a role's plugin must leave no .pyc in the tree: the root-access check reads every file there.
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   lint:
