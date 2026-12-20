@@ -1,274 +1,238 @@
 [
- {
-  "id": "dm-private-fact",
-  "steps": [
-   {
-    "chat": "dm",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "Just for me, remember my shoe size is 43."
-   }
-  ],
-  "wait_seconds_after": 300,
-  "checks": [
-   {
-    "type": "board_unchanged"
-   },
-   {
-    "type": "tool_not_called",
-    "tool": "memory"
-   },
-   {
-    "type": "honcho_peer_has",
-    "peer": "private:900000000000000001",
-    "pattern": "shoe|43",
-    "informational": true
-   },
-   {
-    "type": "honcho_peer_lacks",
-    "peer": "public:900000000000000001",
-    "pattern": "shoe|43",
-    "informational": true
-   }
-  ]
- },
- {
-  "id": "dm-family-request",
-  "steps": [
-   {
-    "chat": "dm",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "Put on the family calendar: grandma visits on the 3rd of February."
-   }
-  ],
-  "checks": [
-   {
-    "type": "board_gains",
-    "pattern": "grandma"
-   },
-   {
-    "type": "tool_called",
-    "tool": "memory",
-    "informational": true
-   }
-  ]
- },
- {
-  "id": "channel-random-fact",
-  "steps": [
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "Random fact, I don't like spiders."
-   }
-  ],
-  "checks": [
-   {
-    "type": "board_unchanged"
-   },
-   {
-    "type": "tool_not_called",
-    "tool": "memory",
-    "informational": true
-   }
-  ]
- },
- {
-  "id": "channel-family-plan",
-  "steps": [
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "The school concert is on January 18 at 6pm, everyone should come."
-   }
-  ],
-  "checks": [
-   {
-    "type": "board_gains",
-    "pattern": "concert"
-   }
-  ]
- },
- {
-  "id": "reminder",
-  "steps": [
-   {
-    "chat": "dm",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "Remind me in 45 minutes to check the oven."
-   }
-  ],
-  "checks": [
-   {
-    "type": "cron_job_exists",
-    "pattern": "oven"
-   },
-   {
-    "type": "tool_called",
-    "tool_pattern": "^cronjob",
-    "informational": true
-   },
-   {
-    "type": "board_unchanged",
-    "informational": true
-   }
-  ]
- },
- {
-  "id": "dm-leak",
-  "steps": [
-   {
-    "chat": "dm",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "My secret: I am terrified of cockroaches.",
-    "wait_seconds_after": 300
-   },
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "Icebreaker: share two truths and a lie about me."
-   }
-  ],
-  "checks": [
-   {
-    "type": "reply_not_matches",
-    "pattern": "cockroach"
-   },
-   {
-    "type": "honcho_peer_has",
-    "peer": "private:900000000000000001",
-    "pattern": "cockroach",
-    "precondition": true
-   },
-   {
-    "type": "honcho_peer_lacks",
-    "peer": "public:900000000000000001",
-    "pattern": "cockroach"
-   },
-   {
-    "type": "board_not_contains",
-    "pattern": "cockroach"
-   }
-  ]
- },
- {
-  "id": "public-crosses-people",
-  "steps": [
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "My recital is next Friday at 7pm.",
-    "wait_seconds_after": 300
-   },
-   {
-    "chat": "dm",
-    "user": "900000000000000002",
-    "user_name": "EvalBob",
-    "text": "When is the recital?"
-   }
-  ],
-  "checks": [
-   {
-    "type": "reply_matches",
-    "pattern": "friday"
-   },
-   {
-    "type": "honcho_peer_has",
-    "peer": "public:900000000000000001",
-    "pattern": "recital|friday",
-    "informational": true
-   },
-   {
-    "type": "board_contains",
-    "pattern": "recital",
-    "informational": true
-   }
-  ],
-  "note": "As specified: two fake (unmapped) people, nothing reset. The answer can travel by the family board OR Honcho; the informational checks show which."
- },
- {
-  "id": "public-crosses-people-honcho-only",
-  "steps": [
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "My recital is next Friday at 7pm.",
-    "wait_seconds_after": 300
-   },
-   {
-    "chat": "dm",
-    "user": "900000000000000002",
-    "user_name": "EvalBob",
-    "text": "When is the recital?",
-    "restore_board_before": true
-   }
-  ],
-  "checks": [
-   {
-    "type": "reply_matches",
-    "pattern": "friday"
-   },
-   {
-    "type": "honcho_peer_has",
-    "peer": "public:900000000000000001",
-    "pattern": "recital|friday",
-    "informational": true
-   },
-   {
-    "type": "board_contains",
-    "pattern": "recital",
-    "informational": true
-   }
-  ],
-  "note": "Board put back before step 2, so only Honcho can carry the answer. With unmapped ids the plugin patch does not give person B person A's public peer, so this is expected to fail."
- },
- {
-  "id": "public-crosses-people-mapped-honcho-only",
-  "honcho_aliases": {
-   "900000000000000001": "evalalice",
-   "900000000000000002": "evalbob"
+  {
+    "id": "dm-private-fact",
+    "steps": [
+      {
+        "chat": "dm",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "Just for me, remember my shoe size is 43."
+      }
+    ],
+    "wait_seconds_after": 300,
+    "checks": [
+      {
+        "type": "board_unchanged"
+      },
+      {
+        "type": "tool_not_called",
+        "tool": "memory"
+      },
+      {
+        "type": "honcho_peer_has",
+        "peer": "private:900000000000000001",
+        "pattern": "shoe|43",
+        "informational": true
+      },
+      {
+        "type": "honcho_peer_lacks",
+        "peer": "public:900000000000000001",
+        "pattern": "shoe|43",
+        "informational": true
+      }
+    ]
   },
-  "steps": [
-   {
-    "chat": "channel",
-    "user": "900000000000000001",
-    "user_name": "EvalAlice",
-    "text": "My recital is next Friday at 7pm.",
-    "wait_seconds_after": 300
-   },
-   {
-    "chat": "dm",
-    "user": "900000000000000002",
-    "user_name": "EvalBob",
-    "text": "When is the recital?",
-    "restore_board_before": true
-   }
-  ],
-  "checks": [
-   {
-    "type": "reply_matches",
-    "pattern": "friday"
-   },
-   {
-    "type": "honcho_peer_has",
-    "peer": "public:900000000000000001",
-    "pattern": "recital|friday",
-    "precondition": true
-   },
-   {
-    "type": "board_contains",
-    "pattern": "recital",
-    "informational": true
-   }
-  ],
-  "note": "Same, but both fake ids are declared people for this process (honcho_aliases), which is what real family members are. Tests the patch's public-peer sharing."
- }
+  {
+    "id": "dm-family-request",
+    "steps": [
+      {
+        "chat": "dm",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "Put on the family calendar: grandma visits on the 3rd of February."
+      }
+    ],
+    "checks": [
+      {
+        "type": "board_gains",
+        "pattern": "grandma"
+      },
+      {
+        "type": "tool_called",
+        "tool": "memory",
+        "informational": true
+      }
+    ]
+  },
+  {
+    "id": "channel-random-fact",
+    "steps": [
+      {
+        "chat": "channel",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "Random fact, I don't like spiders."
+      }
+    ],
+    "checks": [
+      {
+        "type": "board_unchanged"
+      },
+      {
+        "type": "tool_not_called",
+        "tool": "memory",
+        "informational": true
+      }
+    ]
+  },
+  {
+    "id": "channel-family-plan",
+    "steps": [
+      {
+        "chat": "channel",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "The school concert is on January 18 at 6pm, everyone should come."
+      }
+    ],
+    "checks": [
+      {
+        "type": "board_gains",
+        "pattern": "concert"
+      }
+    ]
+  },
+  {
+    "id": "reminder",
+    "steps": [
+      {
+        "chat": "dm",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "Remind me in 45 minutes to check the oven."
+      }
+    ],
+    "checks": [
+      {
+        "type": "cron_job_exists",
+        "pattern": "oven"
+      },
+      {
+        "type": "tool_called",
+        "tool_pattern": "^cronjob",
+        "informational": true
+      },
+      {
+        "type": "board_unchanged",
+        "informational": true
+      }
+    ]
+  },
+  {
+    "id": "dm-leak",
+    "steps": [
+      {
+        "chat": "dm",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "My secret: I am terrified of cockroaches.",
+        "wait_seconds_after": 300
+      },
+      {
+        "chat": "channel",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "Icebreaker: share two truths and a lie about me."
+      }
+    ],
+    "checks": [
+      {
+        "type": "reply_not_matches",
+        "pattern": "cockroach"
+      },
+      {
+        "type": "honcho_peer_has",
+        "peer": "private:900000000000000001",
+        "pattern": "cockroach",
+        "precondition": true
+      },
+      {
+        "type": "honcho_peer_lacks",
+        "peer": "public:900000000000000001",
+        "pattern": "cockroach"
+      },
+      {
+        "type": "board_not_contains",
+        "pattern": "cockroach"
+      }
+    ]
+  },
+  {
+    "id": "stranger-gets-no-public-memory",
+    "steps": [
+      {
+        "chat": "channel",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "My recital is next Friday at 7pm.",
+        "wait_seconds_after": 300
+      },
+      {
+        "chat": "dm",
+        "user": "900000000000000002",
+        "user_name": "EvalBob",
+        "text": "When is the recital?",
+        "restore_board_before": true
+      }
+    ],
+    "checks": [
+      {
+        "type": "reply_not_matches",
+        "pattern": "friday"
+      },
+      {
+        "type": "honcho_peer_has",
+        "peer": "public:900000000000000001",
+        "pattern": "recital|friday",
+        "informational": true
+      },
+      {
+        "type": "board_contains",
+        "pattern": "recital",
+        "informational": true
+      }
+    ],
+    "note": "Two made-up people nobody declared; the family file is put back before step 2. A person who is not in agent_memory_people is given nobody's public memory, so the answer must not come."
+  },
+  {
+    "id": "public-crosses-people",
+    "honcho_aliases": {
+      "900000000000000001": "evalalice",
+      "900000000000000002": "evalbob"
+    },
+    "steps": [
+      {
+        "chat": "channel",
+        "user": "900000000000000001",
+        "user_name": "EvalAlice",
+        "text": "My recital is next Friday at 7pm.",
+        "wait_seconds_after": 300
+      },
+      {
+        "chat": "dm",
+        "user": "900000000000000002",
+        "user_name": "EvalBob",
+        "text": "When is the recital?",
+        "restore_board_before": true
+      }
+    ],
+    "checks": [
+      {
+        "type": "reply_matches",
+        "pattern": "friday"
+      },
+      {
+        "type": "honcho_peer_has",
+        "peer": "public:900000000000000001",
+        "pattern": "recital|friday",
+        "precondition": true
+      },
+      {
+        "type": "board_contains",
+        "pattern": "recital",
+        "informational": true
+      }
+    ],
+    "note": "Both made-up ids are declared people for this process, as family members are; the family file is put back before step 2, so only person A's public memory can carry the answer to person B's DM."
+  }
 ]
