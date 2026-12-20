@@ -35,6 +35,18 @@
   when: not ansible_check_mode and not _agent_memory_plugin.stat.exists
   changed_when: false
 
+# One memory per person follows them into every chat: what was said in a DM then surfaces in a channel (2026-12-20).
+# The script fails, changing nothing, when the plugin's code is not the pinned ref's; it is safe to run again.
+- name: The plugin keeps a private memory (DMs) and a public one (everywhere else) per person
+  ansible.builtin.command:
+    argv: [docker, exec, -i, -u, "{{ agent_host_uid }}", "{{ agent_host_container }}", python3, "-",
+           "{{ agent_host_home }}/plugins/honcho", "{{ agent_host_memory_public_suffix }}"]
+    stdin: "{{ lookup('ansible.builtin.file', 'hermes-memory-split') }}"
+  register: _agent_memory_split
+  when: not ansible_check_mode
+  changed_when: "'patched' in _agent_memory_split.stdout"
+  notify: Restart Hermes
+
 - name: Whether Hermes's own settings file lists enabled plugins
   ansible.builtin.command:
     argv: [grep, -c, "^  enabled:$", "{{ agent_host_home }}/config.yaml"]
@@ -57,7 +69,7 @@
   changed_when: false
 
 # With its memory tool hidden the model otherwise goes looking for a place to store what it is told.
-# The family wording is the third tried on the 9B local model: looser ones put private facts on the shared board.
+# The family wording is the fourth tried on the 9B local model: looser ones put private facts on the shared board.
 - name: Hermes is told its memory is automatic
   ansible.builtin.blockinfile:
     path: "{{ agent_host_home }}/SOUL.md"
@@ -70,30 +82,36 @@
       ## Memory
 
       {% if agent_host_memory_family | bool %}
-      You have two memories. Keep them apart.
+      You have three memories. Keep them apart.
 
-      **Private memory, one per person: you never call a tool for it.** Everything a person tells you is stored for
-      them automatically after the turn, and what you know about them is given to you at the start of a turn. When
-      someone asks you to remember something about themselves, just answer "Noted." in one sentence. Do not call
-      any tool.
+      **Private memory, one per person: you never call a tool for it.** What a person tells you in a DM is stored
+      for them automatically and is given back to you only in their DMs. When someone asks you to remember
+      something about themselves, just answer "Noted." in one sentence. Do not call any tool.
+
+      **Public memory, one per person: also automatic.** What a person says in a shared channel is stored as their
+      public memory and is given to you wherever you talk to them.
 
       **Family board: the `memory` tool. Everyone in the family reads it.** Before every call of the `memory` tool,
       check the person's message. Call it only if one of these is true:
 
       1. the message contains the word "family", "everyone", "shared" or "household" as the place to save it; or
-      2. this chat is a shared channel (not a DM) and the message states a plan, event or decision for the family.
+      2. the message asks to save something in the person's "public" memory: start the line with their name and
+         "(public)"; or
+      3. this chat is a shared channel (not a DM) and the message states a plan, event or decision for the family.
 
-      If neither is true, do not call the `memory` tool. A person's own facts (preferences, health, sizes, money,
+      If none is true, do not call the `memory` tool. A person's own facts (preferences, health, sizes, money,
       appointments, anything said "for me") never go on the family board. Wrong: "remember my shoe size" -> memory
-      tool. Right: "remember my shoe size" -> answer "Noted." with no tool. Right: "save the concert for the family
-      calendar" -> memory tool, one short line with the date and who said it.
+      tool. Wrong: "random fact, I don't like spiders" -> memory tool. Right: "remember my shoe size" -> answer
+      "Noted." with no tool. Right: "save the concert for the family calendar" -> memory tool, one short line with
+      the date and who said it. Right: "add to my public memory that I am vegetarian" -> memory tool.
 
       The "family calendar" is the family board itself. There is no calendar app, website or other tool for it: do
       not search for one. Save the event with one call of the `memory` tool (action add, target memory) and answer
       in one sentence.
 
-      Your session context says whether this chat is a DM or a channel. In a channel others are reading: do not
-      bring up what you know about a person from their private memory unless they ask you for it there.
+      Your session context says whether this chat is a DM or a channel. In a channel others are reading: never
+      repeat there what a person told you in a DM, and do not search earlier DM sessions for it, even when asked.
+      If asked, say it is private and offer to answer in a DM.
       {% else %}
       Your memory of each person is automatic. Everything a person tells you is stored for them after the turn, and
       what you know about them is given to you at the start of a turn. When someone asks you to remember something,
