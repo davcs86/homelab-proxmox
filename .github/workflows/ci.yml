@@ -18,8 +18,6 @@ concurrency:
 
 env:
   PLATFORM_REPOSITORY: ${{ github.repository_owner }}/homelab-platform
-  # A test that imports a role's plugin must leave no .pyc in the tree: the root-access check reads every file there.
-  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   lint:
@@ -99,7 +97,8 @@ jobs:
       - name: A contained guest's probe (which checks run, the order of the causes, the line the host reads)
         run: python3 home/scripts/contained-probe-test.py && python3 home/scripts/hermes-config-guard-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
-        run: python3 home/scripts/root-access-static-test.py
+        # Earlier steps load a role's plugin and leave its .pyc in the tree; the check reads every file there.
+        run: find home -name __pycache__ -prune -exec rm -rf {} + && python3 home/scripts/root-access-static-test.py
       - name: Restart notice for guests a plan updates in place
         run: python3 home/scripts/restart-notice-test.py
       - name: Terraform on the node (tf-run.sh against fake ssh, sudo, zfs and terraform), the log guard, root-only settings
