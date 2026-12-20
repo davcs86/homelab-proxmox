@@ -13,6 +13,10 @@ pve_host_zfs_arc_max_bytes: "{{ pve_host_arc_max_mib | int * 1048576 }}"
 pve_host_zram_swap_mib: >-
   {{ (pve_host_site if pve_host_site.kind == 'standalone'
       else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first)).zram_swap_mib | default(0) }}
+# Empty: the site file states none, and the kernel's default compresses.
+pve_host_zram_swap_algorithm: >-
+  {{ (pve_host_site if pve_host_site.kind == 'standalone'
+      else (pve_host_site.members | selectattr('name', 'equalto', inventory_hostname) | first)).zram_swap_algorithm | default('') }}
 # {} when the site file states none for this node: nothing is checked.
 pve_host_memory_budget: >-
   {{ (pve_host_site if pve_host_site.kind == 'standalone'

@@ -19,10 +19,16 @@
   when: pve_host_zram_swap_mib | int > 0 and not (ansible_check_mode and _zram_package is changed)
 
 # /etc's file replaces the package's of the same name (one device, half the RAM up to 4 GiB).
-- name: One swap device of the site file's size
+- name: One swap device of the site file's size and compression
   ansible.builtin.copy:
     dest: /etc/systemd/zram-generator.conf
-    content: "# Managed by Ansible (roles/pve_host).\n[zram0]\nzram-size = {{ pve_host_zram_swap_mib }}\n"
+    content: |
+      # Managed by Ansible (roles/pve_host).
+      [zram0]
+      zram-size = {{ pve_host_zram_swap_mib }}
+      {% if pve_host_zram_swap_algorithm | trim %}
+      compression-algorithm = {{ pve_host_zram_swap_algorithm | trim }}
+      {% endif %}
     mode: "0644"
   register: _zram_conf
   when: pve_host_zram_swap_mib | int > 0
@@ -33,7 +39,7 @@
   when: pve_host_zram_swap_mib | int > 0 and (_zram_package is changed or _zram_conf is changed)
 
 # Stopping the setup unit turns its swap off first and resets the device; what was swapped out returns to RAM.
-- name: A device of another size is taken down
+- name: A device of another size or compression is taken down
   ansible.builtin.systemd_service:
     name: systemd-zram-setup@zram0.service
     state: stopped
