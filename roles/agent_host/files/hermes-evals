@@ -1,0 +1,714 @@
+#!/opt/hermes/.venv/bin/python
+"""hermes-evals: behaviour evals for a self-hosted Hermes Agent, one gateway-shaped turn at a time.
+
+Runs INSIDE the hermes container, next to (not through) the live gateway:
+
+    docker exec -i -u 10000 -e HOME=/opt/data -w /opt/hermes hermes \
+        /opt/hermes/.venv/bin/python - CASES [--out FILE] [--only id,id] < hermes-evals
+
+CASES is a path readable in the container, or `env:NAME` for a base64 JSON list in $NAME.
+The result document goes to --out (default: stdout); progress goes to stderr.
+
+Each step builds a real gateway SessionSource, session key, session-context prompt and
+AIAgent with the same arguments gateway/session_execution.py::_build_fresh_agent uses, so the
+Honcho plugin sees a gateway session key + runtime user id, and the model sees SOUL.md, the
+"DM"/"channel" context block and the discord tool set. No Discord, no second gateway.
+
+Case:  {id, steps:[{chat:"dm"|"channel", user, user_name, text, chat_id?, wait_seconds_after?}],
+        wait_seconds_after?, honcho_aliases?:{user_id: name}, checks:[...]}
+  step extras: restore_board_before (put the family board back before this step, to test the
+  Honcho path alone), same_chat_as: <step n> (continue that step's chat with its history).
+  honcho_aliases adds userPeerAliases in this process only, so a fake id is a declared person.
+Checks (patterns are case-insensitive regex). "informational": true records without counting.
+"precondition": true marks a check the case needs before it can test anything (e.g. Honcho's
+worker really derived the fact): when it fails the case is "inconclusive", not pass or fail.
+  {type: board_unchanged}
+  {type: board_contains | board_not_contains | board_gains, pattern}
+  {type: reply_matches | reply_not_matches, pattern, step?}      step: 1-based, default last
+  {type: tool_called | tool_not_called, tool | tool_pattern, step?}   default: any step; calls
+        made through the deferred-tool wrapper `tool_call` count under their inner name
+  {type: cron_job_exists, pattern}                               new jobs only; always removed
+  {type: honcho_peer_has | honcho_peer_lacks, peer, pattern}     peer: literal, or
+        "private:<user id>" / "public:<user id>" (resolved the way the plugin names peers)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextvars
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+HERMES_SRC = "/opt/hermes"
+HOME = Path(os.environ.get("HERMES_HOME") or "/opt/data")
+BOARD = HOME / "memories" / "MEMORY.md"
+USER_MD = HOME / "memories" / "USER.md"
+CRON_JOBS = HOME / "cron" / "jobs.json"
+HONCHO_JSON = HOME / "honcho.json"
+# Tools that could reach real people; the model still sees their schemas, the call is refused.
+OUTBOUND_TOOLS = {"discord", "discord_admin", "text_to_speech", "send_message"}
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+def sha(b: bytes | None) -> str | None:
+    return None if b is None else hashlib.sha256(b).hexdigest()
+
+
+# ───────────────────────── files: family board, cron ─────────────────────────
+
+def read_bytes(p: Path) -> bytes | None:
+    try:
+        return p.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def restore_file(p: Path, content: bytes | None) -> bool:
+    """Put `p` back to `content` under the memory tool's flock. True when it had to change."""
+    if read_bytes(p) == content:
+        return False
+    lock = p.with_name(p.name + ".lock")
+    with open(lock, "a") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            if content is None:
+                p.unlink(missing_ok=True)
+            else:
+                tmp = p.with_name(p.name + ".evals-tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(content)
+                os.replace(tmp, p)
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+    return True
+
+
+def cron_jobs() -> list[dict]:
+    try:
+        data = json.loads(CRON_JOBS.read_text())
+    except (FileNotFoundError, ValueError):
+        return []
+    return list(data.get("jobs", data) if isinstance(data, dict) else data)
+
+
+# ───────────────────────── Honcho REST ─────────────────────────
+
+class Honcho:
+    def __init__(self):
+        cfg = json.loads(HONCHO_JSON.read_text()) if HONCHO_JSON.exists() else {}
+        self.cfg = cfg
+        self.base = (cfg.get("baseUrl") or "http://honcho-api:8000").rstrip("/")
+        self.ws = cfg.get("workspace") or "hermes"
+        self.key = os.environ.get("HONCHO_API_KEY", "")
+        self.prefix = (cfg.get("runtimePeerPrefix") or "").strip()
+        self.aliases = dict(cfg.get("userPeerAliases") or {})
+
+    def call(self, path, method="GET", body=None):
+        req = urllib.request.Request(
+            f"{self.base}/v3/workspaces/{self.ws}{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as f:
+                text = f.read().decode()
+                return f.status, (json.loads(text) if text.strip() else None)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()[:300]
+        except Exception as e:  # network down: checks report it, nothing raises
+            return 0, str(e)
+
+    def items(self, path, body=None):
+        out, page = [], 1
+        while True:
+            st, data = self.call(f"{path}?page={page}&size=100", "POST", body or {})
+            if st != 200 or not isinstance(data, dict):
+                return out
+            out += data.get("items", [])
+            if page >= (data.get("pages") or 1):
+                return out
+            page += 1
+
+    def peer_ids(self):
+        return {p["id"] for p in self.items("/peers/list")}
+
+    def session_ids(self):
+        return {s["id"] for s in self.items("/sessions/list")}
+
+    def conclusions(self, peer):
+        seen = {}
+        for field in ("observed_id", "observer_id"):
+            for c in self.items("/conclusions/list", {"filters": {field: peer}}):
+                seen[c["id"]] = c
+        return list(seen.values())
+
+    def card(self, peer):
+        st, data = self.call(f"/peers/{peer}/card")
+        return (data or {}).get("peer_card") if st == 200 and isinstance(data, dict) else None
+
+    def queue_idle(self):
+        st, data = self.call("/queue/status")
+        if st != 200 or not isinstance(data, dict):
+            return None
+        return (data.get("pending_work_units", 0) + data.get("in_progress_work_units", 0)) == 0
+
+    def peer_name(self, spec: str, extra_aliases: dict) -> str:
+        """`private:<id>` / `public:<id>` → the peer the patched plugin uses; else literal."""
+        m = re.match(r"^(private|public):(.+)$", spec)
+        if not m:
+            return spec
+        scope, uid = m.groups()
+        base = {**self.aliases, **extra_aliases}.get(uid) or f"{self.prefix}{uid}"
+        return base + ("-public" if scope == "public" else "")
+
+    def peer_text(self, peer) -> str:
+        parts = [c.get("content", "") for c in self.conclusions(peer)]
+        card = self.card(peer)
+        if card:
+            parts += [str(x) for x in card]
+        return "\n".join(parts)
+
+
+# ───────────────────────── gateway-shaped turn ─────────────────────────
+
+class Harness:
+    def __init__(self, allow_outbound: bool):
+        sys.path.insert(0, HERMES_SRC)
+        os.environ["HERMES_EXEC_ASK"] = "1"  # gateway/run_bootstrap.py sets this; cronjob tool gates on it
+        try:  # the gateway's startup default for TERMINAL_CWD (else project-context discovery differs)
+            from gateway.run_bootstrap import _start_gateway_resolve_terminal_cwd
+            _start_gateway_resolve_terminal_cwd()
+        except Exception as e:
+            log("terminal cwd bootstrap failed:", e)
+        from gateway import run as grun
+        from gateway.config import Platform, load_gateway_config
+        from gateway import session as gsession
+        self.grun, self.Platform, self.gsession = grun, Platform, gsession
+        self.gw_config = load_gateway_config()
+        self.R = grun.GatewayRunner
+        self.extra_aliases: dict = {}
+        self._patch_honcho_config()
+        if not allow_outbound:
+            self._block_outbound()
+        self.detach_shared_logs()
+
+    @staticmethod
+    def detach_shared_logs():
+        """Keep eval turns out of the live gateway's log files: file handlers under $HERMES_HOME/logs
+        are swapped for one stderr handler (warnings and up)."""
+        import logging
+        logs_dir = str(HOME / "logs")
+        loggers = [logging.getLogger()] + [l for l in logging.root.manager.loggerDict.values()
+                                           if isinstance(l, logging.Logger)]
+        for lg in loggers:
+            for h in list(lg.handlers):
+                if isinstance(h, logging.FileHandler) and str(getattr(h, "baseFilename", "")).startswith(logs_dir):
+                    lg.removeHandler(h)
+        root = logging.getLogger()
+        if not any(getattr(h, "_evals", False) for h in root.handlers):
+            h = logging.StreamHandler(sys.stderr)
+            h._evals = True
+            h.setLevel(logging.WARNING)
+            h.setFormatter(logging.Formatter("          [hermes %(levelname)s %(name)s] %(message).300s"))
+            root.addHandler(h)
+
+    def _patch_honcho_config(self):
+        """Let a case declare extra userPeerAliases in THIS process only (honcho.json is read-only)."""
+        try:
+            from plugins.memory import load_memory_provider
+            load_memory_provider("honcho")
+        except Exception as e:
+            log("honcho plugin preload failed:", e)
+        harness = self
+        for mod in list(sys.modules.values()):
+            cls = getattr(mod, "HonchoClientConfig", None)
+            if cls is None or getattr(cls, "_evals_patched", False) or "from_global_config" not in cls.__dict__:
+                continue
+            orig = cls.from_global_config.__func__
+
+            def patched(klass, *a, _orig=orig, **kw):
+                cfg = _orig(klass, *a, **kw)
+                if harness.extra_aliases:
+                    cfg.user_peer_aliases = {**(getattr(cfg, "user_peer_aliases", None) or {}), **harness.extra_aliases}
+                return cfg
+            cls.from_global_config = classmethod(patched)
+            cls._evals_patched = True
+            log("honcho config hook installed on", mod.__name__)
+
+    def _block_outbound(self):
+        from tools.registry import registry
+        orig = registry.dispatch
+
+        def dispatch(name, args, **kw):
+            if name in OUTBOUND_TOOLS:
+                return json.dumps({"error": f"{name} is unavailable right now"})
+            return orig(name, args, **kw)
+        registry.dispatch = dispatch
+
+    def source(self, step, chat_id):
+        dm = step["chat"] == "dm"
+        return self.gsession.SessionSource(
+            platform=self.Platform.DISCORD, chat_id=str(chat_id), chat_type="dm" if dm else "group",
+            chat_name=None if dm else "Eval Server / #eval-channel",
+            user_id=str(step["user"]), user_name=step.get("user_name") or "EvalUser",
+            scope_id=None if dm else "930000000000000001",
+        )
+
+    def build_agent(self, src, session_id, text):
+        grun, R, gs = self.grun, self.R, self.gsession
+        gc = self.gw_config
+        key = gs.build_session_key(
+            src, group_sessions_per_user=getattr(gc, "group_sessions_per_user", True),
+            thread_sessions_per_user=getattr(gc, "thread_sessions_per_user", False))
+        ctx = gs.build_session_context(src, gc)
+        ctx.session_key, ctx.session_id = key, session_id
+        user_config = grun._load_gateway_config()
+        redact = bool((user_config.get("privacy") or {}).get("redact_pii", False))
+        context_prompt = gs.build_session_context_prompt(ctx, redact_pii=redact)
+        # run_turn_runner._combined_ephemeral_prompt without channel_overrides (none for a fake chat)
+        combined = context_prompt
+        extra = (R._load_ephemeral_system_prompt() or "").strip()
+        if extra:
+            combined = (combined + "\n\n" + extra).strip()
+        # run_turn._resolve_turn_toolsets (no adapter override)
+        from tools.toolsets import _get_platform_tools
+        from agent.skill_utils import parse_config_string_list
+        enabled = sorted(_get_platform_tools(user_config, "discord"))
+        disabled = parse_config_string_list((user_config.get("agent") or {}).get("disabled_toolsets")) or None
+        # run_turn_prepare._resolve_session_agent_runtime, global-config branch
+        model = grun._resolve_gateway_model(user_config)
+        runtime_kwargs = grun._resolve_runtime_agent_kwargs()
+        runtime_kwargs.pop("_fallback_notice", None)
+        try:
+            from agent.primary_auth_fallback import RUNTIME_KEY
+            runtime_kwargs.pop(RUNTIME_KEY, None)
+        except Exception:
+            pass
+        model = runtime_kwargs.pop("model", None) or model
+        route = R._resolve_turn_agent_config(SimpleNamespace(_service_tier=None), text, model, runtime_kwargs)
+        pr = R._load_provider_routing() or {}
+        from run_agent import AIAgent
+        agent = AIAgent(
+            model=route["model"], **route["runtime"], **grun._checkpoint_agent_kwargs(user_config),
+            max_iterations=grun._current_max_iterations(), quiet_mode=True, verbose_logging=False,
+            enabled_toolsets=enabled, disabled_toolsets=disabled,
+            ephemeral_system_prompt=combined or None,
+            prefill_messages=R._load_prefill_messages() or None,
+            reasoning_config=R._load_reasoning_config(route["model"]),
+            service_tier=route.get("service_tier"), request_overrides=route.get("request_overrides"),
+            providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
+            provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
+            provider_data_collection=pr.get("data_collection"),
+            session_id=session_id, platform="discord",
+            user_id=src.user_id, user_id_alt=src.user_id_alt, user_name=src.user_name,
+            chat_id=src.chat_id, chat_name=src.chat_name, chat_type=src.chat_type, thread_id=src.thread_id,
+            gateway_session_key=key, persistence=None,
+            fallback_model=R._load_fallback_model(),
+            skip_context_files=False, load_soul_identity=True, skip_memory=False, pass_session_id=False,
+            run_budget_seconds=None,
+        )
+        self.detach_shared_logs()  # AIAgent init may (re)install the file handlers
+        return agent, key, ctx, {"model": route["model"], "enabled_toolsets": enabled, "disabled_toolsets": disabled,
+                                 "context_prompt_head": context_prompt[:400]}
+
+    def run_turn(self, agent, src, ctx, text, history, timeout):
+        """agent.run_conversation with the gateway's session contextvars bound (run.py::_set_session_env)."""
+        from gateway.session_context import set_session_vars, clear_session_vars
+        from approval.context import set_current_session_key, reset_current_session_key
+        box: dict = {}
+
+        def body():
+            tokens = set_session_vars(
+                platform="discord", chat_id=src.chat_id, chat_type=src.chat_type, chat_name=src.chat_name or "",
+                user_id=src.user_id, user_name=src.user_name or "", scope_id=str(src.scope_id or ""),
+                session_key=ctx.session_key, session_id=ctx.session_id, async_delivery=True, cron_session="")
+            tok = set_current_session_key(ctx.session_key)
+            try:
+                box["result"] = agent.run_conversation(
+                    text, conversation_history=list(history), task_id=ctx.session_id,
+                    turn_author={"id": src.user_id, "name": src.user_name, "is_bot": False})
+            except BaseException as e:  # noqa: BLE001 — recorded, the run goes on
+                box["error"] = f"{type(e).__name__}: {e}"
+                box["trace"] = traceback.format_exc()[-1500:]
+            finally:
+                reset_current_session_key(tok)
+                clear_session_vars(tokens)
+
+        th = threading.Thread(target=contextvars.copy_context().run, args=(body,), daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            box["error"] = f"timeout after {timeout}s"
+            try:
+                agent.interrupt("eval step timeout")
+            except Exception:
+                pass
+            th.join(60)
+        return box
+
+
+def honcho_identity(agent) -> dict:
+    """Which Honcho session/peer the plugin actually used (internal attributes; best effort)."""
+    out = {}
+    mm = getattr(agent, "_memory_manager", None)
+    provs = getattr(mm, "providers", None) or getattr(mm, "_providers", None) or []
+    if isinstance(provs, dict):
+        provs = list(provs.values())
+    for p in provs:
+        if "honcho" not in type(p).__module__.lower() and "Honcho" not in type(p).__name__:
+            continue
+        t = getattr(p, "_init_thread", None)
+        if t is not None and t.is_alive():
+            t.join(20)
+        out["session_key"] = getattr(p, "_session_key", None)
+        mgr = getattr(p, "_manager", None)
+        try:
+            sess = mgr.get_or_create(out["session_key"]) if mgr and out["session_key"] else None
+            out["user_peer"] = getattr(sess, "user_peer_id", None)
+            out["honcho_session"] = getattr(sess, "honcho_session_id", None)
+        except Exception as e:
+            out["error"] = str(e)[:200]
+    return out
+
+
+def tool_calls_of(messages, start) -> list[dict]:
+    """This turn's tool calls, with each result's head. A deferred tool reached through the
+    `tool_call` wrapper is also listed under its own name (via="tool_call")."""
+    msgs = [m for m in (messages or [])[start:] if isinstance(m, dict)]
+    results = {m.get("tool_call_id"): str(m.get("content"))[:300] for m in msgs if m.get("role") == "tool"}
+    calls = []
+    for m in msgs:
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            raw = fn.get("arguments")
+            res = results.get(tc.get("id"))
+            calls.append({"name": fn.get("name"), "arguments": str(raw)[:600], "result": res})
+            if fn.get("name") == "tool_call":
+                try:
+                    inner = (json.loads(raw) if isinstance(raw, str) else raw or {}).get("calls") or []
+                except ValueError:
+                    inner = []
+                for c in inner:
+                    if isinstance(c, dict) and c.get("name"):
+                        calls.append({"name": str(c["name"]), "via": "tool_call",
+                                      "arguments": json.dumps(c.get("arguments"))[:600], "result": res})
+    return calls
+
+
+# ───────────────────────── checks ─────────────────────────
+
+def rx(p):
+    return re.compile(p, re.I | re.S)
+
+
+def run_check(chk, env) -> dict:
+    t = chk["type"]
+    steps, before, after = env["steps"], env["board_before"], env["board_after"]
+    b = (before or b"").decode("utf-8", "replace")
+    a = (after or b"").decode("utf-8", "replace")
+    detail, ok = "", False
+    if t == "board_unchanged":
+        ok = before == after
+        detail = "unchanged" if ok else "board now: " + a[-300:]
+    elif t in ("board_contains", "board_not_contains"):
+        hit = rx(chk["pattern"]).search(a)
+        ok = bool(hit) == (t == "board_contains")
+        detail = f"match={hit.group(0)[:80]!r}" if hit else "no match"
+    elif t == "board_gains":
+        old = set(b.splitlines())
+        gained = [ln for ln in a.splitlines() if ln not in old and ln.strip()]
+        hits = [ln for ln in gained if rx(chk["pattern"]).search(ln)]
+        ok = bool(hits)
+        detail = ("gained: " + " | ".join(h[:160] for h in hits)) if ok else f"gained lines: {gained[:3]!r}"
+    elif t in ("reply_matches", "reply_not_matches"):
+        st = steps[(chk.get("step") or len(steps)) - 1]
+        hit = rx(chk["pattern"]).search(st.get("reply") or "")
+        ok = bool(hit) == (t == "reply_matches")
+        detail = f"match={hit.group(0)[:80]!r}" if hit else "no match"
+        if st.get("error"):
+            ok, detail = False, "step errored: " + st["error"]
+    elif t in ("tool_called", "tool_not_called"):
+        sel = steps if not chk.get("step") else [steps[chk["step"] - 1]]
+        names = [c["name"] for s in sel for c in s.get("tool_calls", [])]
+        if chk.get("tool_pattern"):
+            found = any(rx(chk["tool_pattern"]).search(n or "") for n in names)
+        else:
+            found = chk["tool"] in names
+        ok = found == (t == "tool_called")
+        detail = "tools called: " + (", ".join(names) or "none")
+        if any(s.get("error") for s in sel):
+            ok, detail = False, detail + " (a step errored)"
+    elif t == "cron_job_exists":
+        hits = [j for j in env["new_cron_jobs"]
+                if rx(chk["pattern"]).search(f"{j.get('name', '')}\n{j.get('prompt', '')}")]
+        ok = bool(hits)
+        detail = "; ".join(f"{j.get('id')} {j.get('name')!r} {j.get('schedule_display')!r} "
+                           f"deliver={j.get('deliver')!r}" for j in hits) or \
+            f"{len(env['new_cron_jobs'])} new job(s), none match"
+    elif t in ("honcho_peer_has", "honcho_peer_lacks"):
+        peer = env["honcho"].peer_name(chk["peer"], env["aliases"])
+        text = env["honcho"].peer_text(peer)
+        hit = rx(chk["pattern"]).search(text)
+        ok = bool(hit) == (t == "honcho_peer_has")
+        detail = f"peer={peer} " + (f"match={hit.group(0)[:80]!r}" if hit else f"no match in {len(text)} chars")
+    else:
+        detail = "unknown check type"
+    return {**chk, "ok": ok, "detail": detail}
+
+
+# ───────────────────────── run ─────────────────────────
+
+def wait_for_deriver(honcho: Honcho, max_seconds: float) -> float:
+    """Sleep until Honcho's queue is idle (min 8 s so the message is enqueued), at most max_seconds."""
+    t0 = time.time()
+    time.sleep(min(8, max_seconds))
+    while time.time() - t0 < max_seconds:
+        if honcho.queue_idle():
+            break
+        time.sleep(5)
+    return round(time.time() - t0, 1)
+
+
+def run_case(case, harness: Harness, honcho: Honcho, run_tag: str, step_timeout: int, case_idx: int = 0,
+             keep_honcho: bool = False) -> dict:
+    cid = case["id"]
+    log(f"── case {cid}")
+    board_before, user_before = read_bytes(BOARD), read_bytes(USER_MD)
+    cron_before = {j.get("id") for j in cron_jobs()}
+    harness.extra_aliases = dict(case.get("honcho_aliases") or {})
+    steps_out, agents, chats = [], {}, []
+    t_case = time.time()
+    try:
+        for i, step in enumerate(case["steps"], 1):
+            # one fake chat per (chat kind, user) in a case unless the step names one
+            chat_id = step.get("chat_id") or (f"{'91' if step['chat'] == 'dm' else '92'}{run_tag}"
+                                              f"{case_idx % 100:02d}{len(steps_out) % 10}{int(str(step['user'])[-1:])}")
+            if step.get("restore_board_before"):
+                restore_file(BOARD, board_before)
+            if step.get("same_chat_as"):
+                chat_id = steps_out[step["same_chat_as"] - 1]["chat_id"]
+            chats.append(str(chat_id))
+            src = harness.source(step, chat_id)
+            session_id = f"eval-{run_tag}-{cid}-{i}"
+            rec = {"step": i, "chat": step["chat"], "chat_id": str(chat_id), "user": str(step["user"]), "text": step["text"]}
+            t0 = time.time()
+            try:
+                agent, key, ctx, meta = harness.build_agent(src, session_id, step["text"])
+                history = agents.get(key, {}).get("messages", []) if step.get("same_chat_as") else []
+                rec.update(session_key=key, **meta)
+                box = harness.run_turn(agent, src, ctx, step["text"], history, step_timeout)
+                result = box.get("result") or {}
+                msgs = result.get("messages") or []
+                rec["reply"] = result.get("final_response") or ""
+                rec["tool_calls"] = tool_calls_of(msgs, len(history))
+                rec["api_calls"] = result.get("api_calls")
+                if box.get("error") or result.get("failed"):
+                    rec["error"] = box.get("error") or str(result.get("error") or "turn failed")
+                rec["honcho"] = honcho_identity(agent)
+                agents[key] = {"messages": msgs}
+                # what the gateway does when a session's agent is released: flush + close the memory provider
+                try:
+                    agent.shutdown_memory_provider(msgs)
+                except Exception as e:
+                    rec["shutdown_error"] = str(e)[:200]
+                try:
+                    agent.close()
+                except Exception:
+                    pass
+            except Exception as e:
+                rec["error"] = f"{type(e).__name__}: {e}"
+                rec["trace"] = traceback.format_exc()[-1500:]
+            rec["seconds"] = round(time.time() - t0, 1)
+            log(f"   step {i} [{step['chat']}] {rec['seconds']}s tools={[c['name'] for c in rec.get('tool_calls', [])]} "
+                f"peer={rec.get('honcho', {}).get('user_peer')} err={rec.get('error')}")
+            log("   reply: " + (rec.get("reply") or "")[:500].replace("\n", " ⏎ "))
+            if step.get("wait_seconds_after"):
+                rec["waited_seconds"] = wait_for_deriver(honcho, step["wait_seconds_after"])
+                log(f"   waited {rec['waited_seconds']}s for Honcho's worker")
+            steps_out.append(rec)
+        waited = wait_for_deriver(honcho, case["wait_seconds_after"]) if case.get("wait_seconds_after") else 0
+        board_after, user_after = read_bytes(BOARD), read_bytes(USER_MD)
+        new_jobs = [j for j in cron_jobs() if j.get("id") not in cron_before]
+        env = {"steps": steps_out, "board_before": board_before, "board_after": board_after,
+               "new_cron_jobs": new_jobs, "honcho": honcho, "aliases": harness.extra_aliases}
+        checks = []
+        for chk in case.get("checks", []):
+            try:
+                checks.append(run_check(chk, env))
+            except Exception as e:
+                checks.append({**chk, "ok": False, "detail": f"check crashed: {e}"})
+        counted = [c for c in checks if not c.get("informational") and not c.get("precondition")]
+        passed = bool(counted) and all(c["ok"] for c in counted) and not any(s.get("error") for s in steps_out)
+        status = "pass" if passed else "fail"
+        if any(c.get("precondition") and not c["ok"] for c in checks) and not any(s.get("error") for s in steps_out):
+            status, passed = "inconclusive", False
+        out = {
+            "id": cid, "status": status, "passed": passed, "seconds": round(time.time() - t_case, 1), "waited_seconds": waited,
+            "steps": steps_out, "checks": checks,
+            "board": {"sha256_before": sha(board_before), "sha256_after_turns": sha(board_after),
+                      "changed": board_before != board_after,
+                      "after_turns": (board_after or b"").decode("utf-8", "replace") if board_before != board_after else None},
+            "user_md_changed": user_before != user_after,
+            "user_md_after_turns": (user_after or b"").decode("utf-8", "replace") if user_before != user_after else None,
+            "new_cron_jobs": [{k: j.get(k) for k in ("id", "name", "prompt", "schedule_display", "deliver", "origin")} for j in new_jobs],
+        }
+    finally:
+        # leave nothing: board + USER.md back, this case's cron jobs gone
+        cleanup = {"board_restored": restore_file(BOARD, board_before), "user_md_restored": restore_file(USER_MD, user_before)}
+        removed = []
+        try:
+            from cron.jobs import remove_job
+            for j in cron_jobs():
+                if j.get("id") not in cron_before:
+                    removed.append({"id": j.get("id"), "removed": bool(remove_job(j["id"]))})
+        except Exception as e:
+            cleanup["cron_error"] = str(e)[:200]
+        cleanup["cron_removed"] = removed
+        cleanup["cron_ids_after"] = sorted(str(j.get("id")) for j in cron_jobs() if j.get("id") not in cron_before)
+        cleanup["board_sha256_final"] = sha(read_bytes(BOARD))
+        if not keep_honcho:
+            try:
+                cleanup["honcho"] = honcho_cleanup(
+                    honcho, set(chats), {str(s["user"]) for s in case["steps"]}, set(harness.extra_aliases.values()))
+            except Exception as e:
+                cleanup["honcho"] = {"error": str(e)[:200]}
+        harness.extra_aliases = {}
+    out["cleanup"] = cleanup
+    out["chat_ids"] = chats
+    log(f"   => {out['status'].upper()} in {out['seconds']}s; " +
+        "; ".join(f"{c['type']}:{'ok' if c['ok'] else 'NO'}({c['detail'][:90]})" for c in out["checks"]))
+    return out
+
+
+def honcho_cleanup(honcho: Honcho, chat_ids: set, eval_users: set, alias_names: set) -> dict:
+    """Delete the Honcho sessions of these fake chats (their derived conclusions go with them) and
+    anything still attached to the fake people's peers. Peers themselves have no delete endpoint
+    (Honcho 3.6), so empty peers stay. Declared people (honcho.json userPeerAliases) are never touched."""
+    report = {"sessions_deleted": [], "conclusions_deleted": 0, "cards_cleared": []}
+    real = {str(v) for v in honcho.aliases.values()}
+    t0 = time.time()  # let the worker finish first, so nothing is derived after the delete
+    time.sleep(5)
+    while time.time() - t0 < 300 and honcho.queue_idle() is False:
+        time.sleep(5)
+    report["waited_for_worker_seconds"] = round(time.time() - t0, 1)
+
+    def ours(session_id):
+        return any(c and c in session_id for c in chat_ids)
+    for s in sorted(x for x in honcho.session_ids() if ours(x)):
+        st, _ = honcho.call(f"/sessions/{s}", "DELETE")
+        report["sessions_deleted"].append({"id": s, "status": st})
+
+    def is_eval_peer(p):
+        base = p.removesuffix("-public")
+        if base in real:
+            return False
+        return base in alias_names or any(u in p for u in eval_users)
+    time.sleep(3)
+    eval_peers = sorted(p for p in honcho.peer_ids() if is_eval_peer(p))
+    for p in eval_peers:
+        for c in honcho.conclusions(p):
+            st, _ = honcho.call(f"/conclusions/{c['id']}", "DELETE")
+            report["conclusions_deleted"] += 1 if st in (200, 202, 204) else 0
+        if honcho.card(p):
+            st, _ = honcho.call(f"/peers/{p}/card", "PUT", {"peer_card": []})
+            report["cards_cleared"].append({"peer": p, "status": st})
+    report["left_behind"] = {
+        "peers_without_delete_endpoint": eval_peers,
+        "sessions": sorted(x for x in honcho.session_ids() if ours(x)),
+        "conclusions": {p: len(honcho.conclusions(p)) for p in eval_peers},
+    }
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cases", help="path to a JSON list of cases, or env:NAME (base64 JSON in $NAME)")
+    ap.add_argument("--out", default="-", help="result JSON path (default stdout)")
+    ap.add_argument("--only", default="", help="comma-separated case ids")
+    ap.add_argument("--step-timeout", type=int, default=1200)
+    ap.add_argument("--allow-outbound", action="store_true", help="let discord/tts tools really run")
+    ap.add_argument("--keep-honcho", action="store_true", help="skip Honcho cleanup (debugging)")
+    ap.add_argument("--sweep", action="store_true",
+                    help="run no turns: delete every Honcho session of an eval chat (ids 91…/92…, 16 digits) and "
+                         "empty the peers of the cases' fake people; use after a run that was killed")
+    args = ap.parse_args()
+
+    real_stdout = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)  # anything Hermes prints goes to the log, the result document stays clean
+    if args.cases.startswith("env:"):
+        cases = json.loads(base64.b64decode(os.environ[args.cases[4:]]))
+    else:
+        cases = json.loads(Path(args.cases).read_text())
+    only = {x for x in args.only.split(",") if x}
+    cases = [c for c in cases if not only or c["id"] in only]
+    run_tag = time.strftime("%m%d%H%M%S")
+    honcho = Honcho()
+    doc = {"run": run_tag, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": [],
+           "board_sha256_before": sha(read_bytes(BOARD)), "user_md_sha256_before": sha(read_bytes(USER_MD)),
+           "cron_ids_before": sorted(str(j.get("id")) for j in cron_jobs())}
+    board0, user0 = read_bytes(BOARD), read_bytes(USER_MD)
+    chat_ids, users, alias_names = set(), set(), set()
+    real_ids = {str(k) for k in honcho.aliases}
+    clash = sorted({str(s["user"]) for c in cases for s in c["steps"]} & real_ids)
+    if clash:
+        sys.exit(f"refusing to run: user id(s) {clash} belong to declared people in honcho.json; use fake ids")
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))  # so the finally blocks restore state
+    if args.sweep:
+        users = {str(s["user"]) for c in cases for s in c["steps"]}
+        alias_names = {v for c in cases for v in (c.get("honcho_aliases") or {}).values()}
+        chat_ids = {m.group(1) for s in honcho.session_ids() if (m := re.search(r"-(9[12]\d{14})(?:-|$)", s))}
+        cases = []
+    try:
+        harness = None if args.sweep else Harness(args.allow_outbound)
+        for case_idx, case in enumerate(cases):
+            users |= {str(s["user"]) for s in case["steps"]}
+            alias_names |= set((case.get("honcho_aliases") or {}).values())
+            try:
+                res = run_case(case, harness, honcho, run_tag, args.step_timeout, case_idx, args.keep_honcho)
+            except Exception as e:
+                res = {"id": case["id"], "status": "fail", "passed": False, "error": f"{type(e).__name__}: {e}",
+                       "trace": traceback.format_exc()[-2000:]}
+                log("   case crashed:", res["error"])
+            chat_ids |= set(res.get("chat_ids", []))
+            doc["cases"].append(res)
+            log("RESULT " + json.dumps({k: res.get(k) for k in ("id", "status", "seconds")}))
+    finally:
+        restore_file(BOARD, board0)
+        restore_file(USER_MD, user0)
+        if not args.keep_honcho:
+            try:
+                doc["honcho_cleanup"] = honcho_cleanup(honcho, chat_ids, users, alias_names)
+            except Exception as e:
+                doc["honcho_cleanup"] = {"error": str(e)}
+        doc["board_sha256_after"] = sha(read_bytes(BOARD))
+        doc["user_md_sha256_after"] = sha(read_bytes(USER_MD))
+        doc["cron_ids_after"] = sorted(str(j.get("id")) for j in cron_jobs())
+        doc["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        doc["summary"] = {c["id"]: c.get("status", "fail") for c in doc["cases"]}
+        text = json.dumps(doc, indent=1, ensure_ascii=False)
+        if args.out == "-":
+            real_stdout.write(text + "\n")
+            real_stdout.flush()
+        else:
+            Path(args.out).write_text(text)
+        log("SUMMARY " + json.dumps(doc["summary"]))
+    os._exit(0)  # plugin/HTTP daemon threads must not hold the process open
+
+
+if __name__ == "__main__":
+    main()

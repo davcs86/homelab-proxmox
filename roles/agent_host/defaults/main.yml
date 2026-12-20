@@ -72,8 +72,12 @@ agent_host_memory_workspace: "{{ agent_memory_workspace | default('household') }
 agent_host_memory_ai_peer: hermes
 # Added to a person's name for the memory of what they said outside DMs (files/hermes-memory-split).
 agent_host_memory_public_suffix: "-public"
-# Its usual answer is about 230 tokens; one that ran to Honcho's 2,500 held the model for four minutes.
+# Without its thinking step the worker's answer is about 60 tokens. With it, one answer ran to Honcho's 2,500 (four
+# minutes of the model), and under a cap of 800 most were cut off and nothing was derived.
 agent_host_memory_deriver_tokens: 800
+agent_host_memory_deriver_thinking: none
+agent_host_evals_dir: /var/lib/homelab/hermes-evals
+agent_host_evals_kept: 20
 # Embeddings run on CPU beside Honcho: on the LLM guest an embedding model evicts the chat model on every turn.
 agent_host_memory_embedding_model: "{{ agent_memory_embedding_model | default('nomic-embed-text') }}"
 agent_host_memory_embedding_dimensions: "{{ agent_memory_embedding_dimensions | default(768) }}"

@@ -116,6 +116,14 @@ Hermes reaches the API on a Docker network the two share. The deriver's model ca
   peers: `<name>` for DMs and `<name>-public` for every other chat. Every chat is given the public one of every person in
   `agent_memory_people`; only a person's own DMs are given their private one. The patch fails the converge, changing nothing, when the plugin's code is not the pinned ref's: read
   the script against the new code before moving `honcho_plugin_ref`. A private Discord channel counts as a channel.
+- **Checks.** Two kinds. Exact ones run in CI (`scripts/hermes-memory-split-test.py`): which memory a chat uses and
+  is given. Behaviour ones replay prompts against the live model beside the gateway, as a fake Discord DM or channel
+  from made-up people, and judge what is left behind (the family file, scheduled jobs, Honcho's peers, the reply):
+  `systemctl start --no-block hermes-evals` on the guest, about 35 minutes of the one model slot, result and log in
+  `/var/lib/homelab/hermes-evals/<time>.json|.log`. Each case is pass, fail or inconclusive; the model decides, so
+  compare runs rather than trusting one. A run puts the family file and the jobs back as they were; Honcho cannot
+  delete a peer, so empty `unmapped-9…` and `eval…` peers stay. Cases: `files/hermes-evals-cases.json`. The runner
+  builds the agent with Hermes's internal gateway functions: reread it when `hermes_version` moves.
 - **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
   a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in
   a shared channel, never from a DM unasked. The model keeps that rule, nothing enforces it; the file is readable.
