@@ -711,7 +711,8 @@ class PlanApply(unittest.TestCase):
             with self.subTest(name=name, job=j):
                 for i in runs(steps, "root-only.sh /var/lib/homelab/root-only/site.json"):
                     self.assertIn("bash /var/lib/homelab/root-only/scripts/root-only.sh /var/lib/homelab/root-only/site.json", steps[i]["run"])
-                    for f in ("../home/scripts/compat-check.py", "../home/schemas/site.schema.json"):
+                    for f in ("../home/scripts/compat-check.py", "../home/scripts/guest-firewall.py",
+                              "../home/schemas/site.schema.json"):
                         self.assertIn(f, steps[i]["run"])
                 for i in runs(steps, "while read -r g"):
                     self.assertIn(PLAIN_GUEST, steps[i]["run"])
