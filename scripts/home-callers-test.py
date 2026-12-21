@@ -32,6 +32,8 @@ BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
+                  "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
 TREES = [{"ref": CALLER_REF, "persist-credentials": False},
          {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-home-commit' }}",
@@ -711,7 +713,8 @@ class PlanApply(unittest.TestCase):
             with self.subTest(name=name, job=j):
                 for i in runs(steps, "root-only.sh /var/lib/homelab/root-only/site.json"):
                     self.assertIn("bash /var/lib/homelab/root-only/scripts/root-only.sh /var/lib/homelab/root-only/site.json", steps[i]["run"])
-                    for f in ("../home/scripts/compat-check.py", "../home/schemas/site.schema.json"):
+                    for f in ("../home/scripts/compat-check.py", "../home/scripts/guest-firewall.py",
+                              "../home/schemas/site.schema.json"):
                         self.assertIn(f, steps[i]["run"])
                 for i in runs(steps, "while read -r g"):
                     self.assertIn(PLAIN_GUEST, steps[i]["run"])
@@ -971,6 +974,13 @@ class SharedRoles(unittest.TestCase):
         for role in used - HOME_ROLES:
             with self.subTest(role=role):
                 self.assertTrue((PLATFORM / "roles" / role / "tasks").is_dir())
+
+
+class OwnCI(unittest.TestCase):
+    """This repository's ci.yml: only a pull request's superseded run is cancelled; another commit never cancels a run on main."""
+
+    def test_only_a_pull_requests_previous_run_is_cancelled(self):
+        self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
 
 if __name__ == "__main__":

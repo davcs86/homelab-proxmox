@@ -161,7 +161,7 @@ jobs:
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
             --resources "$RUNNER_TEMP/resources.json" --addresses "$RUNNER_TEMP/addresses.json" $guests > "$RUNNER_TEMP/where.txt"
           install -d -m 0700 "$RUNNER_TEMP/root-only/scripts" "$RUNNER_TEMP/root-only/schemas"
-          cp ../home/scripts/root-only.sh ../home/scripts/compat-check.py "$RUNNER_TEMP/root-only/scripts/"
+          cp ../home/scripts/root-only.sh ../home/scripts/compat-check.py ../home/scripts/guest-firewall.py "$RUNNER_TEMP/root-only/scripts/"
           cp ../home/schemas/site.schema.json "$RUNNER_TEMP/root-only/schemas/"
           python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), sys.stdout)' \
             "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" > "$RUNNER_TEMP/root-only/site.json"
