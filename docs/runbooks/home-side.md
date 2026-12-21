@@ -16,53 +16,69 @@ The backup host is a push system of the platform's Beszel hub that no playbook c
 `beszel_agent` role installs (same paths, user, modes and unit). `<version>` and `<sha256>` are the platform's
 `beszel_agent_version` and `beszel_agent_sha256` (`versions.yml`) and must equal the pin the instance runs (`compat.yml`'s
 `ci_platform`); as of this writing `0.21.2` and `0359a4c3b9d800ba865b2be4081c7f0df8ba29a8c5c0ac76e72f490f28496909`. The
-instance's own values: `<domain>`, `<edge tailnet IPv4>` (the edge's tailnet address) and `<hub public key>`
+instance's own values: `<monitor_private_hostname>`, `<edge tailnet IPv4>` (the edge's tailnet address) and `<hub public key>`
 (`beszel_hub_public_key` of the instance inventory). The hub's system `backup` exists once the platform's deploy has run with
-it in `beszel_systems`.
+it in `beszel_systems`. Run steps 2 to 5 as root on the backup host; each block stands alone.
 
-**1. Decrypt the pair on the operator machine.** `beszel_token_backup` and `beszel_fingerprint_backup` live in
-`<instance>/secrets/home.sops.yaml` (a push system with no `site` that is not the edge). Never put them on a command line,
-into shell history or into a world-readable file:
+**1. Decrypt the pair on the operator machine** and copy it into a root-only directory on the host. `beszel_token_backup` and
+`beszel_fingerprint_backup` live in `<instance>/secrets/home.sops.yaml` (a push system with no `site` that is not the edge).
+Never put them on a command line, into shell history or into a world-readable file. The subshell keeps your shell's umask and
+the temporary directory is outside any repository:
 
 ```sh
-umask 077
-sops decrypt --extract '["beszel_token_backup"]' <instance>/secrets/home.sops.yaml > token
-sops decrypt --extract '["beszel_fingerprint_backup"]' <instance>/secrets/home.sops.yaml > fingerprint
-scp token fingerprint backup:/tmp/    # tailnet name of the host; both files are 0600
-shred -u token fingerprint
+(
+  set -e
+  umask 077
+  t=$(mktemp -d)
+  sops decrypt --extract '["beszel_token_backup"]' <instance>/secrets/home.sops.yaml > "$t/token"
+  sops decrypt --extract '["beszel_fingerprint_backup"]' <instance>/secrets/home.sops.yaml > "$t/fingerprint"
+  ssh root@backup 'install -d -m 0700 /root/beszel-in'    # tailnet name of the host
+  scp "$t/token" "$t/fingerprint" root@backup:/root/beszel-in/ && shred -u "$t/token" "$t/fingerprint"
+  rmdir "$t"
+)
 ```
 
-**2. On the backup host, as root: download and verify the pinned agent.**
+**2. User and directories.**
 
 ```sh
-v=<version>
-cd "$(mktemp -d)"
-curl -fsSLO https://github.com/henrygd/beszel/releases/download/v$v/beszel-agent_linux_amd64.tar.gz
-echo "<sha256>  beszel-agent_linux_amd64.tar.gz" | sha256sum -c -    # must print: OK
-```
-
-Stop on anything but `OK`.
-
-**3. Install the user, directories and binary.**
-
-```sh
-useradd --system --shell /usr/sbin/nologin --no-create-home beszel
-install -d -m 0755 -o root /etc/beszel-agent /usr/local/lib/beszel-agent /usr/local/lib/beszel-agent/$v
+id beszel >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --no-create-home beszel
+install -d -m 0755 -o root /etc/beszel-agent /usr/local/lib/beszel-agent
 install -d -m 0755 -o beszel /var/lib/beszel-agent
-tar -xzf beszel-agent_linux_amd64.tar.gz -C /usr/local/lib/beszel-agent/$v --owner=root --group=root beszel-agent
-ln -sfn /usr/local/lib/beszel-agent/$v/beszel-agent /usr/local/bin/beszel-agent
 ```
 
 If the host runs Docker and should report containers, also `usermod -aG docker beszel` (the role does this when the group exists).
 
-**4. Install the secrets (0400, owner `beszel`).** The files from step 1 are in `/tmp`:
+**3. Download, verify and install the pinned binary.** It stops at the first failure, in particular a checksum mismatch
+installs nothing, and it removes its download directory:
 
 ```sh
-install -m 0400 -o beszel /tmp/token /etc/beszel-agent/token
-install -m 0400 -o beszel /tmp/fingerprint /var/lib/beszel-agent/fingerprint
-shred -u /tmp/token /tmp/fingerprint
-( umask 077; printf '%s\n' '<hub public key>' > /tmp/key )
-install -m 0400 -o beszel /tmp/key /etc/beszel-agent/key; rm /tmp/key
+(
+  set -e
+  v=<version>
+  d=$(mktemp -d)
+  trap 'rm -rf "$d"' EXIT
+  cd "$d"
+  curl -fsSLO "https://github.com/henrygd/beszel/releases/download/v$v/beszel-agent_linux_amd64.tar.gz"
+  echo "<sha256>  beszel-agent_linux_amd64.tar.gz" | sha256sum -c -
+  install -d -m 0755 -o root "/usr/local/lib/beszel-agent/$v"
+  tar -xzf beszel-agent_linux_amd64.tar.gz -C "/usr/local/lib/beszel-agent/$v" --owner=root --group=root beszel-agent
+  ln -sfn "/usr/local/lib/beszel-agent/$v/beszel-agent" /usr/local/bin/beszel-agent
+)
+```
+
+**4. Install the secrets (0400, owner `beszel`)** from `/root/beszel-in`, then remove it:
+
+```sh
+(
+  set -e
+  umask 077
+  install -m 0400 -o beszel /root/beszel-in/token /etc/beszel-agent/token
+  install -m 0400 -o beszel /root/beszel-in/fingerprint /var/lib/beszel-agent/fingerprint
+  printf '%s\n' '<hub public key>' > /root/beszel-in/key
+  install -m 0400 -o beszel /root/beszel-in/key /etc/beszel-agent/key
+  shred -u /root/beszel-in/token /root/beszel-in/fingerprint /root/beszel-in/key
+  rmdir /root/beszel-in
+)
 ```
 
 **5. Environment, unit and name resolution.**
@@ -71,7 +87,7 @@ install -m 0400 -o beszel /tmp/key /etc/beszel-agent/key; rm /tmp/key
 cat > /etc/beszel-agent/env <<'EOF'
 KEY_FILE=/etc/beszel-agent/key
 DATA_DIR=/var/lib/beszel-agent
-HUB_URL=https://monitor.private.<domain>
+HUB_URL=https://<monitor_private_hostname>
 DISABLE_SSH=true
 TOKEN_FILE=/etc/beszel-agent/token
 EOF
@@ -109,9 +125,13 @@ WantedBy=multi-user.target
 EOF
 chmod 0644 /etc/systemd/system/beszel-agent.service
 
-grep -q ' monitor.private.<domain>$' /etc/hosts || echo '<edge tailnet IPv4> monitor.private.<domain>' >> /etc/hosts
+sed -Ei '/^\S+\s+<monitor_private_hostname_escaped>(\s|$)/d' /etc/hosts
+echo '<edge tailnet IPv4> <monitor_private_hostname>' >> /etc/hosts
 systemctl daemon-reload && systemctl enable --now beszel-agent
 ```
+
+In the `sed` pattern write `<monitor_private_hostname_escaped>` as the hostname with each `.` written `\.`. The two `/etc/hosts`
+lines replace any earlier line for that name, as the role does; run them again if the edge's tailnet address changes.
 
 **6. Verify.** `systemctl is-active beszel-agent` prints `active`, and `journalctl -u beszel-agent -n 30` shows the agent
 starting with no error lines (`Restart=on-failure` retries every 5 s while the hub is unreachable). In the hub, system
@@ -121,6 +141,6 @@ is wrong.
 **Rules.** Never run `beszel-agent update` and install no update timer or cron: the pin is the platform's. A rebuilt host
 repeats these steps with the same pair; the hub accepts it under the old system because the fingerprint is pinned.
 
-**Upgrade (manual).** When the instance's platform pin moves, repeat step 2 and the binary lines of step 3 (a new
-`/usr/local/lib/beszel-agent/<version>/` directory, `install -d`, `tar`, `ln -sfn`) with the new `<version>` and `<sha256>`,
+**Upgrade (manual).** When the instance's platform pin moves, repeat step 3 (download, verify, new
+`/usr/local/lib/beszel-agent/<version>/` directory, `ln -sfn`) with the new `<version>` and `<sha256>`,
 then `systemctl restart beszel-agent`. Keep the old version directory until the agent is up, then remove it.
