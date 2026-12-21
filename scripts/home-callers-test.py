@@ -982,6 +982,14 @@ class OwnCI(unittest.TestCase):
     def test_only_a_pull_requests_previous_run_is_cancelled(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
+    def test_every_job_that_runs_steps_has_a_timeout(self):
+        """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
+        for f in sorted(WF.glob("*.yml")):
+            for name, j in workflow(f.name)["jobs"].items():
+                if "uses" not in j:
+                    with self.subTest(workflow=f.name, job=name):
+                        self.assertIsInstance(j.get("timeout-minutes"), int)
+
 
 if __name__ == "__main__":
     unittest.main()

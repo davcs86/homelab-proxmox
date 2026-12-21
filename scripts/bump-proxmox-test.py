@@ -165,8 +165,9 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 a = sys.argv[1:]
 data = json.loads(os.environ["FAKE_DATA"])
-if a[:1] == ["api"] and a[1].endswith("/releases?per_page=100"):
-    print(json.dumps(data["releases"][a[1].split("/")[1] + "/" + a[1].split("/")[2]]))
+if a[:1] == ["api"] and "/releases?per_page=100&page=" in a[1]:
+    n = int(a[1].rsplit("=", 1)[1])
+    print(json.dumps(data["releases"][a[1].split("/")[1] + "/" + a[1].split("/")[2]][(n - 1) * 100:n * 100]))
 elif a[:1] == ["api"] and "/contents/compat.yml?ref=" in a[1]:
     print(json.dumps({"encoding": "base64", "content": base64.b64encode(data["compat"].encode()).decode()}))
 elif a[:1] == ["api"] and "/commits/" in a[1]:
@@ -258,6 +259,14 @@ class Run(unittest.TestCase):
             with self.subTest(home=home):
                 r = self.run_bump(home=home)
                 self.assert_nothing_proposed(r, "no homelab-proxmox release is 14 days old yet")
+
+    def test_a_release_past_the_first_hundred_is_still_found(self):
+        now = int(time.time())
+        r = self.run_bump(home=[release(f"v0.3.{i}", 1, now) for i in range(100)] + [release("v0.2.0", 20, now), release("v0.1.0", 60, now)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("pr", "create")), 1, r.stdout)
+        self.assertEqual([c[1] for c in self.calls("api") if "/releases?" in c[1]],
+                         [f"repos/{HOME}/releases?per_page=100&page={n}" for n in (1, 2)])
 
     def test_compatible_moves_the_home_callers_only(self):
         r = self.run_bump(prs={"bump/platform": [red("v0.4.0")]})

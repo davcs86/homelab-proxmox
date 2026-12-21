@@ -35,7 +35,8 @@ and `examples/instance-home`. Human overview and the three-tree layout: `README.
 From a workspace holding this repository as `home/` and the platform at `ci_platform_sha` as `platform/` (the CI layout):
 `python3 home/scripts/<name>-test.py`, `home/scripts/app-deploy-test.sh`; in `home/`: `yamllint -s .`,
 `ANSIBLE_ROLES_PATH=roles:../platform/roles ANSIBLE_COLLECTIONS_PATH=../platform/collections ansible-lint`,
-`shellcheck scripts/*.sh templates/app-deploy/*.sh`. The platform's suites on the example: `.github/workflows/ci.yml`.
+`shellcheck scripts/*.sh templates/app-deploy/*.sh roles/pve_host/files/pve-heartbeat`. The platform's suites on the
+example: `.github/workflows/ci.yml`.
 
 ## Context Guide
 

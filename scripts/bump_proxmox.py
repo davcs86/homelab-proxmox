@@ -119,6 +119,19 @@ def _gh_json(*args):
         raise BumpError(f"gh {' '.join(args[:2])} did not answer JSON") from None
 
 
+def _releases(repository):
+    """Every release, page by page: with over 100 younger than the cooldown, the one to pin is not on the first page."""
+    found, page = [], 1
+    while True:
+        batch = _gh_json("api", f"repos/{repository}/releases?per_page=100&page={page}")
+        if not isinstance(batch, list):
+            return found
+        found += batch
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
 def _git(root, what, *args):
     r = subprocess.run(["git", "-C", str(root), *args], env=dict(os.environ), capture_output=True, text=True, check=False)
     if r.returncode:  # never the arguments: a push carries the token (main masks it in stderr too)
@@ -168,9 +181,8 @@ def run(workflows, now):
         raise BumpError("the callers fail check-instance: " + "; ".join(problems))
     _, prepo, _, ptag_now = pin
 
-    releases = _gh_json("api", f"repos/{home}/releases?per_page=100")
     try:
-        tag = bp.pick(releases if isinstance(releases, list) else [], now)
+        tag = bp.pick(_releases(home), now)
     except BumpError:
         _say(f"Nothing proposed: no {home.split('/')[1]} release is {bp.COOLDOWN_DAYS} days old yet.")
         return 0
@@ -193,7 +205,7 @@ def run(workflows, now):
     platform = None
     if not inside:
         try:
-            ptag = pick_platform(_gh_json("api", f"repos/{prepo}/releases?per_page=100"), now, spec, ptag_now)
+            ptag = pick_platform(_releases(prepo), now, spec, ptag_now)
         except BumpError as e:
             _say(f"{home} {tag} needs the platform inside {spec}, not {ptag_now}, and waits: {e}; nothing proposed.")
             return 0

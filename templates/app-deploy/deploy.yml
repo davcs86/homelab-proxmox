@@ -37,6 +37,8 @@ jobs:
       image: ${{ steps.push.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and push; the deploy uses the digest, never a tag
         id: push
         env:
@@ -65,6 +67,8 @@ jobs:
       IMAGE: ${{ needs.build.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Choose the secret source (1Password when its token is usable, else GitHub secrets)
         id: src
@@ -178,13 +182,14 @@ jobs:
         env:
           APP_ENV: ${{ steps.op.outputs.APP_ENV || secrets.APP_ENV }}
           GHCR_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ inputs.environment || 'staging' }}
         run: |
           rel="${GITHUB_SHA::12}-${GITHUB_RUN_ID}"
           gate() { ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias="$DEPLOY_HOST" "app@$VM_IP" "$@"; }
           gate put "$rel" compose.yml <compose.yml
           { printf 'APP_IMAGE=%s\n' "$IMAGE"; printf '%s\n' "$APP_ENV"; } | gate put "$rel" .env
           printf '%s\n' "$GHCR_TOKEN" | gate deploy "$rel" "$GITHUB_ACTOR"
-          { echo "### Deployed ${{ inputs.environment || 'staging' }}"; echo; echo "- release \`$rel\`"; echo "- image \`$IMAGE\`"; } >>"$GITHUB_STEP_SUMMARY"
+          { echo "### Deployed $ENVIRONMENT"; echo; echo "- release \`$rel\`"; echo "- image \`$IMAGE\`"; } >>"$GITHUB_STEP_SUMMARY"
           gate status
 
       - name: Leave the tailnet
