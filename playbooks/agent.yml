@@ -31,6 +31,12 @@
       ansible.builtin.import_role:
         name: docker
 
+    - name: Beszel agent (pull, on the tailnet address; the docker group exists now)
+      ansible.builtin.import_role:
+        name: beszel_agent
+      vars:
+        beszel_agent_listen_address: "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"
+
     - name: Hermes Agent
       ansible.builtin.import_role:
         name: agent_host
