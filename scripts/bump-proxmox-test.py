@@ -406,8 +406,9 @@ class Workflow(unittest.TestCase):
 
     def test_three_trees_and_inputs_reach_shells_only_through_env(self):
         steps = self.job["steps"]
-        checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-        self.assertEqual([steps[i]["uses"] for i in (0, 1, 3)], [checkout] * 3)
+        checkouts = [steps[i]["uses"] for i in (0, 1, 3)]
+        self.assertEqual(len(set(checkouts)), 1, checkouts)
+        self.assertRegex(checkouts[0], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertEqual(steps[1]["with"], {"repository": "${{ job.workflow_repository || github.repository }}",
                                             "ref": "${{ job.workflow_sha || 'unresolved-home-commit' }}", "path": "home",
                                             "persist-credentials": False})
