@@ -18,23 +18,24 @@ The backup host is a push system of the platform's Beszel hub that no playbook c
 `ci_platform`); as of this writing `0.21.2` and `0359a4c3b9d800ba865b2be4081c7f0df8ba29a8c5c0ac76e72f490f28496909`. The
 instance's own values: `<monitor_private_hostname>`, `<edge tailnet IPv4>` (the edge's tailnet address) and `<hub public key>`
 (`beszel_hub_public_key` of the instance inventory). The hub's system `backup` exists once the platform's deploy has run with
-it in `beszel_systems`. Run steps 2 to 5 as root on the backup host; each block stands alone.
+it in `beszel_systems`. Run the steps in order; steps 2 to 5 as root (sudo) on the backup host, in a shell with `bash`.
 
-**1. Decrypt the pair on the operator machine** and copy it into a root-only directory on the host. `beszel_token_backup` and
-`beszel_fingerprint_backup` live in `<instance>/secrets/home.sops.yaml` (a push system with no `site` that is not the edge).
-Never put them on a command line, into shell history or into a world-readable file. The subshell keeps your shell's umask and
-the temporary directory is outside any repository:
+**1. Decrypt the pair on the operator machine** and copy it into a private directory in your home on the host.
+`beszel_token_backup` and `beszel_fingerprint_backup` live in `<instance>/secrets/home.sops.yaml` (a push system with no `site`
+that is not the edge). Never put them on a command line, into shell history or into a world-readable file. The `umask` change
+stays inside the subshell, the temporary directory is outside any repository, and the trap removes the plaintext whatever
+fails. `<operator>` is your login on the host:
 
 ```sh
 (
   set -e
   umask 077
   t=$(mktemp -d)
+  trap 'shred -u "$t"/* 2>/dev/null; rmdir "$t" 2>/dev/null' EXIT
   sops decrypt --extract '["beszel_token_backup"]' <instance>/secrets/home.sops.yaml > "$t/token"
   sops decrypt --extract '["beszel_fingerprint_backup"]' <instance>/secrets/home.sops.yaml > "$t/fingerprint"
-  ssh root@backup 'install -d -m 0700 /root/beszel-in'    # tailnet name of the host
-  scp "$t/token" "$t/fingerprint" root@backup:/root/beszel-in/ && shred -u "$t/token" "$t/fingerprint"
-  rmdir "$t"
+  ssh <operator>@backup 'install -d -m 0700 ~/beszel-in'    # tailnet name of the host
+  scp "$t/token" "$t/fingerprint" <operator>@backup:beszel-in/
 )
 ```
 
@@ -66,18 +67,17 @@ installs nothing, and it removes its download directory:
 )
 ```
 
-**4. Install the secrets (0400, owner `beszel`)** from `/root/beszel-in`, then remove it:
+**4. Install the secrets (0400, owner `beszel`)** from `/home/<operator>/beszel-in`, then remove it:
 
 ```sh
 (
   set -e
-  umask 077
-  install -m 0400 -o beszel /root/beszel-in/token /etc/beszel-agent/token
-  install -m 0400 -o beszel /root/beszel-in/fingerprint /var/lib/beszel-agent/fingerprint
-  printf '%s\n' '<hub public key>' > /root/beszel-in/key
-  install -m 0400 -o beszel /root/beszel-in/key /etc/beszel-agent/key
-  shred -u /root/beszel-in/token /root/beszel-in/fingerprint /root/beszel-in/key
-  rmdir /root/beszel-in
+  d=/home/<operator>/beszel-in
+  install -m 0400 -o beszel "$d/token" /etc/beszel-agent/token
+  install -m 0400 -o beszel "$d/fingerprint" /var/lib/beszel-agent/fingerprint
+  printf '%s\n' '<hub public key>' | install -m 0400 -o beszel /dev/stdin /etc/beszel-agent/key
+  shred -u "$d/token" "$d/fingerprint"
+  rmdir "$d"
 )
 ```
 
@@ -125,13 +125,14 @@ WantedBy=multi-user.target
 EOF
 chmod 0644 /etc/systemd/system/beszel-agent.service
 
-sed -Ei '/^\S+\s+<monitor_private_hostname_escaped>(\s|$)/d' /etc/hosts
-echo '<edge tailnet IPv4> <monitor_private_hostname>' >> /etc/hosts
-systemctl daemon-reload && systemctl enable --now beszel-agent
+h=<monitor_private_hostname>
+sed -Ei "/^\S+\s+${h//./\\.}(\s|$)/d" /etc/hosts
+echo "<edge tailnet IPv4> $h" >> /etc/hosts
+systemctl daemon-reload && systemctl enable --now beszel-agent && systemctl restart beszel-agent
 ```
 
-In the `sed` pattern write `<monitor_private_hostname_escaped>` as the hostname with each `.` written `\.`. The two `/etc/hosts`
-lines replace any earlier line for that name, as the role does; run them again if the edge's tailnet address changes.
+The `${h//./\\.}` form needs bash. The two `/etc/hosts` lines replace any earlier line for that name, as the role does; run
+this block again if the edge's tailnet address, the env or the unit changes (the restart applies it).
 
 **6. Verify.** `systemctl is-active beszel-agent` prints `active`, and `journalctl -u beszel-agent -n 30` shows the agent
 starting with no error lines (`Restart=on-failure` retries every 5 s while the hub is unreachable). In the hub, system
