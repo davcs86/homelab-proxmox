@@ -46,9 +46,9 @@ jobs:
   run:
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
-    # proxmox-<site> queues with the site's other jobs; production does not queue.
+    # proxmox-<site> queues with the site's other jobs; production queues per host, under a name no caller's own group can have.
     concurrency:
-      group: ${{ inputs.environment == 'production' && format('home-agent-host-{0}-{1}', github.run_id, github.run_attempt) || inputs.environment }}
+      group: ${{ inputs.environment == 'production' && format('home-host/{0}', inputs.host) || inputs.environment }}
       cancel-in-progress: false
     timeout-minutes: 30
     defaults:

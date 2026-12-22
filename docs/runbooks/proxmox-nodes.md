@@ -37,7 +37,8 @@ for its **proxmox-host** caller, and so on).
   on the Terraform host next to the state, and the summary ends with "To apply this plan" and its SHA-256. Read the
   plan. The second run, with the same inputs and that SHA-256 in `plan_sha256`, applies exactly that file and nothing
   else. It refuses a plan no run admitted, a plan with another hash, and a plan made at another commit of the config
-  repository; a later plan replaces the saved one, and Terraform itself refuses a plan once the state has moved. A
+  repository; a later plan replaces the saved one, and Terraform itself refuses a plan once the state has moved. The
+  first run's plan refuses a state that is not the one its own retire left (another run changed it in between): run it again. A
   caller that runs it for one guest (`target_guest`, as add-guest does) is two runs the same way.
 - **proxmox-host `converge` and proxmox-upgrade** run only with the site's name typed in `confirm`; a first job with no
   environment and no secret checks it. `mode: check` needs none.

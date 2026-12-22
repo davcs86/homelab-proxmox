@@ -55,6 +55,8 @@ jobs:
       group: proxmox-${{ inputs.site }}
       cancel-in-progress: false
     timeout-minutes: 60
+    outputs:
+      state: ${{ steps.retire.outputs.state }}
     defaults:
       run:
         working-directory: platform
@@ -153,12 +155,15 @@ jobs:
             ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
               "homelab@$ip" sudo bash -s save < ../home/scripts/root-fingerprint.sh
           done
-      - name: Retire (Terraform forgets each retired guest still in its state; the guest keeps running)
+      - name: Retire (Terraform forgets each retired guest still in its state; the guest keeps running), and the state it leaves
+        id: retire
         env:
           SITE: ${{ inputs.site }}
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-retire
-        run: bash ../home/scripts/tf-run.sh "$SITE" retire < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+        run: |
+          bash ../home/scripts/tf-run.sh "$SITE" retire < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+          echo "state=$(cat "$TF_RUN_OUT/state.sha256")" >> "$GITHUB_OUTPUT"
       - name: Root-access fingerprint after (even when Terraform failed); a difference is latched on the host and fails the run
         if: always() && steps.before.outcome == 'success'
         env:
@@ -297,11 +302,15 @@ jobs:
         env:
           SITE: ${{ inputs.site }}
           TARGET: ${{ inputs.target_guest }}
+          RETIRE: ${{ needs.retire.result }}
+          SINCE: ${{ needs.retire.outputs.state }}
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-plan
         run: |
           target=(); [ -z "$TARGET" ] || target=(--target "$TARGET")
-          bash ../home/scripts/tf-run.sh "$SITE" plan "${target[@]}" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+          # Another run may have held the site's queue between this run's retire and here: the plan is of the state retire left.
+          since=(); [ "$RETIRE" != success ] || since=(--since "$SINCE")
+          bash ../home/scripts/tf-run.sh "$SITE" plan "${target[@]}" "${since[@]}" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
           echo "sha256=$(cat "$TF_RUN_OUT/plan.sha256")" >> "$GITHUB_OUTPUT"
       - name: Guests the plan updates in place, and whether each restarts
         run: python3 ../home/scripts/restart-notice.py "$RUNNER_TEMP/tf-plan/plan.json" > "$RUNNER_TEMP/restart-notice.md"

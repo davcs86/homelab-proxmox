@@ -32,6 +32,7 @@ BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 DRIFT_WF = "platform-drift.yml"
+HOST_GROUP = "home-host/"  # a production host's concurrency group, before the host's name
 FIRST_JOBS = ("confirm", "inputs")  # no environment, no secret: what the job after them needs
 SETUP = "./platform/.github/actions/setup"  # the platform's controller setup; its `requirements` input defaults to deploy
 def checkout_pin():
@@ -269,11 +270,10 @@ class Trees(unittest.TestCase):
                 self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
                 self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
                 self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
-                if name in HOME:  # a proxmox-<site> run queues with the site's jobs; a production run with nothing
-                    title = name.removesuffix(".yml")
-                    self.assertEqual(j["concurrency"], {"group": "${{ inputs.environment == 'production' && format('" + title +
-                                                        "-{0}-{1}', github.run_id, github.run_attempt) || inputs.environment }}",
-                                                        "cancel-in-progress": False})
+                if name in HOME:  # a proxmox-<site> run queues with the site's jobs; a production run with its host's
+                    host = "inputs.host || 'database'" if name == "home-db-host.yml" else "inputs.host"  # db-host's may be empty
+                    self.assertEqual(j["concurrency"], {"group": "${{ inputs.environment == 'production' && format('" + HOST_GROUP +
+                                                        "{0}', " + host + ") || inputs.environment }}", "cancel-in-progress": False})
                 local = [s["uses"] for s in j["steps"] if str(s.get("uses", "")).startswith("./")]
                 self.assertEqual(local, ["./platform/.github/actions/setup"])
                 guard = j["steps"][2]
@@ -284,6 +284,24 @@ class Trees(unittest.TestCase):
                 text = (WF / name).read_text()
                 for banned in ("GITHUB_WORKSPACE", "github.workspace", "github.workflow_sha", "inputs.home_ref"):
                     self.assertNotIn(banned, text)
+
+    def test_a_production_hosts_group_is_no_callers_workflow_level_group(self):
+        """One group at a caller's workflow level and on the job it calls deadlocks the run. A caller's group is its file's
+        name, with a host's after it: neither holds a `/`, so no caller's group is a host's group here."""
+        self.assertIn("/", HOST_GROUP)
+        for name in HOME:
+            with self.subTest(name=name):
+                self.assertNotRegex(name.removesuffix(".yml"), r"[^a-z-]")
+                s = step(name, BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS)
+                environment, site = ("proxmox-example", "example") if name == BACKUP_WF else ("production", "")
+                for host, rc in (("db", 0), ("home-host/db", 1), ("a/b", 1), ("/", 1)):
+                    with tempfile.TemporaryDirectory() as d:
+                        Path(d, "inst/nodes").mkdir(parents=True)
+                        Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+                        r = subprocess.run(argv(name, s), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                            {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}))
+                    self.assertEqual(r.returncode, rc, host + r.stdout + r.stderr)
+                self.assertEqual((WF / name).read_text().count("concurrency:"), 1)
 
     def test_the_play_is_the_home_trees(self):
         for name, (play, address) in HOME.items():
@@ -652,6 +670,40 @@ class PlanApply(unittest.TestCase):
                     {"SITE": "example", "TARGET": "", "FIRST_CONTACT": "false", "PLAN": typed, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}))
                 self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                 self.assertEqual("plan_sha256 is not a plan's SHA-256; nothing ran." in r.stdout, rc != 0)
+
+    def test_plan_refuses_a_state_that_is_not_the_one_this_runs_retire_left(self):
+        """retire and plan are two jobs in the site's queue, so another run can take it between them: retire's output is
+        the checksum of the state it left, and the plan after it passes that to tf-run.sh, which refuses any other state."""
+        jobs = workflow(APPLY_WF)["jobs"]
+        self.assertEqual(jobs["retire"]["outputs"], {"state": "${{ steps.retire.outputs.state }}"})
+        (retire,) = [s for s in jobs["retire"]["steps"] if s.get("id") == "retire"]
+        self.assertEqual(retire["run"].splitlines(), [f'bash {TF_RUN} "$SITE" retire < /dev/null {JOB_LOG}',
+                                                      'echo "state=$(cat "$TF_RUN_OUT/state.sha256")" >> "$GITHUB_OUTPUT"'])
+        plan_ = next(s for s in jobs["plan"]["steps"] if s.get("id") == "plan")
+        self.assertEqual({k: plan_["env"][k] for k in ("RETIRE", "SINCE")},
+                         {"RETIRE": "${{ needs.retire.result }}", "SINCE": "${{ needs.retire.outputs.state }}"})
+        self.assertNotIn("--since", (WF / PLAN_WF).read_text(), "the preview follows no retire")
+        left = "ab" * 32
+        for retired, since, target, rc, args in (("success", left, "", 0, f"example plan --since {left}"), ("skipped", "", "db", 0, "example plan --target db"),
+                                                 ("success", "", "", 2, None), ("success", "none", "", 0, "example plan --since none")):
+            with self.subTest(retire=retired, since=since), tempfile.TemporaryDirectory() as d:
+                for sub in ("platform", "home/scripts", "tmp/tf-plan", "inst/nodes"):
+                    Path(d, sub).mkdir(parents=True)
+                shutil.copy(EXAMPLE_SITE, Path(d, "inst/nodes/example.yml"))
+                shutil.copy(ROOT / "scripts/tf-run.sh", Path(d, "home/scripts/tf-run.sh"))
+                Path(d, "home/terraform").symlink_to(ROOT / "terraform")
+                Path(d, "ssh").write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$D/ssh.args"\ncat > /dev/null\n')
+                Path(d, "ssh").chmod(0o755)
+                Path(d, "tmp/addresses.json").write_text('{"pve": "100.64.0.1"}')
+                r = subprocess.run(argv(APPLY_WF, plan_, "plan"), cwd=Path(d, "platform"), capture_output=True, text=True, check=False,
+                                   env=child_env({"PATH": f"{d}:{caller_path()}", "D": d, "SITE": "example", "TARGET": target, "RETIRE": retired,
+                                                  "SINCE": since, "RUNNER_TEMP": str(Path(d, "tmp")), "PLATFORM_INSTANCE_DIR": "../inst",
+                                                  "TF_RUN_ADDRESSES": str(Path(d, "tmp/addresses.json")), "TF_RUN_OUT": str(Path(d, "tmp/tf-plan")),
+                                                  "GITHUB_OUTPUT": str(Path(d, "tmp/output"))}))
+                # The fake ssh returns nothing, so tf-run.sh ends with "no result" (1) once it has sent the command.
+                self.assertEqual(r.returncode, 1 if args else rc, r.stdout + r.stderr + Path(d, "tmp/job.log").read_text())
+                sent = Path(d, "ssh.args").read_text().strip() if Path(d, "ssh.args").exists() else None
+                self.assertEqual(sent and sent.split(" tf-run ")[1].replace("proxmox_virtual_environment_container guest", "").strip(), args)
 
     def test_each_job_in_the_nodes_environment_and_queue_with_three_trees(self):
         for name, j, steps in terraform_jobs():

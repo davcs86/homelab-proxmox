@@ -46,6 +46,12 @@ into the new guest from its node (user `deploy`, the tailnet join with the key o
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 
+One run at a time per host: a `production` run's job is in the concurrency group `home-host/<host>` (`home-db-host.yml`
+without `host`: `home-host/database`, which queues with no run that names the database host: pass `host` to queue with
+them), whichever caller started it, and a `proxmox-<site>` run's in `proxmox-<site>`.
+GitHub keeps one waiting run per group, so a third replaces the second. A caller's own workflow-level `concurrency` group
+must never be one of these names: the same group on a caller and on the job it calls never starts.
+
 A site's own jobs take `site` and run in its environment `proxmox-<site>` (it scopes `NODE_SSH_KEY` and
 `SOPS_AGE_SSH_PRIVATE_KEY`; its approval is not relied on), joined to the tailnet as `tag:ci-<site>`:
 `home-proxmox-plan.yml` (what an apply would do), `home-proxmox-apply.yml` (two runs: without `plan_sha256`, retire and a
