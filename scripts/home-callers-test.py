@@ -32,6 +32,7 @@ BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 DRIFT_WF = "platform-drift.yml"
+SETUP = "./platform/.github/actions/setup"  # the platform's controller setup; its `requirements` input defaults to deploy
 def checkout_pin():
     """The one commit every checkout in this repository's workflows is pinned to; a bump moves them together."""
     pins = set(re.findall(r"uses: (actions/checkout@[0-9a-f]{40})\b", "".join(p.read_text() for p in sorted(WF.glob("*.yml")))))
@@ -1271,6 +1272,25 @@ class OwnCI(unittest.TestCase):
                 self.assertNotIn(linter, ci)
                 self.assertIn(linter, (ROOT / "scripts/lint.sh").read_text())
 
+    def test_ci_installs_the_platforms_dev_set_and_a_home_workflow_its_deploy_set_both_with_hashes(self):
+        """The platform's requirements.txt is what a deploy runs; its linters and test packages are in requirements-dev.txt."""
+        jobs = workflow("ci.yml")["jobs"]
+        dev = "pip install --require-hashes -r platform/requirements-dev.txt"
+        self.assertEqual([name for name, j in jobs.items() if dev in [s.get("run") for s in j.get("steps", [])]], ["lint", "unit"])
+        setups = {name: s.get("with") for name, j in jobs.items() for s in j.get("steps", []) if s.get("uses") == SETUP}
+        self.assertEqual(setups, {"platform-home-on": {"requirements": "dev"}, "caddy": {"requirements": "dev"}})
+        for f in sorted(WF.glob("*.yml")):
+            for name, j in workflow(f.name)["jobs"].items():
+                for s in j.get("steps", []):
+                    with self.subTest(workflow=f.name, job=name):
+                        if f.name.startswith("home-") and s.get("uses") == SETUP:
+                            self.assertNotIn("requirements", s.get("with", {}))  # the action's default, deploy
+                        for line in s.get("run", "").splitlines():
+                            if "pip install" in line and "home/requirements.txt" not in line:
+                                self.assertIn("pip install --require-hashes -r ", line)
+        bump = [s.get("run") for s in workflow("home-bump-proxmox.yml")["jobs"]["bump"]["steps"]]
+        self.assertIn("pip install --require-hashes -r requirements.txt", bump)
+
     def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
         unit = workflow("ci.yml")["jobs"]["unit"]
         self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")
@@ -1296,7 +1316,11 @@ class OwnCI(unittest.TestCase):
         (platform,) = [s for s in steps if s.get("with", {}).get("path") == "platform"]
         self.assertEqual(platform["with"], {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ steps.pin.outputs.sha }}",
                                             "path": "platform", "persist-credentials": False})
-        self.assertIn('sha="$(platform/scripts/release-guard.sh)"', runs)
+        (guard,) = [s for s in steps if s.get("id") == "guard"]
+        self.assertEqual(guard["run"], 'platform/scripts/release-guard.sh >> "$GITHUB_OUTPUT"')  # its sha= and version= lines
+        (publish,) = [s for s in steps if "releases" in s.get("run", "")]
+        self.assertEqual(publish["env"]["SHA"], "${{ steps.guard.outputs.sha }}")
+        self.assertIn('target_commitish="$SHA"', publish["run"])
         self.assertNotIn("check-runs", runs)  # the gate is read by the guard, nowhere else
         self.assertLess(steps.index(platform), next(i for i, s in enumerate(steps) if "releases" in s.get("run", "")))
 

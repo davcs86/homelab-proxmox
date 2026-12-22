@@ -93,11 +93,11 @@ Storage types are `dir`, `nfs` and `zfspool`, each with the options the schema l
 
 A config repository's `bump-proxmox` calls `home-bump-proxmox.yml` (inputs `platform_repository`, `platform_ref`, `tag`; on
 `main` only, in the `platform-bump` environment with `PLATFORM_BUMP_TOKEN`, which may push workflow files). It opens one PR
-on `bump/proxmox` moving every home caller to the newest release at least 14 days old, or to the release `tag` names
-whatever its age (the caller takes `tag` as a `workflow_dispatch` input and passes it on: a release here dispatches it),
+on `bump/proxmox` moving every home caller to the newest release (the owner's own releases wait out no cooldown), or to
+the release `tag` names (the caller takes `tag` as a `workflow_dispatch` input and passes it on: a release here dispatches it),
 each line keeping its `@<sha> # vX.Y.Z` shape. When that release's `compat.yml` excludes the config's platform pin, the
 same PR moves every platform caller and every home caller's `platform_ref:` to the newest platform release in that range
-at least 14 days old (as `bump-platform` would; a `tag` names the home release only), and closes an open `bump-platform`
+(as `bump-platform` would; a `tag` names the home release only), and closes an open `bump-platform`
 PR whose release it pins or passes; a newer one stays open.
 With no such platform release, the release waits and nothing is proposed. A PR closed without merging is not proposed again.
 

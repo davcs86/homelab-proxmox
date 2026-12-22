@@ -12,4 +12,4 @@ jobs:
   check-instance:
     permissions:
       contents: read
-    uses: github-owner/homelab-platform/.github/workflows/platform-check-instance.yml@273e2788338afbbf090bd77331e9518ad9eb76c0f28856b92b93b7bfb52abb5f  # v0.7.0
+    uses: github-owner/homelab-platform/.github/workflows/platform-check-instance.yml@28a56fa95e901a0e7a6abfadbb56129424166e356cd6dede0eddc0cfbb4804cd  # v0.8.0

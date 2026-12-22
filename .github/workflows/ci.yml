@@ -68,7 +68,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -r platform/requirements.txt
+      - run: pip install --require-hashes -r platform/requirements-dev.txt
       - run: cd platform && scripts/install-collections.sh
       - name: yamllint, ansible-lint, each playbook's syntax, shellcheck, actionlint (the platform's pin, checksum-verified)
         run: home/scripts/lint.sh
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -r platform/requirements.txt
+      - run: pip install --require-hashes -r platform/requirements-dev.txt
       - run: pip install -r home/requirements.txt
       - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
         run: python3 home/scripts/home-callers-test.py
@@ -272,6 +272,8 @@ jobs:
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/setup
+        with:
+          requirements: dev
       - name: Headscale policy with the home tags
         run: scripts/policy-test.sh
       - name: Suites with tests of the home peers and switches
@@ -319,6 +321,8 @@ jobs:
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/setup
+        with:
+          requirements: dev
       - name: Build Caddy with the platform's pinned plugins
         run: |
           v=versions.yml
