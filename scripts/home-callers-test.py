@@ -32,6 +32,7 @@ BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 DRIFT_WF = "platform-drift.yml"
+FIRST_JOBS = ("confirm", "inputs")  # no environment, no secret: what the job after them needs
 SETUP = "./platform/.github/actions/setup"  # the platform's controller setup; its `requirements` input defaults to deploy
 def checkout_pin():
     """The one commit every checkout in this repository's workflows is pinned to; a bump moves them together."""
@@ -140,8 +141,9 @@ def workflow(name):
 
 
 def job(name):
-    """A workflow's one job that reaches a host; `confirm`, which checks a typed name before it, is not it."""
-    (only,) = [j for k, j in workflow(name)["jobs"].items() if k != "confirm"]
+    """A workflow's one job that reaches a host; `confirm` and `inputs`, which check a typed name or the inputs before
+    it with no environment, are not it."""
+    (only,) = [j for k, j in workflow(name)["jobs"].items() if k not in FIRST_JOBS]
     return only
 
 
@@ -393,7 +395,7 @@ class Upgrade(unittest.TestCase):
     def setUp(self):
         self.doc, self.job, self.steps = workflow(UPGRADE), job(UPGRADE), job(UPGRADE)["steps"]
 
-    def run_step(self, title, env, hosts="pve-a pve-b"):
+    def run_step(self, title, env, hosts="pve-a pve-b", name=UPGRADE):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         for sub in ("bin", "platform", "home", "tmp"):
@@ -404,13 +406,14 @@ class Upgrade(unittest.TestCase):
         (d / "tmp/addresses.json").write_text('{"proxmox_host_addresses": {"pve-a": "100.64.0.1", "pve-b": "100.64.0.2", '
                                               '"pve-c": "100.64.0.3"}}')
         (d / "summary").write_text("")
-        s = step(UPGRADE, title)
-        r = subprocess.run(argv(UPGRADE, s), cwd=d / "platform",
+        s = step(name, title)
+        r = subprocess.run(argv(name, s), cwd=d / "platform",
                            env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "HOSTS": hosts,
                                           "RUNNER_TEMP": str(d / "tmp"), "GITHUB_STEP_SUMMARY": str(d / "summary"),
                                           "PLATFORM_INSTANCE_DIR": "../inst", **env}),
-                           capture_output=True, text=True, check=False)
+                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
         calls = (d / "ssh.args").read_text().splitlines() if (d / "ssh.args").exists() else []
+        self.assertEqual((d / "summary").read_text(), "", "only the Summary step, after the log guard, writes the run's summary")
         return r, calls, d
 
     def test_it_is_called_with_site_kernel_and_the_platform_pin(self):
@@ -420,7 +423,8 @@ class Upgrade(unittest.TestCase):
         self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
                          {"instance_path": ("string", False, "."), "site": ("string", True, None),
                           "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
-                          "confirm": ("string", True, None), "kernel": ("string", False, "")})
+                          "confirm": ("string", True, None), "kernel": ("string", False, ""),
+                          "checkout": ("string", False, "sha")})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", self.doc)
 
@@ -432,7 +436,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
         checkouts = [self.steps[i] for i in (0, 1, 3)]
         self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
-        self.assertEqual([s["with"] for s in checkouts], [{"persist-credentials": False}, TREES[1], TREES[2]])
+        self.assertEqual([s["with"] for s in checkouts], TREES)
         self.assertEqual([s.get("uses") for s in self.steps].count(CHECKOUT), 3)
         self.assertEqual((self.steps[2]["name"], self.steps[2]["working-directory"]), (PIN_STEP, "."))
         self.assertEqual([s["uses"] for s in self.steps if str(s.get("uses", "")).startswith("./")], ["./platform/.github/actions/setup"])
@@ -481,14 +485,17 @@ class Upgrade(unittest.TestCase):
                 self.assertTrue(calls[0].endswith(f"homelab@100.64.0.1 {tail}") and calls[1].endswith(f"homelab@100.64.0.2 {tail}"), calls)
                 self.assertIn("StrictHostKeyChecking=yes", calls[0])
                 self.assertEqual((d / "stdin.1").read_text(), (ROOT / "scripts/host-upgrade.sh").read_text())
-                self.assertIn("pve-manager 9.0.10 -> 9.1.2", (d / "summary").read_text())
+                for held in ("summary.md", "job.log"):  # what a host printed waits for the log guard
+                    self.assertIn("pve-manager 9.0.10 -> 9.1.2", (d / "tmp" / held).read_text())
+                self.assertEqual(r.stdout + r.stderr, "")
 
     def test_a_refused_host_stops_the_run_before_the_next(self):
         title = next(s["name"] for s in self.steps if "host-upgrade.sh" in s.get("run", ""))
         r, calls, d = self.run_step(title, {"KERNEL": "", "SSH_RC": "1", "SSH_SAYS": "refused: a kernel change"})
         self.assertEqual(r.returncode, 1)
         self.assertEqual(len(calls), 1)
-        self.assertIn("refused: a kernel change", (d / "summary").read_text())
+        self.assertIn("refused: a kernel change", (d / "tmp/summary.md").read_text())
+        self.assertNotIn("refused: a kernel change", r.stdout + r.stderr)
 
     def test_a_failed_host_stops_the_run_at_that_host(self):
         title = next(s["name"] for s in self.steps if "host-upgrade.sh" in s.get("run", ""))
@@ -496,7 +503,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual([re.search(r"homelab@\S+", c).group() for c in calls], ["homelab@100.64.0.1", "homelab@100.64.0.2"])
         self.assertIn("::error::pve-b: the upgrade was refused or failed", r.stdout)
-        self.assertNotIn("pve-c", (d / "summary").read_text())
+        self.assertNotIn("pve-c", (d / "tmp/summary.md").read_text())
 
     def test_a_root_access_difference_is_reported_and_the_run_passes(self):
         s = next(s for s in self.steps if f"bash -s report < {FINGERPRINT}" in s.get("run", ""))
@@ -505,7 +512,9 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(calls), 2)
         self.assertIn("::warning::", r.stdout)
-        self.assertIn("sshd.permitrootlogin", (d / "summary").read_text())
+        for held in ("summary.md", "job.log"):
+            self.assertIn("sshd.permitrootlogin", (d / "tmp" / held).read_text())
+        self.assertNotIn("sshd.permitrootlogin", r.stdout + r.stderr)
         self.assertEqual((d / "stdin.1").read_text(), (ROOT / "scripts/root-fingerprint.sh").read_text())
         r, _, _ = self.run_step(s["name"], {"SSH_SAYS": "root access unchanged"})
         self.assertEqual(r.returncode, 0)
@@ -573,7 +582,8 @@ PLAIN_GUEST = '[[ "$g" =~ ^[a-z0-9][a-z0-9-]*$ ]]'
 
 def terraform_jobs():
     """(workflow, job id, steps) of every job that runs Terraform on a node."""
-    return [(name, j, workflow(name)["jobs"][j]["steps"]) for name in (PLAN_WF, APPLY_WF) for j in workflow(name)["jobs"]]
+    return [(name, j, workflow(name)["jobs"][j]["steps"]) for name in (PLAN_WF, APPLY_WF) for j in workflow(name)["jobs"]
+            if j not in FIRST_JOBS]
 
 
 def runs(steps, needle):
@@ -605,7 +615,7 @@ class PlanApply(unittest.TestCase):
         """A run without plan_sha256 retires and plans; its plan job admits the plan it gated and names the hash to type."""
         jobs = workflow(APPLY_WF)["jobs"]
         self.assertEqual(list(jobs), ["retire", "plan", "apply"])
-        self.assertEqual(list(workflow(PLAN_WF)["jobs"]), ["plan"])
+        self.assertEqual(list(workflow(PLAN_WF)["jobs"]), ["inputs", "plan"])
         self.assertEqual(jobs["apply"]["if"], "inputs.plan_sha256 != ''")
         for j in ("retire", "plan"):
             for needle in (f'{TF_RUN} "$SITE" apply', "first-contact.sh", "summary.py down"):
@@ -1075,6 +1085,130 @@ BACKUP_INPUTS = "The inputs: the environment is proxmox-<site> with a plain site
 GUARD_STEP = "Not in the edge's push window"
 # A stand-in for backup-quiet.py: records the schedule it was given and passes.
 FAKE_QUIET = '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["QUIET_ARGS"], "w").write("\\n".join(sys.argv[1:]))\n'
+
+
+SUMMARY_MD, RUN_SUMMARY = '"$RUNNER_TEMP/summary.md"', '"$GITHUB_STEP_SUMMARY"'
+FIRST_SITES = {"home-guest.yml": ("run", HOME_INPUTS), PLAN_WF: ("plan", SITE_STEP)}
+
+
+class FirstJob(unittest.TestCase):
+    """GitHub creates an environment a job names when that job starts: home-guest and proxmox-plan check the inputs that
+    name it in a job with no environment and no secret, which the job that has one needs."""
+
+    def test_a_job_with_no_environment_and_no_secret_checks_the_inputs_and_the_main_job_needs_it(self):
+        for name, (main, title) in FIRST_SITES.items():
+            jobs = workflow(name)["jobs"]
+            with self.subTest(name=name):
+                self.assertEqual(list(jobs), ["inputs", main])
+                self.assertEqual(jobs[main]["needs"], "inputs")
+                self.assertNotIn("if", jobs[main], "a failed inputs job must skip it")
+                first = jobs["inputs"]
+                self.assertEqual(set(first), {"runs-on", "timeout-minutes", "defaults", "env", "steps"})
+                self.assertNotIn("secrets.", yaml.safe_dump(first))
+                self.assertEqual(first["env"]["PLATFORM_INSTANCE_DIR"], "${{ inputs.instance_path }}")  # from the workspace
+                checkout, check = first["steps"]
+                self.assertEqual((checkout["uses"], checkout["with"]), (CHECKOUT, TREES[0]))
+                same = next(s for s in jobs[main]["steps"] if s.get("name") == title)
+                self.assertEqual(check, same, "the main job checks again what it checked out itself")
+                for k in ("ENVIRONMENT", "SITE", "HOST"):
+                    self.assertEqual(first["env"].get(k), jobs[main]["env"].get(k))
+
+    def test_a_mistyped_site_or_environment_ends_the_run_in_it(self):
+        guest = (("production", "", "db", 0), ("proxmox-example", "example", "vault", 0), ("proxmox-exmaple", "exmaple", "vault", 1),
+                 ("proxmox-example", "exmaple", "vault", 1), ("prodution", "", "db", 1), ("proxmox-", "", "vault", 1))
+        plan = (("", "example", "", 0), ("", "exmaple", "", 1), ("", "Example", "", 1), ("", "", "", 1), ("", "../example", "", 1))
+        for name, cases in (("home-guest.yml", guest), (PLAN_WF, plan)):
+            s = workflow(name)["jobs"]["inputs"]["steps"][-1]
+            for env_, site, host, rc in cases:
+                with self.subTest(name=name, env=env_, site=site), tempfile.TemporaryDirectory() as d:
+                    Path(d, "inst/nodes").mkdir(parents=True)
+                    Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+                    r = subprocess.run(argv(name, s, "inputs"), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                        {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst"}))
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                    self.assertEqual("nothing ran" in r.stdout, rc != 0)
+
+
+class HostGuards(unittest.TestCase):
+    """proxmox-host and proxmox-upgrade, as plan and apply: the site files are checked before any secret, and what the
+    hosts print reaches the log and the summary only through the log guard."""
+
+    def test_the_site_files_are_checked_before_any_secret(self):
+        for name in (PROXMOX, UPGRADE):
+            steps = job(name)["steps"]
+            with self.subTest(name=name):
+                first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+                setup = next(i for i, s in enumerate(steps) if s.get("uses") == SETUP)
+                (valid,) = runs(steps, SITES_CHECK)
+                self.assertTrue(setup < valid < first_secret)
+                self.assertEqual(steps[valid]["run"], SITES_CHECK)
+                self.assertNotIn("if", steps[valid])
+
+    def test_the_log_guard_runs_before_the_one_step_that_writes_the_summary(self):
+        for name in (PROXMOX, UPGRADE):
+            steps = job(name)["steps"]
+            with self.subTest(name=name):
+                (guard,) = [i for i, s in enumerate(steps) if s.get("id") == "guard"]
+                g = steps[guard]
+                self.assertEqual(g["if"], "always()")
+                self.assertEqual(g["run"].splitlines()[:3], [
+                    GUARD_TRAP, 'bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"',
+                    f'bash ../home/scripts/log-guard.sh {SUMMARY_MD} "$RUNNER_TEMP/guard.json"'])
+                (summary,) = runs(steps, RUN_SUMMARY)
+                self.assertEqual(summary, guard + 1)
+                self.assertEqual(steps[summary], {"name": "Summary", "if": GUARD_IF, "run": f"cat {SUMMARY_MD} >> {RUN_SUMMARY}"})
+                values = next(s for s in steps if "sops decrypt" in s.get("run", ""))
+                self.assertLess(steps.index(values), runs(steps, "runner-tailnet.sh up")[0])
+                self.assertEqual(values["run"], next(s for s in workflow(PLAN_WF)["jobs"]["plan"]["steps"]
+                                                     if "sops decrypt" in s.get("run", ""))["run"] + f": > {SUMMARY_MD}\n")
+                # Every step that runs a play or a command on a host, but the fingerprint's save and compare as in apply.
+                reached = [i for i, s in enumerate(steps) if re.search(r"\bssh |ansible-playbook ", s.get("run", ""))
+                           and not re.search(r"bash -s (save|compare) < ", s["run"])]
+                self.assertEqual(len(reached), 3 if name == PROXMOX else 2)
+                for i in reached:
+                    self.assertLess(i, guard)
+                    self.assertIn('"$RUNNER_TEMP/job.log"', steps[i]["run"], steps[i]["name"])
+                    self.assertNotIn("tee -a \"$GITHUB", steps[i]["run"])
+                self.assertEqual(steps[-1], {"name": "Leave tailnet", "if": "always()", "run": "scripts/runner-tailnet.sh down"})
+        check = next(s for s in job(PROXMOX)["steps"] if "root-only.sh" in s.get("run", ""))
+        self.assertEqual((check["run"].splitlines()[0], check["run"].strip().splitlines()[-1]), ("{", "} " + JOB_LOG))
+        self.assertTrue(play_step(PROXMOX)["run"].rstrip().endswith(JOB_LOG))
+
+    def test_what_a_host_prints_is_held_for_the_guard(self):
+        """The two steps of proxmox-host that a fake ssh or ansible-playbook can stand in for, run whole."""
+        run_step = Upgrade.run_step
+        holds = next(s["name"] for s in job(PROXMOX)["steps"] if "pveversion" in s.get("run", ""))
+        r, calls, d = run_step(self, holds, {"SSH_SAYS": "said-by-a-host"}, name=PROXMOX)
+        self.assertEqual((r.returncode, r.stdout + r.stderr, len(calls)), (0, "", 8))
+        self.assertEqual((d / "tmp/summary.md").read_text().count("said-by-a-host"), 8)
+        play = play_step(PROXMOX)["name"]
+        with tempfile.TemporaryDirectory() as b:
+            Path(b, "ansible-playbook").write_text("#!/bin/sh\necho said-by-the-play\necho its-stderr >&2\nexit 2\n")
+            Path(b, "ansible-playbook").chmod(0o755)
+            r, _, d = run_step(self, play, {"PATH": f"{b}:{caller_path()}", "MODE": "check", "TAGS": "", "SITE": "example",
+                                            "ROTATE": "false"}, name=PROXMOX)
+        self.assertEqual((r.returncode, r.stdout + r.stderr), (2, ""))
+        self.assertEqual((d / "tmp/job.log").read_text(), "said-by-the-play\nits-stderr\n")
+
+    def test_a_decrypted_value_in_the_log_or_the_summary_withholds_both(self):
+        secret = "tskey-auth-kExampleCNTRL-Fake0123456789abcdef"
+        for name in (PROXMOX, UPGRADE):
+            g = next(s for s in job(name)["steps"] if s.get("id") == "guard")
+            for log, summary, rc in (("clean log\n", "clean summary\n", 0), (f"key {secret}\n", "clean summary\n", 1),
+                                     ("clean log\n", f"key {secret}\n", 1)):
+                with self.subTest(name=name, log=log, summary=summary), tempfile.TemporaryDirectory() as d:
+                    for sub in ("platform", "home", "tmp"):
+                        Path(d, sub).mkdir()
+                    Path(d, "home/scripts").symlink_to(ROOT / "scripts")
+                    Path(d, "tmp/job.log").write_text(log)
+                    Path(d, "tmp/summary.md").write_text(summary)
+                    Path(d, "tmp/guard.json").write_text(json.dumps({"tailscale_authkey": secret}))
+                    r = subprocess.run(argv(name, g), cwd=Path(d, "platform"), capture_output=True, text=True, check=False,
+                                       env=child_env({"RUNNER_TEMP": str(Path(d, "tmp"))}))
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                    self.assertEqual("clean log" in r.stdout, rc == 0)
+                    self.assertNotIn(secret, r.stdout + r.stderr)
+                    self.assertFalse(Path(d, "tmp/guard.json").exists())
 
 
 class BackupHost(unittest.TestCase):

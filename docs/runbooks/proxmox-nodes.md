@@ -41,6 +41,9 @@ for its **proxmox-host** caller, and so on).
   caller that runs it for one guest (`target_guest`, as add-guest does) is two runs the same way.
 - **proxmox-host `converge` and proxmox-upgrade** run only with the site's name typed in `confirm`; a first job with no
   environment and no secret checks it. `mode: check` needs none.
+- **A mistyped `site` or `environment` ends proxmox-plan and a guest's run (`home-guest.yml`) in their first job**, which
+  has no environment and no secret: GitHub creates the environment a job names when that job starts, so the job that
+  names it starts only for a site the instance has.
 
 ## A new node
 
@@ -252,7 +255,9 @@ then `converge`, then `converge` again:
 the second converge reports `changed=0`, and each run's closing fingerprint step prints `root access unchanged`. `check`
 is the verify; it fails while the host's Tailscale is not the platform's pin, held, and up as `<host>` with `tag:<site>`,
 or while the running kernel is not the pinned one.
-`rotate_token: true` re-creates `terraform@pve`'s token. Then adopt the node's existing guests, or add new ones
+`rotate_token: true` re-creates `terraform@pve`'s token. The play's output and the root-only check's go to the run's log, and
+what the hosts hold to its summary, at the end of the run and only when the log guard found no decrypted value in them:
+nothing of the play shows while it runs. Then adopt the node's existing guests, or add new ones
 ([Guests](#guests)).
 
 ## Guests
@@ -329,7 +334,8 @@ LC_ALL=C DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 \
 Before the snapshot it refuses any removal (`Remv`, `Purg`), any `tailscale` line (a held package never appears, so its
 hold is missing), a `pve-manager` major change, and a kernel change without `upgrade kernel`. Configuration files keep
 your version. The root-access fingerprint before and after goes to the summary; a difference is reported, never latched.
-Nothing reboots.
+Nothing reboots. What a host printed reaches the run's log and summary at the end, through the log guard, as proxmox-host's
+does; `checkout: main` reads the config repository's newest `main`, not the calling commit.
 
 - **A new kernel:** `proxmox-boot-tool kernel pin <new version> --next-boot`, `proxmox-boot-tool refresh`, reboot (it
   boots once; a hang and a power cycle fall back to the pinned kernel); after a clean boot,
