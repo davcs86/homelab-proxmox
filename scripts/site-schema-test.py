@@ -478,7 +478,7 @@ class CompatCheck(unittest.TestCase):
             git(self.platform, "-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "-m", tag, tag)
             self.commits[tag] = git(self.platform, "rev-parse", "HEAD")
         self.config = self.tmp / "config"
-        shutil.copytree(EXAMPLE, self.config)
+        shutil.copytree(EXAMPLE, self.config, ignore=shutil.ignore_patterns(".github"))  # each case writes its own callers
         # The suite's own range, so the cases below do not move with this repository's compat.yml.
         self.compat = self.tmp / "compat.yml"
         self.compat.write_text('---\nplatform: ">=v0.3.0 <v1.0.0"\nci_platform: v0.3.0\n')
@@ -574,6 +574,21 @@ class CompatCheck(unittest.TestCase):
     def test_the_platform_checkout_is_at_the_pinned_commit(self):
         self.callers(self.commits["v0.3.0"], "v0.3.0", head=self.commits["v0.3.1"])
         self.assert_result(self.run_check(), 1, "platform checkout", self.commits["v0.3.1"], self.commits["v0.3.0"])
+
+    def test_newest_prints_the_highest_version_inside_the_range(self):
+        def newest(spec, tags):
+            return subprocess.run([sys.executable, str(CHECK), "--newest", spec], input="\n".join(tags) + "\n", env=child_env(),
+                                  capture_output=True, text=True, check=False)
+        tags = ["v0.9.12", "v1.0.0", "v0.10.0", "v0.2.9", "main", "v0.10", "v0.10.1-rc1", "v0.3.0"]
+        for spec, want in ((">=v0.3.0 <v1.0.0", "v0.10.0"), (">=v0.3.0 <v0.10.0", "v0.9.12"), ("==v0.3.0", "v0.3.0"), (">=v0.3.0", "v1.0.0")):
+            with self.subTest(spec=spec):
+                r = newest(spec, tags)
+                self.assertEqual((r.returncode, r.stdout), (0, want + "\n"), r.stderr)
+        for spec, given in ((">v1.0.0", tags), (">=v0.3.0 <v1.0.0", []), ("", tags), ("~v0.3.0", tags), (">=0.3.0", tags)):
+            with self.subTest(spec=spec, given=given):
+                r = newest(spec, given)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                self.assertIn("inside", r.stderr)
 
     def site(self, doc, name="example.yml"):
         (self.config / "nodes" / name).write_text(yaml.safe_dump(doc))

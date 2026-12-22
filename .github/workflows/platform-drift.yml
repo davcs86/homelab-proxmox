@@ -1,7 +1,8 @@
 ---
 name: platform-drift
 
-# Weekly: opens an issue when the platform has a release newer than compat.yml's ci_platform (one open issue per release).
+# Weekly, and never a required check: CI's jobs at the newest platform release inside compat.yml's range, when that is
+# not ci_platform; and an issue when the platform has a release newer than ci_platform (one open issue per release).
 on:
   schedule:
     - cron: "41 16 * * 1"
@@ -9,36 +10,79 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: platform-drift
   cancel-in-progress: false
 
 jobs:
-  drift:
+  newest:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      pin: ${{ steps.find.outputs.pin }}
+      latest: ${{ steps.find.outputs.latest }}
+      sha: ${{ steps.find.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Compare the newest platform release with ci_platform
+      - name: The newest platform release; the newest inside compat.yml's range and the commit of its tag
+        id: find
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ github.repository_owner }}/homelab-platform
         run: |
           pin="$(awk '/^ci_platform:/{print $2}' compat.yml)"
+          range="$(awk -F'"' '/^platform:/{print $2}' compat.yml)"
           latest="$(gh release view --repo "$PLATFORM" --json tagName --jq .tagName)"
           for v in "$pin" "$latest"; do
             [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a vX.Y.Z version: '$v'"; exit 1; }
           done
-          if [ "$(printf '%s\n%s\n' "${pin#v}" "${latest#v}" | sort -V | tail -n1)" = "${pin#v}" ]; then
-            echo "ci_platform $pin is the newest platform release"; exit 0
+          tag="$(gh api "repos/$PLATFORM/releases" --paginate --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' \
+            | python3 scripts/compat-check.py --newest "$range")"
+          sha=""
+          if [ "$tag" != "$pin" ]; then
+            sha="$(gh api "repos/$PLATFORM/commits/tags/$tag" --jq .sha)"
+            [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::$tag did not resolve to a full commit SHA"; exit 1; }
           fi
-          title="Platform $latest is released; CI runs $pin"
+          echo "ci_platform $pin; newest release $latest; newest inside $range: $tag${sha:+ at $sha}"
+          { echo "pin=$pin"; echo "latest=$latest"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+  # The platform's code runs here, read-only; skipped while the newest release in the range is ci_platform, which CI runs.
+  test:
+    needs: newest
+    if: needs.newest.outputs.sha != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      platform_sha: ${{ needs.newest.outputs.sha }}
+
+  # The one job that may write, and only issues: it checks nothing out and runs no code of either repository.
+  issue:
+    needs: newest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: One open issue for a platform release newer than ci_platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ github.repository_owner }}/homelab-platform
+          PIN: ${{ needs.newest.outputs.pin }}
+          LATEST: ${{ needs.newest.outputs.latest }}
+        run: |
+          if [ "$(printf '%s\n%s\n' "${PIN#v}" "${LATEST#v}" | sort -V | tail -n1)" = "${PIN#v}" ]; then
+            echo "ci_platform $PIN is the newest platform release"; exit 0
+          fi
+          title="Platform $LATEST is released; CI runs $PIN"
           open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json title \
             --jq "map(select(.title == \"$title\")) | length")"
           if [ "$open" != 0 ]; then echo "already open: $title"; exit 0; fi
           gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-            --body "compat.yml pins ci_platform $pin; $PLATFORM released $latest. Move ci_platform and ci_platform_sha, and widen platform: if needed."
+            --body "compat.yml pins ci_platform $PIN; $PLATFORM released $LATEST. Move ci_platform and ci_platform_sha, and widen platform: if needed."

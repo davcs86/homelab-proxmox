@@ -8,7 +8,9 @@ home tags in the policy, the app sites, OIDC clients and SSO groups, `edge_monit
 CI runs the platform's home-bound suites on it, from a platform checkout beside this one, with
 `PLATFORM_EXTERNAL_EXAMPLE` naming this directory; the marker above is what lets the platform accept it.
 
-`nodes/example.yml` is a site file (`schemas/site.schema.json`), which compat-check and the home tests read. The example
+`nodes/example.yml` is a site file (`schemas/site.schema.json`), which compat-check and the home tests read.
+`.github/workflows/ci.yml` is the instance's caller of the platform, pinned at `compat.yml`'s `ci_platform_sha`: this
+repository's CI runs `home-check.yml` on it, and GitHub runs no workflow from this directory. The example
 is in the node layout `docs/runbooks/proxmox-nodes.md` describes for a real site, as site `example` on host `pve`: the
 `proxmox_hosts` and `guests` groups, the node's two rules in `.sops.yaml`, `sops_owner_recipient`, `secrets/nodes/example/`,
 `tag:example` and `tag:ci-example` in the policy with their grants, and `scratch`, a guest set `state: up` that is

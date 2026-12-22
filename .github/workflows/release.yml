@@ -56,3 +56,33 @@ jobs:
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
             -f name="v$VERSION" -F generate_release_notes=true >/dev/null
+
+  # Asks the instance to pin the release: its bump-proxmox workflow, on main, with the tag. The instance and the token are
+  # the release environment's secrets, which only main may use; with no instance named the job says so and passes.
+  pin:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Dispatch the instance's bump-proxmox workflow with the new tag
+        env:
+          VERSION: ${{ inputs.version }}
+          INSTANCE_REPOSITORY: ${{ secrets.INSTANCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.INSTANCE_DISPATCH_TOKEN }}
+        run: |
+          refuse() { echo "::error::v$VERSION is released, but $1"; exit 1; }
+          if [ -z "$INSTANCE_REPOSITORY" ]; then
+            echo "::notice::v$VERSION is released; no instance was asked to pin it (the release environment has no INSTANCE_REPOSITORY)"
+            exit 0
+          fi
+          [ -n "$GH_TOKEN" ] || refuse "INSTANCE_DISPATCH_TOKEN is not set beside INSTANCE_REPOSITORY"
+          [[ "$INSTANCE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "INSTANCE_REPOSITORY is not owner/name"
+          gh api -X POST "repos/$INSTANCE_REPOSITORY/actions/workflows/bump-proxmox.yml/dispatches" \
+            -f ref=main -f "inputs[tag]=v$VERSION" >/dev/null \
+            || refuse "the instance's bump-proxmox workflow could not be started; run it there with tag v$VERSION"
+          echo "Asked the instance's bump-proxmox workflow to pin v$VERSION."

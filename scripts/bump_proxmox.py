@@ -2,12 +2,13 @@
 """Moves a config repository's home callers to one homelab-proxmox release in one PR, with its platform callers when that
 release's compat.yml excludes the platform pin; run by home-bump-proxmox.yml from the platform's root.
 
-  bump_proxmox.py --workflows <dir> --now <unix>
+  bump_proxmox.py --workflows <dir> --now <unix> [--tag vX.Y.Z]
       env: GH_TOKEN (may push workflow files), HOME_REPOSITORY, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY, RUNNER_TEMP, and
       PLATFORM_INSTANCE_DIR (the platform's check_instance loads the instance)
 
-The release is the newest one COOLDOWN_DAYS old; a platform it needs is the newest release in its range as old and newer
-than the pin, else nothing is proposed. A combined PR closes an open bump-platform PR whose tag it pins or passes.
+The release is the one --tag names, else the newest one COOLDOWN_DAYS old; a platform it needs is the newest release in
+its range that old and newer than the pin, else nothing is proposed. A combined PR closes an open bump-platform PR whose
+tag it pins or passes.
 Exit 0 having proposed or found nothing to propose; 1 naming the problem, nothing proposed."""
 import argparse
 import base64
@@ -167,10 +168,12 @@ def _close_passed(url, home, tag, ptag):
             _say(f"Left {pr['url']} open: it pins the platform at {m[1]}, newer than {ptag}.")
 
 
-def run(workflows, now):
+def run(workflows, now, named=""):
     token = os.environ.get("GH_TOKEN", "")
     if not token:
         raise BumpError("set the PLATFORM_BUMP_TOKEN secret in the platform-bump environment")
+    if named and not bp.TAG.fullmatch(named):
+        raise BumpError("tag is not vX.Y.Z")
     home, target = os.environ.get("HOME_REPOSITORY", ""), os.environ.get("GITHUB_REPOSITORY", "")
     for name, value in (("HOME_REPOSITORY", home), ("GITHUB_REPOSITORY", target)):
         if not bp.REPOSITORY.fullmatch(value):
@@ -181,7 +184,10 @@ def run(workflows, now):
         raise BumpError("the callers fail check-instance: " + "; ".join(problems))
     _, prepo, _, ptag_now = pin
 
-    tag = bp.pick(_releases(home), now)
+    try:
+        tag = bp.pick(_releases(home), now, named)
+    except BumpError:
+        raise BumpError(f"{named} is not a published release of {home.split('/')[1]}") from None
     if tag is None:
         _say(f"Nothing proposed: no {home.split('/')[1]} release is {bp.COOLDOWN_DAYS} days old yet.")
         return 0
@@ -261,9 +267,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workflows", required=True)
     parser.add_argument("--now", type=int, required=True)
+    parser.add_argument("--tag", default="")
     args = parser.parse_args(argv)
     try:
-        return run(args.workflows, args.now)
+        return run(args.workflows, args.now, args.tag)
     except BumpError as e:
         text = str(e).replace(os.environ["GH_TOKEN"], "***") if os.environ.get("GH_TOKEN") else str(e)
         print(f"::error::{text}; nothing proposed.")

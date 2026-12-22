@@ -5,6 +5,10 @@ name: home-check
 on:
   workflow_call:
     inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository; its .github/workflows holds the callers
+        type: string
+        default: .
       platform_repository:
         description: The platform repository the caller's platform workflows call (owner/name)
         type: string
@@ -25,7 +29,7 @@ jobs:
       run:
         shell: bash
     env:
-      PLATFORM_INSTANCE_DIR: ..
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -53,4 +57,6 @@ jobs:
           persist-credentials: false
       - uses: ./platform/.github/actions/setup
       - name: The platform pin is a supported release; every site file is valid
-        run: python3 home/scripts/compat-check.py . home/compat.yml platform
+        env:
+          INSTANCE: ${{ inputs.instance_path }}
+        run: python3 home/scripts/compat-check.py "$INSTANCE" home/compat.yml platform

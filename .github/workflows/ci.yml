@@ -8,6 +8,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # platform-drift.yml only: the jobs that use the platform run at the commit it names, not at compat.yml's.
+  workflow_call:
+    inputs:
+      platform_sha:
+        description: The platform commit to run against (full SHA)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -33,10 +40,13 @@ jobs:
         with:
           path: home
           persist-credentials: false
-      - name: The CI platform commit (compat.yml)
+      - name: The CI platform commit (compat.yml), or the one platform-drift names
         id: pin
+        env:
+          CALLED_WITH: ${{ inputs.platform_sha }}
         run: |
           sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
+          sha="${CALLED_WITH:-$sha}"
           [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
@@ -82,6 +92,7 @@ jobs:
           path: platform
           persist-credentials: false
       - name: ci_platform's tag names ci_platform_sha
+        if: ${{ !inputs.platform_sha }}
         run: |
           tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
           git -C platform fetch --no-tags --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
@@ -132,19 +143,19 @@ jobs:
         run: python3 home/scripts/add-guest-test.py
       - name: The backup-host push-window guard (window edges, midnight, fail closed on any other schedule)
         run: python3 home/scripts/backup-quiet-test.py
-      - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
-        env:
-          SHA: ${{ needs.pin.outputs.sha }}
-        run: |
-          tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
-          cfg="$RUNNER_TEMP/example-config"
-          cp -r home/examples/instance-home "$cfg"
-          mkdir -p "$cfg/.github/workflows"
-          printf -- '---\njobs:\n  deploy:\n    uses: %s/.github/workflows/platform-deploy.yml@%s  # %s\n' \
-            "$PLATFORM_REPOSITORY" "$SHA" "$tag" > "$cfg/.github/workflows/deploy.yml"
-          python3 home/scripts/compat-check.py "$cfg" home/compat.yml platform
+
+  # home-check.yml as a config repository's CI calls it, on the example and the caller committed in it.
+  home-check:
+    needs: pin
+    if: ${{ !inputs.platform_sha }}  # the example's caller pins ci_platform_sha
+    uses: ./.github/workflows/home-check.yml
+    with:
+      instance_path: examples/instance-home
+      platform_repository: ${{ github.repository_owner }}/homelab-platform
+      platform_ref: ${{ needs.pin.outputs.sha }}
 
   terraform:
+    if: ${{ !inputs.platform_sha }}  # it uses nothing of the platform
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -326,7 +337,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [pin, lint, unit, terraform, history-scan, platform-home-on, caddy]
+    needs: [pin, lint, unit, home-check, terraform, history-scan, platform-home-on, caddy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -335,6 +346,7 @@ jobs:
           echo "pin:          ${{ needs.pin.result }}"
           echo "lint:         ${{ needs.lint.result }}"
           echo "unit:         ${{ needs.unit.result }}"
+          echo "home-check:   ${{ needs.home-check.result }}"
           echo "terraform:    ${{ needs.terraform.result }}"
           echo "history-scan: ${{ needs.history-scan.result }}"
           echo "home-on:      ${{ needs.platform-home-on.result }}"

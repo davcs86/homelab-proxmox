@@ -31,6 +31,7 @@ UPGRADE = "home-proxmox-upgrade.yml"
 BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
+DRIFT_WF = "platform-drift.yml"
 def checkout_pin():
     """The one commit every checkout in this repository's workflows is pinned to; a bump moves them together."""
     pins = set(re.findall(r"uses: (actions/checkout@[0-9a-f]{40})\b", "".join(p.read_text() for p in sorted(WF.glob("*.yml")))))
@@ -41,6 +42,7 @@ def checkout_pin():
 
 CHECKOUT = checkout_pin()
 NOT_RUN_BY_CI = {}  # {a scripts/ or tests/ suite ci.yml does not run: why}
+NOT_DRIFT = "${{ !inputs.platform_sha }}"  # ci.yml called by platform-drift.yml runs at another platform commit
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -939,13 +941,14 @@ class GuestFacts(unittest.TestCase):
 
 
 class HomeCheck(unittest.TestCase):
-    def test_it_is_called_with_the_platform_pin_only_and_reads(self):
+    def test_it_is_called_with_the_instance_path_and_the_platform_pin_and_reads(self):
         doc = workflow(CHECK_WF)
         self.assertEqual(set(doc[True]), {"workflow_call"})
         call = doc[True]["workflow_call"]
         self.assertEqual(set(call), {"inputs"})
-        self.assertEqual({k: (v["type"], v["required"]) for k, v in call["inputs"].items()},
-                         {"platform_repository": ("string", True), "platform_ref": ("string", True)})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
+                         {"instance_path": ("string", False, "."), "platform_repository": ("string", True, None),
+                          "platform_ref": ("string", True, None)})
         self.assertEqual(doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", doc)
         j = job(CHECK_WF)
@@ -961,13 +964,30 @@ class HomeCheck(unittest.TestCase):
                          [{"persist-credentials": False}, TREES[1], TREES[2] | {"fetch-depth": 0}])
         self.assertEqual(steps[2]["name"], PIN_STEP)
         self.assertEqual([s["uses"] for s in steps if str(s.get("uses", "")).startswith("./")], ["./platform/.github/actions/setup"])
-        self.assertEqual(job(CHECK_WF)["env"], {"PLATFORM_INSTANCE_DIR": ".."})  # the caller's tree, for the setup action
+        # the instance in the caller's tree, for the setup action, which resolves it from platform/
+        self.assertEqual(job(CHECK_WF)["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
 
     def test_it_runs_compat_check_from_the_home_tree_last(self):
         last = job(CHECK_WF)["steps"][-1]
-        self.assertEqual(last["run"].strip(), "python3 home/scripts/compat-check.py . home/compat.yml platform")
+        self.assertEqual(last["env"], {"INSTANCE": "${{ inputs.instance_path }}"})
+        self.assertEqual(last["run"].strip(), 'python3 home/scripts/compat-check.py "$INSTANCE" home/compat.yml platform')
         self.assertNotIn("working-directory", last)
         self.assertTrue((ROOT / "scripts/compat-check.py").is_file())
+
+    def test_ci_calls_it_on_the_example_whose_caller_pins_ci_platform_sha(self):
+        """compat-check.py refuses a platform checkout that is not at the callers' pin: CI's is at compat.yml's
+        ci_platform_sha, so the example's caller names that commit, commented with ci_platform."""
+        compat = yaml.safe_load((ROOT / "compat.yml").read_text())
+        called = workflow("ci.yml")["jobs"]["home-check"]
+        self.assertEqual(called, {"needs": "pin", "if": NOT_DRIFT, "uses": f"./.github/workflows/{CHECK_WF}", "with": {
+            "instance_path": "examples/instance-home", "platform_repository": "${{ github.repository_owner }}/homelab-platform",
+            "platform_ref": "${{ needs.pin.outputs.sha }}"}})
+        callers = ROOT / called["with"]["instance_path"] / ".github/workflows"
+        pins = re.findall(r"^\s*uses:\s*[\w.-]+/[\w.-]+/\.github/workflows/platform-[\w.-]+\.yml@(\S+)  # (\S+)$",
+                          "".join(f.read_text() for f in sorted(callers.glob("*.yml"))), re.M)
+        self.assertEqual(pins, [(compat["ci_platform_sha"], compat["ci_platform"])])
+        self.assertEqual([j["uses"].split("@")[1] for f in sorted(callers.glob("*.yml"))
+                          for j in yaml.safe_load(f.read_text())["jobs"].values()], [compat["ci_platform_sha"]])
 
 
 BESZEL_SECRET = "{{{{ edge_secrets['beszel_{}_' ~ inventory_hostname | replace('-', '_')] | default('') }}}}".format
@@ -1169,7 +1189,7 @@ class OwnCI(unittest.TestCase):
     def test_every_test_script_is_run_by_ci(self):
         """A suite nothing runs guards nothing. NOT_RUN_BY_CI names each exception with its reason; none today."""
         jobs = workflow("ci.yml")["jobs"]
-        runs = {name: "\n".join(s.get("run", "") for s in j["steps"]) for name, j in jobs.items()}
+        runs = {name: "\n".join(s.get("run", "") for s in j.get("steps", [])) for name, j in jobs.items()}
         suites = sorted(p.relative_to(ROOT).as_posix() for d in ("scripts", "tests") for p in (ROOT / d).rglob("*-test.*"))
         self.assertGreater(len(suites), 20)
         for suite in suites:
@@ -1186,16 +1206,37 @@ class OwnCI(unittest.TestCase):
         self.assertEqual((WF / "ci.yml").read_text().count("ci_platform_sha:/"), 1)
         self.assertEqual(jobs["pin"]["outputs"], {"sha": "${{ steps.pin.outputs.sha }}"})
         (read,) = [s for s in jobs["pin"]["steps"] if s.get("id") == "pin"]
-        self.assertIn("sha=\"$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)\"", read["run"])
-        self.assertIn('[[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||', read["run"])
+        lines = [line.strip() for line in read["run"].splitlines()]
+        self.assertEqual(lines[:2], ["sha=\"$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)\"", 'sha="${CALLED_WITH:-$sha}"'])
+        self.assertTrue(lines[2].startswith('[[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||'), lines[2])
+        self.assertEqual(read["env"], {"CALLED_WITH": "${{ inputs.platform_sha }}"})  # empty unless platform-drift.yml calls
         at = {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ needs.pin.outputs.sha }}", "path": "platform",
               "persist-credentials": False}
-        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j["steps"] if s.get("with", {}).get("path") == "platform"]
+        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j.get("steps", [])
+                     if s.get("with", {}).get("path") == "platform"]
         self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "history-scan", "lint", "platform-home-on", "unit"])
         for name, with_ in checkouts:
             with self.subTest(job=name):
                 self.assertEqual(with_, at)
                 self.assertEqual(jobs[name]["needs"], "pin")
+
+    def test_a_pull_request_runs_every_job_and_only_platform_drift_runs_another_platform(self):
+        """Rule 3 holds for every run a pull request, a push or a dispatch starts: `inputs.platform_sha` is empty there,
+        so the pin is compat.yml's and nothing is skipped. Only workflow_call, which platform-drift.yml alone uses, sets it."""
+        doc = workflow("ci.yml")
+        self.assertEqual(doc[True], {"pull_request": None, "push": {"branches": ["main"]}, "workflow_dispatch": None, "workflow_call": {
+            "inputs": {"platform_sha": {"description": "The platform commit to run against (full SHA)", "type": "string", "required": True}}}})
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertEqual((WF / "ci.yml").read_text().count("inputs."), 4)
+        conditional = {name: j["if"] for name, j in doc["jobs"].items() if "if" in j}
+        self.assertEqual(conditional, {"home-check": NOT_DRIFT, "terraform": NOT_DRIFT, "ci-gate": "always()"})
+        steps = {(name, s["name"]): s["if"] for name, j in doc["jobs"].items() for s in j.get("steps", []) if "if" in s}
+        self.assertEqual(steps, {("unit", "ci_platform's tag names ci_platform_sha"): NOT_DRIFT,
+                                 ("ci-gate", "Fail on upstream failure or cancellation"):
+                                     "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"})
+        callers = [f.name for f in sorted(WF.glob("*.yml")) for j in workflow(f.name)["jobs"].values()
+                   if j.get("uses") == "./.github/workflows/ci.yml"]
+        self.assertEqual(callers, [DRIFT_WF])
 
     def test_terraform_is_the_pinned_one_whatever_the_cache_restored(self):
         steps = workflow("ci.yml")["jobs"]["terraform"]["steps"]
@@ -1259,6 +1300,44 @@ class OwnCI(unittest.TestCase):
         self.assertNotIn("check-runs", runs)  # the gate is read by the guard, nowhere else
         self.assertLess(steps.index(platform), next(i for i, s in enumerate(steps) if "releases" in s.get("run", "")))
 
+    def test_a_release_asks_the_instance_to_pin_it_and_passes_with_none_named(self):
+        """Rule 1: the instance is named by a secret of the release environment, never in this tree. The job holding it
+        runs after the release, with no permission of its own and no checkout."""
+        doc = workflow("release.yml")
+        pin = doc["jobs"]["pin"]
+        self.assertEqual((pin["needs"], pin["environment"], pin["permissions"]), ("release", "release", {}))
+        self.assertNotIn("secrets.", yaml.safe_dump(doc["jobs"]["release"]))
+        (step,) = pin["steps"]
+        self.assertEqual(step["env"], {"VERSION": "${{ inputs.version }}", "INSTANCE_REPOSITORY": "${{ secrets.INSTANCE_REPOSITORY }}",
+                                       "GH_TOKEN": "${{ secrets.INSTANCE_DISPATCH_TOKEN }}"})
+        self.assertNotIn("${{", step["run"])
+        token, instance = "github_pat_DISPATCH_VALUE", "someone/their-instance"
+        dispatch = ["api", "-X", "POST", f"repos/{instance}/actions/workflows/bump-proxmox.yml/dispatches",
+                    "-f", "ref=main", "-f", "inputs[tag]=v1.2.3"]
+        cases = (("no instance", "", token, "0", 0, [], "no instance was asked"),
+                 ("neither", "", "", "0", 0, [], "no instance was asked"),
+                 ("no token", instance, "", "0", 1, [], "INSTANCE_DISPATCH_TOKEN is not set"),
+                 ("not a repository", "someone/their/instance", token, "0", 1, [], "is not owner/name"),
+                 ("dispatched", instance, token, "0", 0, [dispatch], "Asked the instance's bump-proxmox workflow to pin v1.2.3."),
+                 ("refused", instance, token, "1", 1, [dispatch], "could not be started"))
+        for label, repo, tok, gh_rc, rc, calls, said in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as d:
+                log = Path(d, "gh.log")
+                log.write_text("")
+                gh = Path(d, "gh")
+                gh.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_LOG"\n[ "$FAKE_RC" = 0 ] || echo "gh: HTTP 422" >&2\nexit "$FAKE_RC"\n')
+                gh.chmod(0o755)
+                r = subprocess.run(github_shell(doc, pin, step), cwd=d, capture_output=True, text=True, check=False,
+                                   env=child_env({"PATH": f"{d}:{caller_path()}", "FAKE_LOG": str(log), "FAKE_RC": gh_rc, "VERSION": "1.2.3",
+                                                  "INSTANCE_REPOSITORY": repo, "GH_TOKEN": tok}))
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, rc, out)
+                self.assertIn(said, out)
+                self.assertEqual("gh: HTTP 422" in r.stderr, label == "refused")  # gh's own reason reaches the log
+                self.assertEqual(log.read_text().splitlines(), [" ".join(c) for c in calls])
+                for hidden in (token, instance, "someone/their/instance"):  # the step itself prints neither; GitHub masks gh's words
+                    self.assertNotIn(hidden, out)
+
     def test_every_job_that_runs_steps_has_a_timeout(self):
         """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
         for f in sorted(WF.glob("*.yml")):
@@ -1266,6 +1345,102 @@ class OwnCI(unittest.TestCase):
                 if "uses" not in j:
                     with self.subTest(workflow=f.name, job=name):
                         self.assertIsInstance(j.get("timeout-minutes"), int)
+
+
+FAKE_DRIFT_GH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+case "$*" in
+  "release view "*) echo "$FAKE_LATEST" ;;
+  "api repos/o/homelab-platform/releases --paginate "*) printf '%s\\n' $FAKE_TAGS ;;
+  "api repos/o/homelab-platform/commits/tags/"*) echo "$FAKE_SHA" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+class Drift(unittest.TestCase):
+    """platform-drift.yml: CI's jobs at the newest platform release inside compat.yml's range, and the issue; never required."""
+
+    def setUp(self):
+        self.doc = workflow(DRIFT_WF)
+        self.jobs = self.doc["jobs"]
+
+    def test_it_is_scheduled_or_dispatched_and_only_the_issue_job_may_write(self):
+        self.assertEqual(set(self.doc[True]), {"schedule", "workflow_dispatch"})
+        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+        self.assertEqual(list(self.jobs), ["newest", "test", "issue"])
+        self.assertNotIn("permissions", self.jobs["newest"])
+        self.assertEqual(self.jobs["issue"]["permissions"], {"issues": "write"})
+        self.assertEqual((WF / DRIFT_WF).read_text().count("write"), 2)  # the issue job's key and its comment
+        self.assertNotIn("secrets.", (WF / DRIFT_WF).read_text())
+
+    def test_the_job_that_runs_platform_code_is_ci_reading_only(self):
+        self.assertEqual(self.jobs["test"], {"needs": "newest", "if": "needs.newest.outputs.sha != ''", "permissions": {"contents": "read"},
+                                             "uses": "./.github/workflows/ci.yml", "with": {"platform_sha": "${{ needs.newest.outputs.sha }}"}})
+
+    def test_the_issue_job_checks_nothing_out_and_does_not_wait_for_the_tests(self):
+        issue = self.jobs["issue"]
+        self.assertEqual(issue["needs"], "newest")
+        (step,) = issue["steps"]
+        self.assertNotIn("uses", step)
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}", "PLATFORM": "${{ github.repository_owner }}/homelab-platform",
+                                       "PIN": "${{ needs.newest.outputs.pin }}", "LATEST": "${{ needs.newest.outputs.latest }}"})
+        self.assertNotIn("${{", step["run"])
+        self.assertNotIn("platform/", step["run"])
+
+    def find(self, compat, latest, tags, sha):
+        """The `find` step in a directory holding compat and this repository's scripts, against a fake gh: (rc, outputs, output, calls)."""
+        newest = self.jobs["newest"]
+        (step,) = [s for s in newest["steps"] if s.get("id") == "find"]
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}", "PLATFORM": "${{ github.repository_owner }}/homelab-platform"})
+        self.assertNotIn("${{", step["run"])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "compat.yml").write_text(compat)
+            (d / "scripts").symlink_to(ROOT / "scripts")
+            (d / "bin").mkdir()
+            (d / "bin/gh").write_text(FAKE_DRIFT_GH)
+            (d / "bin/gh").chmod(0o755)
+            (d / "bin/python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+            (d / "bin/python3").chmod(0o755)
+            for f in ("out", "log"):
+                (d / f).write_text("")
+            r = subprocess.run(github_shell(self.doc, newest, step), cwd=d, capture_output=True, text=True, check=False,
+                               env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "GITHUB_OUTPUT": str(d / "out"), "FAKE_LOG": str(d / "log"),
+                                              "PLATFORM": "o/homelab-platform", "GH_TOKEN": "t", "FAKE_LATEST": latest,
+                                              "FAKE_TAGS": " ".join(tags), "FAKE_SHA": sha}))
+            outputs = dict(line.split("=", 1) for line in (d / "out").read_text().splitlines())
+            return r.returncode, outputs, r.stdout + r.stderr, (d / "log").read_text().splitlines()
+
+    def test_the_newest_release_inside_the_range_is_resolved_through_its_tag_to_a_full_sha(self):
+        compat = '---\nplatform: ">=v0.6.2 <v1.0.0"\nci_platform: v0.7.0\nci_platform_sha: {}\n'.format("a" * 64)
+        tags = ["v1.0.0", "v0.7.1", "v0.10.0", "v0.7.0", "v0.6.2", "v0.6.1"]
+        for sha in ("b" * 64, "c" * 40):
+            with self.subTest(sha=sha):
+                rc, outputs, out, calls = self.find(compat, "v1.0.0", tags, sha)
+                self.assertEqual((rc, outputs), (0, {"pin": "v0.7.0", "latest": "v1.0.0", "sha": sha}), out)
+                self.assertEqual(calls[-1], "api repos/o/homelab-platform/commits/tags/v0.10.0 --jq .sha")
+        self.assertEqual(self.jobs["newest"]["outputs"], {k: f"${{{{ steps.find.outputs.{k} }}}}" for k in ("pin", "latest", "sha")})
+
+    def test_no_commit_is_named_while_ci_platform_is_the_newest_inside_the_range(self):
+        compat = '---\nplatform: ">=v0.6.2 <v0.7.1"\nci_platform: v0.7.0\n'
+        rc, outputs, out, calls = self.find(compat, "v0.7.1", ["v0.7.1", "v0.7.0", "v0.6.2"], "b" * 64)
+        self.assertEqual((rc, outputs), (0, {"pin": "v0.7.0", "latest": "v0.7.1", "sha": ""}), out)
+        self.assertEqual([c for c in calls if "/commits/" in c], [])
+
+    def test_anything_but_a_full_sha_a_version_or_a_range_fails_the_job(self):
+        good = '---\nplatform: ">=v0.6.2 <v1.0.0"\nci_platform: v0.7.0\n'
+        tags = ["v0.7.1", "v0.7.0"]
+        for label, compat, latest, given, sha in (
+                ("a short sha", good, "v0.7.1", tags, "b" * 7), ("a branch", good, "v0.7.1", tags, "main"), ("no sha", good, "v0.7.1", tags, ""),
+                ("an unquoted range", good.replace('"', ""), "v0.7.1", tags, "b" * 64),
+                ("no release inside the range", good, "v1.0.0", ["v1.0.0", "v0.6.1"], "b" * 64),
+                ("a latest that is no version", good, "nightly", tags, "b" * 64),
+                ("no ci_platform", '---\nplatform: ">=v0.6.2 <v1.0.0"\n', "v0.7.1", tags, "b" * 64)):
+            with self.subTest(case=label):
+                rc, outputs, out, _ = self.find(compat, latest, given, sha)
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual(outputs, {})
 
 
 if __name__ == "__main__":

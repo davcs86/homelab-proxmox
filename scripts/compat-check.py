@@ -7,6 +7,7 @@ shape bump-platform writes) that is the tag <platform-dir> gives that commit, in
 <platform-dir> is checked out at the pinned commit. nodes/ holds only <site>.yml files, each valid against
 schemas/site.schema.json and consistent with itself (unique names and VMIDs, members, templates, images).
 compat-check.py --sites <config-dir>: the site files only (the Terraform jobs, before any secret).
+compat-check.py --newest '<range>': of the tags on stdin, prints the highest vX.Y.Z inside the range (platform-drift).
 Exit 0, or 1 naming each file and problem."""
 import json
 import os
@@ -76,6 +77,12 @@ def in_range(spec, tag):
     if not bounds or not all(bounds):
         return None
     return all(OPS[b[1]](version(tag), version(b[2])) for b in bounds)
+
+
+def newest(spec, tags):
+    """The highest vX.Y.Z of tags inside spec, or None when there is none or spec is not a range."""
+    inside = [t for t in tags if TAG.fullmatch(t) and in_range(spec, t)]
+    return max(inside, key=version) if inside else None
 
 
 def range_problems(compat, where, tag):
@@ -259,6 +266,13 @@ def main(argv):
         problems, files = site_problems(Path(argv[1]).resolve())
         print("\n".join(problems) or f"{len(files)} site file(s) valid: {', '.join(f'nodes/{f.name}' for f in files) or 'none'}")
         return 1 if problems else 0
+    if len(argv) == 2 and argv[0] == "--newest":
+        tag = newest(argv[1], sys.stdin.read().split())
+        if tag is None:
+            print(f"no vX.Y.Z on stdin is inside {argv[1]!r}, or that is not a list of <op>vX.Y.Z", file=sys.stderr)
+            return 1
+        print(tag)
+        return 0
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
