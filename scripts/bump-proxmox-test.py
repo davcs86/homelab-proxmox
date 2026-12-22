@@ -32,6 +32,7 @@ HOME, PLAT = "o/homelab-proxmox", "o/homelab-platform"
 H1, H2, H3 = "a" * 40, "b" * 40, "f" * 40
 P3, P4, P41 = "c" * 64, "d" * 64, "e" * 64
 DAY = 86400
+MINUTE = 1 / 1440  # in days
 NOW = 1_800_000_000
 IN_RANGE, NEEDS_NEWER = ">=v0.3.0 <v1.0.0", ">=v0.4.0 <v1.0.0"
 
@@ -72,14 +73,14 @@ def read(d):
 
 
 class PickPlatform(unittest.TestCase):
-    def test_the_newest_in_range_out_the_cooldown_and_newer_than_the_pin(self):
-        releases = [release("v0.3.0", 60), release("v0.4.0", 20), release("v0.4.2", 15), release("v0.4.3", 13),
+    def test_the_newest_in_range_and_newer_than_the_pin_whatever_its_age(self):
+        releases = [release("v0.3.0", 60), release("v0.4.0", 20), release("v0.4.2", 15), release("v0.4.3", 0),
                     release("v1.0.0", 40), release("v0.5.0", 40, draft=True), "junk", {"tag_name": "v0.4.9"}]
-        self.assertEqual(bx.pick_platform(releases, NOW, NEEDS_NEWER, "v0.3.0"), "v0.4.2")
+        self.assertEqual(bx.pick_platform(releases, NOW, NEEDS_NEWER, "v0.3.0"), "v0.4.3")
         self.assertEqual(bx.pick_platform(releases, NOW, ">=v0.3.0 <v0.4.0", "v0.2.0"), "v0.3.0")
 
     def test_none_qualifies(self):
-        for releases, spec, current in (([release("v0.4.0", 13)], NEEDS_NEWER, "v0.3.0"),
+        for releases, spec, current in (([release("v0.4.0", 13, draft=True)], NEEDS_NEWER, "v0.3.0"),
                                         ([release("v0.3.0", 60)], NEEDS_NEWER, "v0.3.0"),
                                         ([release("v0.2.0", 60)], "<v0.3.0", "v0.3.0")):  # never a downgrade
             with self.subTest(releases=releases, spec=spec), self.assertRaisesRegex(bx.BumpError, "no platform release"):
@@ -196,10 +197,9 @@ def red(tag, number=7, state="OPEN", cross=False):
 class Run(unittest.TestCase):
     def run_bump(self, compat=IN_RANGE, home=None, platform=None, prs=None, token=TOKEN, files=None, compat_text=None, tag=None):
         now = int(time.time())
-        data = {"releases": {HOME: home if home is not None else [release("v0.1.0", 60, now), release("v0.2.0", 20, now),
-                                                                   release("v0.3.0", 3, now)],
-                             PLAT: platform if platform is not None else [release("v0.3.0", 60, now), release("v0.4.0", 20, now),
-                                                                          release("v0.4.1", 5, now)]},
+        # The newest release of each repository is a minute old: the owner's own releases wait out no cooldown.
+        data = {"releases": {HOME: home if home is not None else [release("v0.1.0", 60, now), release("v0.2.0", MINUTE, now)],
+                             PLAT: platform if platform is not None else [release("v0.3.0", 60, now), release("v0.4.0", MINUTE, now)]},
                 "compat": f"---\nplatform: \"{compat}\"\nci_platform: v0.4.0\n" if compat_text is None else compat_text,
                 "commits": COMMITS, "prs": prs or {}}
         d = Path(tempfile.mkdtemp())
@@ -255,26 +255,27 @@ class Run(unittest.TestCase):
         self.assertIn("PLATFORM_BUMP_TOKEN", r.stdout)
         self.assertEqual((self.calls(), self.pushes.read_text()), ([], ""))
 
-    def test_cooldown_not_met_proposes_nothing(self):
-        for home in ([release("v0.2.0", 13, int(time.time()))], []):
+    def test_no_published_release_proposes_nothing(self):
+        for home in ([release("v0.2.0", 20, int(time.time()), draft=True)], []):
             with self.subTest(home=home):
                 r = self.run_bump(home=home)
-                self.assert_nothing_proposed(r, "no homelab-proxmox release is 14 days old yet")
+                self.assert_nothing_proposed(r, "homelab-proxmox has no published release")
 
-    def test_a_named_release_is_pinned_whatever_its_age(self):
-        r = self.run_bump(tag="v0.3.0")  # 3 days old: the scheduled run pins v0.2.0
+    def test_a_named_release_is_pinned_though_a_newer_one_is_out(self):
+        now = int(time.time())  # the scheduled run pins v0.3.0
+        r = self.run_bump(tag="v0.2.0", home=[release("v0.1.0", 60, now), release("v0.2.0", 20, now), release("v0.3.0", 3, now)])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         (create,) = self.calls("pr", "create")
-        self.assertEqual(create[create.index("--title") + 1], "Bump homelab-proxmox to v0.3.0")
-        self.assertEqual(self.committed()[0], "Bump homelab-proxmox to v0.3.0")
+        self.assertEqual(create[create.index("--title") + 1], "Bump homelab-proxmox to v0.2.0")
+        self.assertEqual(self.committed()[0], "Bump homelab-proxmox to v0.2.0")
         after = self.workflows()
         for name in ("bump-proxmox.yml", "db-host.yml", "proxmox-upgrade.yml"):
-            self.assertIn(f"@{H3}", after[name])
+            self.assertIn(f"@{H2}", after[name])
             self.assertNotIn(H1, after[name])
         self.assertIn(f"platform_ref: {P3}  # v0.3.0\n", after["db-host.yml"])
-        self.assertEqual([c[1] for c in self.calls("api") if "/contents/compat.yml" in c[1]], [f"repos/{HOME}/contents/compat.yml?ref={H3}"])
+        self.assertEqual([c[1] for c in self.calls("api") if "/contents/compat.yml" in c[1]], [f"repos/{HOME}/contents/compat.yml?ref={H2}"])
 
-    def test_an_empty_tag_is_the_scheduled_choice(self):
+    def test_an_empty_tag_is_the_scheduled_choice_the_newest_release_a_minute_old(self):
         r = self.run_bump(tag="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         (create,) = self.calls("pr", "create")
@@ -306,15 +307,15 @@ class Run(unittest.TestCase):
                 self.assertIn("tag is not vX.Y.Z; nothing proposed", r.stdout)
                 self.assertEqual((self.calls(), self.pushes.read_text()), ([], ""))
 
-    def test_a_named_release_still_waits_for_a_platform_out_the_cooldown(self):
-        now = int(time.time())
-        r = self.run_bump(tag="v0.3.0", compat=NEEDS_NEWER, platform=[release("v0.3.0", 60, now), release("v0.4.0", 13, now)])
+    def test_a_named_release_still_waits_for_a_platform_release_inside_its_range(self):
+        r = self.run_bump(tag="v0.2.0", compat=NEEDS_NEWER, platform=[release("v0.3.0", 60, int(time.time()))])
         self.assert_nothing_proposed(r, "waits")
-        self.assertIn("homelab-proxmox v0.3.0 needs the platform", r.stdout)
+        self.assertIn("homelab-proxmox v0.2.0 needs the platform", r.stdout)
 
-    def test_a_release_past_the_first_hundred_is_still_found(self):
+    def test_a_named_release_past_the_first_hundred_is_still_found(self):
         now = int(time.time())
-        r = self.run_bump(home=[release(f"v0.3.{i}", 1, now) for i in range(100)] + [release("v0.2.0", 20, now), release("v0.1.0", 60, now)])
+        r = self.run_bump(tag="v0.2.0", home=[release(f"v0.3.{i}", 1, now) for i in range(100)] + [release("v0.2.0", 20, now),
+                                                                                                    release("v0.1.0", 60, now)])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.calls("pr", "create")), 1, r.stdout)
         self.assertEqual([c[1] for c in self.calls("api") if "/releases?" in c[1]],
@@ -358,11 +359,14 @@ class Run(unittest.TestCase):
         self.assertIn("v0.4.0", comment)
 
     def test_a_red_pr_newer_than_the_combined_one_stays_open(self):
-        r = self.run_bump(compat=NEEDS_NEWER, prs={"bump/platform": [red("v0.4.1")]})  # v0.4.1 is 5 days old: v0.4.0 is pinned
+        now = int(time.time())  # v1.0.0 is outside the range: v0.4.0 is pinned
+        r = self.run_bump(compat=NEEDS_NEWER, prs={"bump/platform": [red("v1.0.0")]},
+                          platform=[release("v0.3.0", 60, now), release("v0.4.0", MINUTE, now), release("v1.0.0", MINUTE, now)])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(len(self.calls("pr", "create")), 1)
+        (create,) = self.calls("pr", "create")
+        self.assertEqual(create[create.index("--title") + 1], "Bump homelab-proxmox to v0.2.0 and the platform to v0.4.0")
         self.assertEqual(self.calls("pr", "close"), [])
-        self.assertIn("v0.4.1", self.summary.read_text())
+        self.assertIn("v1.0.0", self.summary.read_text())
 
     def test_a_fork_or_unrecognised_pr_on_the_platform_branch_is_left_alone(self):
         prs = {"bump/platform": [red("v0.4.0", cross=True), {**red("v0.4.0", 8), "title": "Something else"}]}
@@ -372,7 +376,7 @@ class Run(unittest.TestCase):
 
     def test_incompatible_without_an_eligible_platform_proposes_nothing(self):
         now = int(time.time())
-        r = self.run_bump(compat=NEEDS_NEWER, platform=[release("v0.3.0", 60, now), release("v0.4.0", 13, now)],
+        r = self.run_bump(compat=NEEDS_NEWER, platform=[release("v0.3.0", 60, now), release("v0.4.0", 13, now, draft=True)],
                           prs={"bump/platform": [red("v0.4.0")]})
         self.assert_nothing_proposed(r, "waits")
         self.assertIn(NEEDS_NEWER, r.stdout)

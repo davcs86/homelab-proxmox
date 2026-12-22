@@ -1,6 +1,6 @@
 ---
 # The platform releases this repository's workflows and roles work with, and the one its own CI runs against.
-platform: ">=v0.6.2 <v1.0.0"
-ci_platform: v0.7.0
+platform: ">=v0.8.0 <v1.0.0"
+ci_platform: v0.8.0
 # The full commit of ci_platform's tag; CI checks the platform out at this commit only.
-ci_platform_sha: 273e2788338afbbf090bd77331e9518ad9eb76c0f28856b92b93b7bfb52abb5f
+ci_platform_sha: 28a56fa95e901a0e7a6abfadbb56129424166e356cd6dede0eddc0cfbb4804cd

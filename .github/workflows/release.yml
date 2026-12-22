@@ -43,15 +43,15 @@ jobs:
           path: platform
           persist-credentials: false
       - name: The commit this release may tag (the platform's release-guard.sh); a CI Gate still running is waited for
+        id: guard
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          sha="$(platform/scripts/release-guard.sh)"
-          echo "SHA=$sha" >> "$GITHUB_ENV"
+        run: platform/scripts/release-guard.sh >> "$GITHUB_OUTPUT"
       - name: Tag and publish
         env:
           VERSION: ${{ inputs.version }}
+          SHA: ${{ steps.guard.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \

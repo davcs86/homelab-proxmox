@@ -6,8 +6,8 @@ release's compat.yml excludes the platform pin; run by home-bump-proxmox.yml fro
       env: GH_TOKEN (may push workflow files), HOME_REPOSITORY, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY, RUNNER_TEMP, and
       PLATFORM_INSTANCE_DIR (the platform's check_instance loads the instance)
 
-The release is the one --tag names, else the newest one COOLDOWN_DAYS old; a platform it needs is the newest release in
-its range that old and newer than the pin, else nothing is proposed. A combined PR closes an open bump-platform PR whose
+The release is the one --tag names, else the newest one: the owner's own releases wait out no cooldown (the platform's
+bump_platform.pick). A platform it needs is the newest release in its range newer than the pin, else nothing is proposed. A combined PR closes an open bump-platform PR whose
 tag it pins or passes.
 Exit 0 having proposed or found nothing to propose; 1 naming the problem, nothing proposed."""
 import argparse
@@ -47,14 +47,14 @@ def _home_uses(repository):
 
 
 def pick_platform(releases, now, spec, current):
-    """The newest platform release COOLDOWN_DAYS old inside spec and newer than current (never a downgrade)."""
+    """The newest platform release inside spec and newer than current (never a downgrade)."""
     if cc.in_range(spec, current) is None:
         raise BumpError(f"compat.yml's platform: {spec!r} is not a list of <op>vX.Y.Z")
     wanted = [r for r in releases if isinstance(r, dict) and isinstance(r.get("tag_name"), str) and bp.TAG.fullmatch(r["tag_name"])
               and cc.in_range(spec, r["tag_name"]) and cc.version(r["tag_name"]) > cc.version(current)]
     tag = bp.pick(wanted, now)
     if tag is None:
-        raise BumpError(f"no platform release inside {spec} and newer than {current} is {bp.COOLDOWN_DAYS} days old yet")
+        raise BumpError(f"no platform release is inside {spec} and newer than {current}")
     return tag
 
 
@@ -121,7 +121,7 @@ def _gh_json(*args):
 
 
 def _releases(repository):
-    """Every release, page by page: with over 100 younger than the cooldown, the one to pin is not on the first page."""
+    """Every release, page by page: the one --tag names may be past the first hundred."""
     found, page = [], 1
     while True:
         batch = _gh_json("api", f"repos/{repository}/releases?per_page=100&page={page}")
@@ -189,7 +189,7 @@ def run(workflows, now, named=""):
     except BumpError:
         raise BumpError(f"{named} is not a published release of {home.split('/')[1]}") from None
     if tag is None:
-        _say(f"Nothing proposed: no {home.split('/')[1]} release is {bp.COOLDOWN_DAYS} days old yet.")
+        _say(f"Nothing proposed: {home.split('/')[1]} has no published release.")
         return 0
     _, tags = home_pins([p.read_text() for p in workflows.glob("*.y*ml") if p.is_file()], home)
     if any(cc.version(t) >= cc.version(tag) for t in tags):

@@ -89,7 +89,7 @@ def preflight(facts, host="pve", site_edit=None, resources=(), configs=None, tas
                             "play.yml", "-e", f"pve_site=example instance_dir={instance}",
                             "-e", json.dumps({"proxmox_host_addresses": {host: "100.64.0.20"}})], cwd=d,  # as the workflow passes them
                            env=child_env({"ANSIBLE_ROLES_PATH": str(ROOT / "roles"), "ANSIBLE_LIBRARY": str(Path(d, "library")),
-                                          "PATH": f"{bins}:{caller_path()}", "PYTHONDONTWRITEBYTECODE": "1"}),  # no .pyc in roles/
+                                          "PATH": f"{bins}:{caller_path()}"}),
                            capture_output=True, text=True, check=False)
         return r.returncode, r.stdout + r.stderr, log.read_text() if log.exists() else ""
 

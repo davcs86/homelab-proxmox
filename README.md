@@ -93,11 +93,11 @@ Storage types are `dir`, `nfs` and `zfspool`, each with the options the schema l
 
 A config repository's `bump-proxmox` calls `home-bump-proxmox.yml` (inputs `platform_repository`, `platform_ref`, `tag`; on
 `main` only, in the `platform-bump` environment with `PLATFORM_BUMP_TOKEN`, which may push workflow files). It opens one PR
-on `bump/proxmox` moving every home caller to the newest release at least 14 days old, or to the release `tag` names
-whatever its age (the caller takes `tag` as a `workflow_dispatch` input and passes it on: a release here dispatches it),
+on `bump/proxmox` moving every home caller to the newest release (the owner's own releases wait out no cooldown), or to
+the release `tag` names (the caller takes `tag` as a `workflow_dispatch` input and passes it on: a release here dispatches it),
 each line keeping its `@<sha> # vX.Y.Z` shape. When that release's `compat.yml` excludes the config's platform pin, the
 same PR moves every platform caller and every home caller's `platform_ref:` to the newest platform release in that range
-at least 14 days old (as `bump-platform` would; a `tag` names the home release only), and closes an open `bump-platform`
+(as `bump-platform` would; a `tag` names the home release only), and closes an open `bump-platform`
 PR whose release it pins or passes; a newer one stays open.
 With no such platform release, the release waits and nothing is proposed. A PR closed without merging is not proposed again.
 
@@ -112,3 +112,11 @@ together. `scripts/root-access-static-test.py` needs `requirements.txt` (python-
 `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
 `init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
 provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.
+
+One run per change: `ci.yml`'s `verdict` job calls the platform's `scripts/ci-verdict.sh` from that checkout. A push to
+`main` whose tree the merged pull request's own green run recorded (artifact `ci-green-<tree>`, 30 days) runs only `pin`,
+`verdict` and `CI Gate`. A change to `docs/`, `README.md` and `CLAUDE.md` only runs `lint`, `unit` and `history-scan`, which
+read them; the example's own `docs/` and `README.md` are not in that set (the platform's checks read them). `CI Gate`
+takes a skipped job as passed only when `verdict` said not to run it, and records the tree only after a run of every job.
+A dispatched run and a `platform-drift` run always run everything; a `platform-drift` run is at another platform, so it
+believes no record and writes none.
