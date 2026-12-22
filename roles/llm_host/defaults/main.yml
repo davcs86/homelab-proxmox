@@ -5,6 +5,10 @@ llm_host_context_length: 64000
 # Longer than the probe's period, so a model that spilled to the CPU is still loaded when the probe looks.
 llm_host_keep_alive: 30m
 llm_host_port: 11434
+# llama-server's prompt cache is container RAM and defaults to 8192 MiB, past a small container's limit. Each saved
+# prompt keeps this many checkpoints (about 50 MiB each on the first host's model; the default is 32).
+llm_host_prompt_cache_mib: 2048
+llm_host_context_checkpoints: 12
 llm_host_home: /var/lib/ollama
 # The GPU memory Ollama may use, shared (GTT) and carved out together: the site file's budget for this node.
 llm_host_gpu_budget_mib: "{{ contained_guest_site.memory_budget.gpu_shared_mib }}"

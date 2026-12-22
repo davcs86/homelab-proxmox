@@ -109,6 +109,7 @@ The tailnet join waits for step 4: headscale takes `tag:<site>` only once the po
   `templates`, `guests` (empty until you adopt or add one).
   When the Proxmox node's own name (`hostname`, `/etc/pve/nodes/<node>`) is not the tailnet name, a standalone site adds
   `node: <that name>`: Terraform addresses the node by it, and every run still reaches `host`.
+  The role also masks `tmp.mount`, so `/tmp` is on the root pool, not in RAM, from the host's next reboot (yours to do).
 - **Inventory** (`inventory/hosts.yml`): the host in group `proxmox_hosts` (the group `playbooks/proxmox-host.yml` runs on),
   with `pve_host_zfs_reserve_gib`. The workflows pass the hosts' tailnet addresses as
   `proxmox_host_addresses` and reach them as `homelab`, through sudo, with the host's name as `HostKeyAlias` in `inventory/known_hosts`:

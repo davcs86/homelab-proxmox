@@ -53,6 +53,9 @@ An integrated GPU takes model memory from the host's RAM, outside the container'
 as its ceiling (`OLLAMA_GPU_OVERHEAD` is the rest of what the driver offers), and a watchdog in the guest stops Ollama when the
 driver's own counter goes over it; the probe reports `gtt-over-budget`.
 
+Its prompt cache is in the container's `memory` instead: `llm_host_prompt_cache_mib` (2048) and `llm_host_context_checkpoints` (12)
+bound it. Ollama passes both to llama-server; `journalctl -u ollama | grep 'cache state'` shows the limit in force.
+
 ## The LLM guest
 
 Site file (the guest), then inventory:

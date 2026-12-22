@@ -787,6 +787,16 @@ class ZramSwap(unittest.TestCase):
             self.assertIn(f"not (ansible_check_mode and ({install} is changed or {conf} is changed))", by[name]["when"])
 
 
+class TmpOnDisk(unittest.TestCase):
+    """/tmp leaves RAM at the next boot; a converge never unmounts it under running programs."""
+
+    def test_the_role_masks_the_mount_and_does_not_stop_it(self):
+        main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        self.assertIn("tmp.yml", [t.get("ansible.builtin.import_tasks") for t in main])
+        tasks = yaml.safe_load((ROLE / "tasks/tmp.yml").read_text())
+        self.assertEqual([t["ansible.builtin.systemd_service"] for t in tasks], [{"name": "tmp.mount", "masked": True}])
+
+
 class KernelPin(unittest.TestCase):
     """The pin the role reads from `proxmox-boot-tool kernel list`, rendered by Ansible with the task's own vars."""
 
