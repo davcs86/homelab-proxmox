@@ -40,6 +40,7 @@ def checkout_pin():
 
 
 CHECKOUT = checkout_pin()
+NOT_RUN_BY_CI = {}  # {a scripts/ or tests/ suite ci.yml does not run: why}
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -1164,6 +1165,37 @@ class OwnCI(unittest.TestCase):
 
     def test_only_a_pull_requests_previous_run_is_cancelled(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
+
+    def test_every_test_script_is_run_by_ci(self):
+        """A suite nothing runs guards nothing. NOT_RUN_BY_CI names each exception with its reason; none today."""
+        jobs = workflow("ci.yml")["jobs"]
+        runs = {name: "\n".join(s.get("run", "") for s in j["steps"]) for name, j in jobs.items()}
+        suites = sorted(p.relative_to(ROOT).as_posix() for d in ("scripts", "tests") for p in (ROOT / d).rglob("*-test.*"))
+        self.assertGreater(len(suites), 20)
+        for suite in suites:
+            with self.subTest(suite=suite):
+                # terraform's job runs in home/terraform and names its two suites ../scripts/<name>
+                named = [j for j, text in runs.items() if re.search(rf"(?:home|\.\.)/{re.escape(suite)}(?!\S)", text)]
+                self.assertEqual(bool(named), suite not in NOT_RUN_BY_CI, named)
+                self.assertNotIn("lint", named)
+        self.assertLessEqual(set(NOT_RUN_BY_CI), set(suites))
+
+    def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
+        unit = workflow("ci.yml")["jobs"]["unit"]
+        self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+        self.assertNotIn("__pycache__", (WF / "ci.yml").read_text())
+
+    def test_the_gate_needs_every_job(self):
+        """A job the gate does not need could fail, or be skipped by a failed job it needs, under a green gate."""
+        jobs = workflow("ci.yml")["jobs"]
+        gate = jobs.pop("ci-gate")
+        self.assertEqual((gate["name"], gate["if"]), ("CI Gate", "always()"))
+        self.assertEqual(sorted(gate["needs"]), sorted(jobs))
+        echo, fail = gate["steps"]
+        for name in jobs:
+            self.assertIn(f"${{{{ needs.{name}.result }}}}", echo["run"])
+        self.assertEqual(fail["if"], "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
+        self.assertIn("exit 1", fail["run"])
 
     def test_release_runs_the_platforms_guard_at_the_ci_platform_commit(self):
         """No copy of the guard here (rule 2): the platform's, from a checkout at compat.yml's ci_platform_sha."""
