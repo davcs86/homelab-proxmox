@@ -990,6 +990,18 @@ class OwnCI(unittest.TestCase):
     def test_only_a_pull_requests_previous_run_is_cancelled(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
+    def test_release_runs_the_platforms_guard_at_the_ci_platform_commit(self):
+        """No copy of the guard here (rule 2): the platform's, from a checkout at compat.yml's ci_platform_sha."""
+        steps = workflow("release.yml")["jobs"]["release"]["steps"]
+        runs = "\n".join(s.get("run", "") for s in steps)
+        self.assertIn("awk '/^ci_platform_sha:/{print $2}' compat.yml", runs)
+        (platform,) = [s for s in steps if s.get("with", {}).get("path") == "platform"]
+        self.assertEqual(platform["with"], {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ steps.pin.outputs.sha }}",
+                                            "path": "platform", "persist-credentials": False})
+        self.assertIn('sha="$(platform/scripts/release-guard.sh)"', runs)
+        self.assertNotIn("check-runs", runs)  # the gate is read by the guard, nowhere else
+        self.assertLess(steps.index(platform), next(i for i, s in enumerate(steps) if "releases" in s.get("run", "")))
+
     def test_every_job_that_runs_steps_has_a_timeout(self):
         """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
         for f in sorted(WF.glob("*.yml")):
