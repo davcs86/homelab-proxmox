@@ -193,13 +193,6 @@ sso_smtp:
   ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
 sso_groups: [sso_people, app, app-staging, monitor]
 authelia_oidc_clients:
-  - id: beszel
-    kind: web
-    group: monitor
-    redirect_uris:
-      - "https://{{ monitor_public_hostname }}/api/oauth2-redirect"
-      - "https://{{ monitor_public_hostname }}/"
-    key: authelia_client_secret_beszel_pbkdf2
   - {id: app-web, kind: web, group: app, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_app_web_pbkdf2}
   - {id: app-staging-web, kind: web, group: app-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
@@ -212,6 +205,13 @@ authelia_oidc_clients:
      scopes: [app.read, offline_access]}
   - {id: app-staging-mcp-claude-ro, kind: mcp, group: app-staging, audience: "https://{{ staging_public_hostname }}/agent",
      scopes: [app.read, offline_access]}
+  - id: beszel
+    kind: web
+    group: monitor
+    redirect_uris:
+      - "https://{{ monitor_public_hostname }}/api/oauth2-redirect"
+      - "https://{{ monitor_public_hostname }}/"
+    key: authelia_client_secret_beszel_pbkdf2
 
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"
