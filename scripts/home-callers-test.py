@@ -53,7 +53,7 @@ GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
 HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
-              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml"]
+              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -972,13 +972,14 @@ BESZEL_SECRET = "{{{{ edge_secrets['beszel_{}_' ~ inventory_hostname | replace('
 BESZEL_PUSH = {"beszel_agent_token": BESZEL_SECRET("token"), "beszel_agent_fingerprint": BESZEL_SECRET("fingerprint")}
 BESZEL_PULL = {"beszel_agent_listen_address": "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"}
 # Per play: the inputs it passes the platform's beszel_agent (the mode is the instance's beszel_systems entry) and the
-# role it runs after (the app and agent VMs' docker group must exist).
+# role it runs after (the app and agent VMs' docker group must exist; None: no role before it).
 BESZEL = {
     "playbooks/proxmox-host.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ pve_host_heartbeat.edge_ip | default('') }}"}, "pve_host"),
     "playbooks/db.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ db_heartbeat_edge_ip }}"}, "db_host"),
     "playbooks/app.yml": (BESZEL_PUSH, "docker"),
     "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
     "playbooks/agent.yml": (BESZEL_PULL, "docker"),
+    "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),
 }
 
 
@@ -1003,12 +1004,23 @@ class BeszelAgent(unittest.TestCase):
             names = [n for n, _ in roles]
             with self.subTest(play=path):
                 self.assertEqual(names.count("beszel_agent"), 1)
-                self.assertLess(names.index(after), names.index("beszel_agent"))
+                if after is not None:
+                    self.assertLess(names.index(after), names.index("beszel_agent"))
                 entry = roles[names.index("beszel_agent")][1]
                 self.assertEqual(entry.get("vars"), inputs)
                 self.assertNotIn("beszel_agent_mode", entry.get("vars") or {})
                 # A push play passes its system's token and fingerprint: nothing of the role logs them.
                 self.assertIs(entry.get("no_log", False), "beszel_agent_token" in inputs)
+
+    def test_the_backup_play_runs_secrets_load_and_the_agent_only(self):
+        """No tailnet_host or guest role on the backup VM: nothing of its Tailscale, logins, sshd or packages changes."""
+        self.assertEqual([n for n, _ in play_roles("playbooks/backup.yml")], ["secrets_load", "beszel_agent"])
+        play = yaml.safe_load((ROOT / "playbooks/backup.yml").read_text())[1]
+        self.assertEqual(play["hosts"], "backups")
+
+    def test_update_reaches_the_backups_group(self):
+        play = yaml.safe_load((ROOT / "playbooks/guest-update.yml").read_text())[1]
+        self.assertIn("backups", play["hosts"].split(":"))
 
     def test_no_other_play_runs_the_agent(self):
         for path in set(HOME_FILES) - set(BESZEL):

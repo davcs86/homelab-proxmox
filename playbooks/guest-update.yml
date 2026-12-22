@@ -1,10 +1,11 @@
 ---
-# Mode update of the guest, db-host and app-host workflows (each limits it to its hosts): apt full-upgrade, pins held.
+# Mode update of the guest, db-host, app-host and backup-host workflows (each limits it to its hosts): apt full-upgrade,
+# pins held.
 - name: The inventory is the instance's
   ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
 
 - name: Upgrade packages inside the guests
-  hosts: guests:database:apps
+  hosts: guests:database:apps:backups
   become: "{{ ansible_user | default('root') != 'root' }}"
   gather_facts: false
   pre_tasks:

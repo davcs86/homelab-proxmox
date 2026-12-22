@@ -733,7 +733,7 @@ class Update(unittest.TestCase):
                     self.assertNotIn("--check", args)
                     self.assertEqual(args[args.index("--limit") + 1], limit)
         play = yaml.safe_load((ROOT / "playbooks/guest-update.yml").read_text())[-1]
-        self.assertEqual(play["hosts"], "guests:database:apps")
+        self.assertEqual(play["hosts"], "guests:database:apps:backups")
 
     def test_a_needed_reboot_reaches_the_summary(self):
         tasks = yaml.safe_load((ROOT / "roles/guest/tasks/update.yml").read_text())
