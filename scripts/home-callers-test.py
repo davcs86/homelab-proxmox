@@ -40,6 +40,7 @@ def checkout_pin():
 
 
 CHECKOUT = checkout_pin()
+NOT_RUN_BY_CI = {}  # {a scripts/ or tests/ suite ci.yml does not run: why}
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -1164,6 +1165,87 @@ class OwnCI(unittest.TestCase):
 
     def test_only_a_pull_requests_previous_run_is_cancelled(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
+
+    def test_every_test_script_is_run_by_ci(self):
+        """A suite nothing runs guards nothing. NOT_RUN_BY_CI names each exception with its reason; none today."""
+        jobs = workflow("ci.yml")["jobs"]
+        runs = {name: "\n".join(s.get("run", "") for s in j["steps"]) for name, j in jobs.items()}
+        suites = sorted(p.relative_to(ROOT).as_posix() for d in ("scripts", "tests") for p in (ROOT / d).rglob("*-test.*"))
+        self.assertGreater(len(suites), 20)
+        for suite in suites:
+            with self.subTest(suite=suite):
+                # terraform's job runs in home/terraform and names its two suites ../scripts/<name>
+                named = [j for j, text in runs.items() if re.search(rf"(?:home|\.\.)/{re.escape(suite)}(?!\S)", text)]
+                self.assertEqual(bool(named), suite not in NOT_RUN_BY_CI, named)
+                self.assertNotIn("lint", named)
+        self.assertLessEqual(set(NOT_RUN_BY_CI), set(suites))
+
+    def test_the_platform_commit_is_read_once_and_every_platform_checkout_is_at_it(self):
+        """Rule 3: CI runs the platform at compat.yml's ci_platform_sha only, read and checked in one job."""
+        jobs = workflow("ci.yml")["jobs"]
+        self.assertEqual((WF / "ci.yml").read_text().count("ci_platform_sha:/"), 1)
+        self.assertEqual(jobs["pin"]["outputs"], {"sha": "${{ steps.pin.outputs.sha }}"})
+        (read,) = [s for s in jobs["pin"]["steps"] if s.get("id") == "pin"]
+        self.assertIn("sha=\"$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)\"", read["run"])
+        self.assertIn('[[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||', read["run"])
+        at = {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ needs.pin.outputs.sha }}", "path": "platform",
+              "persist-credentials": False}
+        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j["steps"] if s.get("with", {}).get("path") == "platform"]
+        self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "history-scan", "lint", "platform-home-on", "unit"])
+        for name, with_ in checkouts:
+            with self.subTest(job=name):
+                self.assertEqual(with_, at)
+                self.assertEqual(jobs[name]["needs"], "pin")
+
+    def test_terraform_is_the_pinned_one_whatever_the_cache_restored(self):
+        steps = workflow("ci.yml")["jobs"]["terraform"]["steps"]
+        (cache,) = [s for s in steps if s.get("uses", "").startswith("actions/cache@")]
+        self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
+        self.assertEqual(cache["with"], {
+            "path": "${{ runner.temp }}/terraform.zip\n${{ runner.temp }}/tf-plugins\n",
+            "key": "terraform-${{ steps.tf.outputs.version }}-${{ hashFiles('home/terraform/.terraform.lock.hcl') }}"})
+        install = steps[steps.index(cache) + 1]
+        self.assertEqual(install["env"], {"VERSION": "${{ steps.tf.outputs.version }}", "SHA": "${{ steps.tf.outputs.sha }}"})
+        lines = [line.strip() for line in install["run"].splitlines()]
+        check = 'echo "$SHA  $zip" | sha256sum -c -'  # not behind ||: a zip that is not the pinned one stops the job
+        self.assertLess(next(i for i, line in enumerate(lines) if "curl" in line), lines.index(check))
+        self.assertLess(lines.index(check), next(i for i, line in enumerate(lines) if line.startswith("unzip")))
+        self.assertIn('echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tf-plugins" >> "$GITHUB_ENV"', lines)
+        self.assertIn("terraform init -backend=false -input=false", [s.get("run") for s in steps[steps.index(install):]])
+
+    def test_pins_and_the_module_name_one_terraform_version(self):
+        """pve_host and CI install pins.yml's terraform_version; terraform/versions.tf refuses any other."""
+        pin = yaml.safe_load((ROOT / "playbooks/group_vars/all/pins.yml").read_text())["terraform_version"]
+        required = re.findall(r'^\s*required_version\s*=\s*"([^"]*)"', (ROOT / "terraform/versions.tf").read_text(), re.M)
+        self.assertRegex(pin, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(required, [pin])
+
+    def test_the_lint_job_runs_lint_sh_and_nothing_else_lints(self):
+        """One list of linters, scripts/lint.sh, for CI and for a workstation: a linter named in ci.yml could drift from it."""
+        ci = (WF / "ci.yml").read_text()
+        steps = workflow("ci.yml")["jobs"]["lint"]["steps"]
+        self.assertEqual(steps[-1]["run"], "home/scripts/lint.sh")
+        for linter in ("yamllint -s", "collections ansible-lint", "--syntax-check", "shellcheck scripts", "lint-workflows.sh"):
+            with self.subTest(linter=linter):
+                self.assertNotIn(linter, ci)
+                self.assertIn(linter, (ROOT / "scripts/lint.sh").read_text())
+
+    def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
+        unit = workflow("ci.yml")["jobs"]["unit"]
+        self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+        self.assertNotIn("__pycache__", (WF / "ci.yml").read_text())
+
+    def test_the_gate_needs_every_job(self):
+        """A job the gate does not need could fail, or be skipped by a failed job it needs, under a green gate."""
+        jobs = workflow("ci.yml")["jobs"]
+        gate = jobs.pop("ci-gate")
+        self.assertEqual((gate["name"], gate["if"]), ("CI Gate", "always()"))
+        self.assertEqual(sorted(gate["needs"]), sorted(jobs))
+        echo, fail = gate["steps"]
+        for name in jobs:
+            self.assertIn(f"${{{{ needs.{name}.result }}}}", echo["run"])
+        self.assertEqual(fail["if"], "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
+        self.assertIn("exit 1", fail["run"])
 
     def test_release_runs_the_platforms_guard_at_the_ci_platform_commit(self):
         """No copy of the guard here (rule 2): the platform's, from a checkout at compat.yml's ci_platform_sha."""
