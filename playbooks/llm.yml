@@ -24,3 +24,6 @@
         fail_msg: the Mesa pin is a Debian 13 (trixie) build
   roles:
     - llm_host
+    - role: beszel_agent
+      vars:
+        beszel_agent_listen_address: "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"

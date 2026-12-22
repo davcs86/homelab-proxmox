@@ -31,3 +31,9 @@
         fail_msg: the package pins are for Debian 13 (trixie)
   roles:
     - db_host
+    - role: beszel_agent
+      no_log: true
+      vars:
+        beszel_agent_token: "{{ edge_secrets['beszel_token_' ~ inventory_hostname | replace('-', '_')] | default('') }}"
+        beszel_agent_fingerprint: "{{ edge_secrets['beszel_fingerprint_' ~ inventory_hostname | replace('-', '_')] | default('') }}"
+        beszel_agent_hub_address: "{{ db_heartbeat_edge_ip }}"

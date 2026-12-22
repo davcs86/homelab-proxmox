@@ -14,7 +14,7 @@ is in the node layout `docs/runbooks/proxmox-nodes.md` describes for a real site
 `tag:example` and `tag:ci-example` in the policy with their grants, and `scratch`, a guest set `state: up` that is
 `configure: false` (Terraform only). One part is left out: the heartbeat monitor has no `site`, so its token stays in
 `home.sops.yaml` and there is no `secrets/nodes/example/heartbeat.sops.yaml`, because the platform's `init-secrets-test.py`
-at `compat.yml`'s `ci_platform` runs on this example and expects no node-owned heartbeat in it.
+at `compat.yml`'s `ci_platform` runs on this example and expects no node-owned heartbeat in it. For the same reason it holds no Beszel pair: in a real instance that node file also holds pve's `beszel_token_pve` and `beszel_fingerprint_pve`.
 
 Every value is invented, as there. `secrets/` is encrypted to the platform's committed test key,
 `examples/instance/secrets/test-age-key.txt` in the platform (its `examples/instance/secrets/TEST-KEY.md`); this directory

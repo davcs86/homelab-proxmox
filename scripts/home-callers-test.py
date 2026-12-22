@@ -968,6 +968,64 @@ class HomeCheck(unittest.TestCase):
         self.assertTrue((ROOT / "scripts/compat-check.py").is_file())
 
 
+BESZEL_SECRET = "{{{{ edge_secrets['beszel_{}_' ~ inventory_hostname | replace('-', '_')] | default('') }}}}".format
+BESZEL_PUSH = {"beszel_agent_token": BESZEL_SECRET("token"), "beszel_agent_fingerprint": BESZEL_SECRET("fingerprint")}
+BESZEL_PULL = {"beszel_agent_listen_address": "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"}
+# Per play: the inputs it passes the platform's beszel_agent (the mode is the instance's beszel_systems entry) and the
+# role it runs after (the app and agent VMs' docker group must exist).
+BESZEL = {
+    "playbooks/proxmox-host.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ pve_host_heartbeat.edge_ip | default('') }}"}, "pve_host"),
+    "playbooks/db.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ db_heartbeat_edge_ip }}"}, "db_host"),
+    "playbooks/app.yml": (BESZEL_PUSH, "docker"),
+    "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
+    "playbooks/agent.yml": (BESZEL_PULL, "docker"),
+}
+
+
+def play_roles(path):
+    """The roles of a playbook's plays in the order Ansible runs them: (name, the entry that names it)."""
+    out = []
+    for play in yaml.safe_load((ROOT / path).read_text()):
+        for k in ("pre_tasks", "roles", "tasks", "post_tasks"):
+            for e in walk(play.get(k) or []) if k != "roles" else play.get(k) or []:
+                if k == "roles":
+                    out.append((e if isinstance(e, str) else e["role"], e))
+                for mod in ("ansible.builtin.import_role", "ansible.builtin.include_role"):
+                    if isinstance(e, dict) and mod in e:
+                        out.append((e[mod]["name"], e))
+    return out
+
+
+class BeszelAgent(unittest.TestCase):
+    def test_each_play_runs_the_agent_once_after_its_prerequisite_with_its_modes_inputs(self):
+        for path, (inputs, after) in BESZEL.items():
+            roles = play_roles(path)
+            names = [n for n, _ in roles]
+            with self.subTest(play=path):
+                self.assertEqual(names.count("beszel_agent"), 1)
+                self.assertLess(names.index(after), names.index("beszel_agent"))
+                entry = roles[names.index("beszel_agent")][1]
+                self.assertEqual(entry.get("vars"), inputs)
+                self.assertNotIn("beszel_agent_mode", entry.get("vars") or {})
+                # A push play passes its system's token and fingerprint: nothing of the role logs them.
+                self.assertIs(entry.get("no_log", False), "beszel_agent_token" in inputs)
+
+    def test_no_other_play_runs_the_agent(self):
+        for path in set(HOME_FILES) - set(BESZEL):
+            with self.subTest(play=path):
+                self.assertNotIn("beszel_agent", [n for n, _ in play_roles(path)])
+
+    def test_the_platform_role_adds_no_task_that_runs_for_real_in_check_mode(self):
+        """Rule 7: beszel_agent's own tasks honour --check; it adds no probe to PROBES."""
+        files = sorted((PLATFORM / "roles/beszel_agent").rglob("*.y*ml"))
+        self.assertTrue(files)
+        for f in files:
+            with self.subTest(file=str(f.relative_to(PLATFORM))):
+                self.assertNotRegex(f.read_text(), r"\bcheck_mode\s*:")
+                tasks = (yaml.safe_load(f.read_text()) or []) if f.parent.name in ("tasks", "handlers") else []
+                self.assertEqual([t.get("name") for t in walk(tasks) if set(t) & MODULE_KEYS], [])
+
+
 class SharedRoles(unittest.TestCase):
     def test_every_role_the_home_side_uses_is_its_own_or_the_platforms(self):
         # The platform's instance-paths-test.py asserts the home roles are absent from it.
