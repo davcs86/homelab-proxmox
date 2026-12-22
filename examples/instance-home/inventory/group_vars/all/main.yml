@@ -12,6 +12,8 @@ public_app_hostname: "app.{{ public_zone }}"
 acme_email: ops@example.com
 status_private_hostname: "status.{{ private_zone }}"
 ntfy_private_hostname: "ntfy.{{ private_zone }}"
+monitor_public_hostname: "monitor.{{ public_zone }}"
+monitor_private_hostname: "monitor.{{ private_zone }}"
 
 # ---------- DigitalOcean ----------
 do_region: ams3
@@ -72,6 +74,13 @@ body_limits:
 ntfy_alert_topic: example-alerts
 ntfy_admin_user: admin
 gatus_port: 8081
+
+beszel_port: 8090
+beszel_owner: ops_admin
+# Public half of the hub key; the SOPS beszel_hub_key must be its private half.
+beszel_hub_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMfR171nVGOuDn63tJ2wVp+70gIcdnxvcCoCoJCP1mjR"
+beszel_systems:
+  - {name: edge-01, mode: push}
 
 edge_sites:
   - {name: app-portal, kind: app, hostname: "{{ public_app_hostname }}", upstream: "{{ app_tailnet_host }}",
@@ -180,8 +189,15 @@ sso_smtp:
   sender: "{{ tenant_secrets['ok-files'].senders.a.default_sender }}"
   tls_server_name: smtp.ok-files.invalid
   ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
-sso_groups: [sso_people, app, app-staging]
+sso_groups: [sso_people, app, app-staging, monitor]
 authelia_oidc_clients:
+  - id: beszel
+    kind: web
+    group: monitor
+    redirect_uris:
+      - "https://{{ monitor_public_hostname }}/api/oauth2-redirect"
+      - "https://{{ monitor_public_hostname }}/"
+    key: authelia_client_secret_beszel_pbkdf2
   - {id: app-web, kind: web, group: app, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_app_web_pbkdf2}
   - {id: app-staging-web, kind: web, group: app-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",

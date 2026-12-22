@@ -51,10 +51,10 @@ def pick_platform(releases, now, spec, current):
         raise BumpError(f"compat.yml's platform: {spec!r} is not a list of <op>vX.Y.Z")
     wanted = [r for r in releases if isinstance(r, dict) and isinstance(r.get("tag_name"), str) and bp.TAG.fullmatch(r["tag_name"])
               and cc.in_range(spec, r["tag_name"]) and cc.version(r["tag_name"]) > cc.version(current)]
-    try:
-        return bp.pick(wanted, now)
-    except BumpError:
-        raise BumpError(f"no platform release inside {spec} and newer than {current} is {bp.COOLDOWN_DAYS} days old yet") from None
+    tag = bp.pick(wanted, now)
+    if tag is None:
+        raise BumpError(f"no platform release inside {spec} and newer than {current} is {bp.COOLDOWN_DAYS} days old yet")
+    return tag
 
 
 def home_pins(texts, repository):
@@ -181,9 +181,8 @@ def run(workflows, now):
         raise BumpError("the callers fail check-instance: " + "; ".join(problems))
     _, prepo, _, ptag_now = pin
 
-    try:
-        tag = bp.pick(_releases(home), now)
-    except BumpError:
+    tag = bp.pick(_releases(home), now)
+    if tag is None:
         _say(f"Nothing proposed: no {home.split('/')[1]} release is {bp.COOLDOWN_DAYS} days old yet.")
         return 0
     _, tags = home_pins([p.read_text() for p in workflows.glob("*.y*ml") if p.is_file()], home)

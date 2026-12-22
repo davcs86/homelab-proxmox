@@ -26,7 +26,6 @@ import hujson2json  # noqa: E402
 SCHEMA = ROOT / "schemas/site.schema.json"
 EXAMPLE = ROOT / "examples/instance-home"
 SITE = EXAMPLE / "nodes/example.yml"
-COMPAT = ROOT / "compat.yml"
 CHECK = ROOT / "scripts/compat-check.py"
 REPO = "o/homelab-platform"
 HOME_CALL = "o/homelab-proxmox/.github/workflows/home-check.yml@" + "e" * 40
@@ -480,6 +479,9 @@ class CompatCheck(unittest.TestCase):
             self.commits[tag] = git(self.platform, "rev-parse", "HEAD")
         self.config = self.tmp / "config"
         shutil.copytree(EXAMPLE, self.config)
+        # The suite's own range, so the cases below do not move with this repository's compat.yml.
+        self.compat = self.tmp / "compat.yml"
+        self.compat.write_text('---\nplatform: ">=v0.3.0 <v1.0.0"\nci_platform: v0.3.0\n')
 
     def callers(self, commit, comment, ref=None, head=None):
         git(self.platform, "checkout", "-q", head or commit)
@@ -494,8 +496,8 @@ class CompatCheck(unittest.TestCase):
             f"    uses: {HOME_CALL}  # v0.1.0\n    with:\n      platform_repository: {REPO}\n"
             f"      platform_ref: {ref or commit}{tail}\n")
 
-    def run_check(self, compat=COMPAT):
-        return subprocess.run([sys.executable, str(CHECK), str(self.config), str(compat), str(self.platform)],
+    def run_check(self, compat=None):
+        return subprocess.run([sys.executable, str(CHECK), str(self.config), str(compat or self.compat), str(self.platform)],
                               env=child_env(), capture_output=True, text=True, check=False)
 
     def assert_result(self, r, rc, *words):
