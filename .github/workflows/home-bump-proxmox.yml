@@ -10,6 +10,10 @@ on:
         description: The instance directory inside the caller's repository
         type: string
         default: .
+      tag:
+        description: Pin this release (vX.Y.Z) whatever its age; empty pins the newest release out the platform's cooldown
+        type: string
+        default: ""
       platform_repository:
         description: The platform repository the caller's platform workflows call (owner/name)
         type: string
@@ -67,10 +71,11 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Pin the release and open the pull request
         env:
+          TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ secrets.PLATFORM_BUMP_TOKEN }}
           GH_REPO: ${{ github.repository }}   # gh must not infer the repository from the platform's tree
           HOME_REPOSITORY: ${{ job.workflow_repository || github.repository }}
-        run: python3 ../home/scripts/bump_proxmox.py --workflows ../.github/workflows --now "$(date +%s)"
+        run: python3 ../home/scripts/bump_proxmox.py --workflows ../.github/workflows --now "$(date +%s)" --tag "$TAG"
       - name: The home and platform trees are unchanged
         if: always()
         run: |

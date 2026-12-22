@@ -1278,6 +1278,44 @@ class OwnCI(unittest.TestCase):
         self.assertNotIn("check-runs", runs)  # the gate is read by the guard, nowhere else
         self.assertLess(steps.index(platform), next(i for i, s in enumerate(steps) if "releases" in s.get("run", "")))
 
+    def test_a_release_asks_the_instance_to_pin_it_and_passes_with_none_named(self):
+        """Rule 1: the instance is named by a secret of the release environment, never in this tree. The job holding it
+        runs after the release, with no permission of its own and no checkout."""
+        doc = workflow("release.yml")
+        pin = doc["jobs"]["pin"]
+        self.assertEqual((pin["needs"], pin["environment"], pin["permissions"]), ("release", "release", {}))
+        self.assertNotIn("secrets.", yaml.safe_dump(doc["jobs"]["release"]))
+        (step,) = pin["steps"]
+        self.assertEqual(step["env"], {"VERSION": "${{ inputs.version }}", "INSTANCE_REPOSITORY": "${{ secrets.INSTANCE_REPOSITORY }}",
+                                       "GH_TOKEN": "${{ secrets.INSTANCE_DISPATCH_TOKEN }}"})
+        self.assertNotIn("${{", step["run"])
+        token, instance = "github_pat_DISPATCH_VALUE", "someone/their-instance"
+        dispatch = ["api", "-X", "POST", f"repos/{instance}/actions/workflows/bump-proxmox.yml/dispatches",
+                    "-f", "ref=main", "-f", "inputs[tag]=v1.2.3"]
+        cases = (("no instance", "", token, "0", 0, [], "no instance was asked"),
+                 ("neither", "", "", "0", 0, [], "no instance was asked"),
+                 ("no token", instance, "", "0", 1, [], "INSTANCE_DISPATCH_TOKEN is not set"),
+                 ("not a repository", "someone/their/instance", token, "0", 1, [], "is not owner/name"),
+                 ("dispatched", instance, token, "0", 0, [dispatch], "Asked the instance's bump-proxmox workflow to pin v1.2.3."),
+                 ("refused", instance, token, "1", 1, [dispatch], "could not be started"))
+        for label, repo, tok, gh_rc, rc, calls, said in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as d:
+                log = Path(d, "gh.log")
+                log.write_text("")
+                gh = Path(d, "gh")
+                gh.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_LOG"\n[ "$FAKE_RC" = 0 ] || echo "gh: HTTP 422" >&2\nexit "$FAKE_RC"\n')
+                gh.chmod(0o755)
+                r = subprocess.run(github_shell(doc, pin, step), cwd=d, capture_output=True, text=True, check=False,
+                                   env=child_env({"PATH": f"{d}:{caller_path()}", "FAKE_LOG": str(log), "FAKE_RC": gh_rc, "VERSION": "1.2.3",
+                                                  "INSTANCE_REPOSITORY": repo, "GH_TOKEN": tok}))
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, rc, out)
+                self.assertIn(said, out)
+                self.assertEqual("gh: HTTP 422" in r.stderr, label == "refused")  # gh's own reason reaches the log
+                self.assertEqual(log.read_text().splitlines(), [" ".join(c) for c in calls])
+                for hidden in (token, instance, "someone/their/instance"):  # the step itself prints neither; GitHub masks gh's words
+                    self.assertNotIn(hidden, out)
+
     def test_every_job_that_runs_steps_has_a_timeout(self):
         """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
         for f in sorted(WF.glob("*.yml")):

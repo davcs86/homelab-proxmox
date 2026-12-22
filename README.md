@@ -61,7 +61,12 @@ A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nod
 `compat.yml` names the platform releases this repository works with (`platform:`) and the one its CI runs against
 (`ci_platform`, at the commit `ci_platform_sha`). `platform-drift` opens an issue weekly when the platform has a newer
 release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
-a `main` whose CI Gate is green and publishes the release.
+a `main` whose CI Gate is green and publishes the release. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
+the instance repository with `tag: vX.Y.Z`, so the pin PR opens by itself. The instance (`owner/name`) and a fine-grained
+token for it (Actions: read and write, that repository only) are the secrets `INSTANCE_REPOSITORY` and
+`INSTANCE_DISPATCH_TOKEN` of the `release` environment, which only `main` may use: this repository's logs are public, and
+a secret is masked in them. Without `INSTANCE_REPOSITORY` the job says so and passes; a dispatch that fails leaves the
+release published and the run red.
 
 A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `platform_ref`, and `instance_path` when the
 instance is not the repository's root; no secret). It reads the callers in the instance's `.github/workflows` and runs
@@ -82,12 +87,14 @@ storage's `path` and an LXC `bind:<host>:<guest>` host path must be one of `data
 storage's `path` is absent or `/mnt/pve/<its id>`; compat-check and `pve_host`'s preflight both refuse anything else.
 Storage types are `dir`, `nfs` and `zfspool`, each with the options the schema lists.
 
-A config repository's `bump-proxmox` calls `home-bump-proxmox.yml` (inputs `platform_repository`, `platform_ref`; on `main`
-only, in the `platform-bump` environment with `PLATFORM_BUMP_TOKEN`, which may push workflow files). It opens one PR on
-`bump/proxmox` moving every home caller to the newest release at least 14 days old, each line keeping its
-`@<sha> # vX.Y.Z` shape. When that release's `compat.yml` excludes the config's platform pin, the same PR moves every
-platform caller and every home caller's `platform_ref:` to the newest platform release in that range at least 14 days old
-(as `bump-platform` would), and closes an open `bump-platform` PR whose release it pins or passes; a newer one stays open.
+A config repository's `bump-proxmox` calls `home-bump-proxmox.yml` (inputs `platform_repository`, `platform_ref`, `tag`; on
+`main` only, in the `platform-bump` environment with `PLATFORM_BUMP_TOKEN`, which may push workflow files). It opens one PR
+on `bump/proxmox` moving every home caller to the newest release at least 14 days old, or to the release `tag` names
+whatever its age (the caller takes `tag` as a `workflow_dispatch` input and passes it on: a release here dispatches it),
+each line keeping its `@<sha> # vX.Y.Z` shape. When that release's `compat.yml` excludes the config's platform pin, the
+same PR moves every platform caller and every home caller's `platform_ref:` to the newest platform release in that range
+at least 14 days old (as `bump-platform` would; a `tag` names the home release only), and closes an open `bump-platform`
+PR whose release it pins or passes; a newer one stays open.
 With no such platform release, the release waits and nothing is proposed. A PR closed without merging is not proposed again.
 
 ## Tests

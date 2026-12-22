@@ -29,7 +29,7 @@ isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows/home-bump-proxmox.yml"
 HOME, PLAT = "o/homelab-proxmox", "o/homelab-platform"
-H1, H2 = "a" * 40, "b" * 40
+H1, H2, H3 = "a" * 40, "b" * 40, "f" * 40
 P3, P4, P41 = "c" * 64, "d" * 64, "e" * 64
 DAY = 86400
 NOW = 1_800_000_000
@@ -185,7 +185,7 @@ done
 exec "$REAL_GIT" "$@"
 """
 TOKEN = "github_pat_SECRET_VALUE"
-COMMITS = {f"{HOME}@v0.2.0": H2, f"{HOME}@v0.1.0": H1, f"{PLAT}@v0.4.0": P4, f"{PLAT}@v0.4.1": P41, f"{PLAT}@v0.3.0": P3}
+COMMITS = {f"{HOME}@v0.3.0": H3, f"{HOME}@v0.2.0": H2, f"{HOME}@v0.1.0": H1, f"{PLAT}@v0.4.0": P4, f"{PLAT}@v0.4.1": P41, f"{PLAT}@v0.3.0": P3}
 
 
 def red(tag, number=7, state="OPEN", cross=False):
@@ -194,7 +194,7 @@ def red(tag, number=7, state="OPEN", cross=False):
 
 
 class Run(unittest.TestCase):
-    def run_bump(self, compat=IN_RANGE, home=None, platform=None, prs=None, token=TOKEN, files=None, compat_text=None):
+    def run_bump(self, compat=IN_RANGE, home=None, platform=None, prs=None, token=TOKEN, files=None, compat_text=None, tag=None):
         now = int(time.time())
         data = {"releases": {HOME: home if home is not None else [release("v0.1.0", 60, now), release("v0.2.0", 20, now),
                                                                    release("v0.3.0", 3, now)],
@@ -224,8 +224,9 @@ class Run(unittest.TestCase):
                          "HOME_REPOSITORY": HOME, "GITHUB_REPOSITORY": "owner/config", "GITHUB_STEP_SUMMARY": str(self.summary),
                          "RUNNER_TEMP": str(d), "PLATFORM_INSTANCE_DIR": str(EXAMPLE)})
         self.repo = repo
+        named = [] if tag is None else ["--tag", tag]
         r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_proxmox.py"), "--workflows", str(repo / ".github/workflows"),
-                            "--now", str(now)], cwd=PLATFORM, env=env, capture_output=True, text=True, check=False)
+                            "--now", str(now), *named], cwd=PLATFORM, env=env, capture_output=True, text=True, check=False)
         self.assertNotIn(TOKEN, r.stdout + r.stderr + self.summary.read_text())
         return r
 
@@ -259,6 +260,57 @@ class Run(unittest.TestCase):
             with self.subTest(home=home):
                 r = self.run_bump(home=home)
                 self.assert_nothing_proposed(r, "no homelab-proxmox release is 14 days old yet")
+
+    def test_a_named_release_is_pinned_whatever_its_age(self):
+        r = self.run_bump(tag="v0.3.0")  # 3 days old: the scheduled run pins v0.2.0
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (create,) = self.calls("pr", "create")
+        self.assertEqual(create[create.index("--title") + 1], "Bump homelab-proxmox to v0.3.0")
+        self.assertEqual(self.committed()[0], "Bump homelab-proxmox to v0.3.0")
+        after = self.workflows()
+        for name in ("bump-proxmox.yml", "db-host.yml", "proxmox-upgrade.yml"):
+            self.assertIn(f"@{H3}", after[name])
+            self.assertNotIn(H1, after[name])
+        self.assertIn(f"platform_ref: {P3}  # v0.3.0\n", after["db-host.yml"])
+        self.assertEqual([c[1] for c in self.calls("api") if "/contents/compat.yml" in c[1]], [f"repos/{HOME}/contents/compat.yml?ref={H3}"])
+
+    def test_an_empty_tag_is_the_scheduled_choice(self):
+        r = self.run_bump(tag="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (create,) = self.calls("pr", "create")
+        self.assertEqual(create[create.index("--title") + 1], "Bump homelab-proxmox to v0.2.0")
+
+    def test_a_named_release_older_than_the_pin_is_never_a_downgrade(self):
+        r = self.run_bump(tag="v0.1.0", files=config_files(sha=H2, tag="v0.2.0"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already pin", r.stdout)
+        self.assertEqual((self.pushes.read_text(), self.calls("pr", "create")), ("", []))
+        self.assertEqual(self.workflows(), config_files(sha=H2, tag="v0.2.0"))
+
+    def test_a_named_release_that_is_not_published_proposes_nothing(self):
+        now = int(time.time())
+        for label, home in (("unknown", None), ("draft", [release("v0.1.0", 60, now), release("v0.9.0", 1, now, draft=True)]),
+                            ("prerelease", [release("v0.1.0", 60, now), release("v0.9.0", 1, now, prerelease=True)])):
+            with self.subTest(case=label):
+                r = self.run_bump(tag="v0.9.0", home=home)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("v0.9.0 is not a published release of homelab-proxmox; nothing proposed", r.stdout)
+                self.assertEqual((self.pushes.read_text(), self.calls("pr")), ("", []))
+                self.assertEqual(self.workflows(), config_files())
+
+    def test_a_tag_that_is_not_a_version_stops_before_any_call(self):
+        for tag in ("0.3.0", "v0.3", "main", "v0.3.0 --x", "v0.3.0\nv0.2.0"):
+            with self.subTest(tag=tag):
+                r = self.run_bump(tag=tag)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("tag is not vX.Y.Z; nothing proposed", r.stdout)
+                self.assertEqual((self.calls(), self.pushes.read_text()), ([], ""))
+
+    def test_a_named_release_still_waits_for_a_platform_out_the_cooldown(self):
+        now = int(time.time())
+        r = self.run_bump(tag="v0.3.0", compat=NEEDS_NEWER, platform=[release("v0.3.0", 60, now), release("v0.4.0", 13, now)])
+        self.assert_nothing_proposed(r, "waits")
+        self.assertIn("homelab-proxmox v0.3.0 needs the platform", r.stdout)
 
     def test_a_release_past_the_first_hundred_is_still_found(self):
         now = int(time.time())
@@ -390,8 +442,9 @@ class Workflow(unittest.TestCase):
     def test_only_main_in_the_platform_bump_environment_reads_the_token(self):
         self.assertEqual(set(self.doc[True]), {"workflow_call"})
         inputs = self.doc[True]["workflow_call"]["inputs"]
-        self.assertEqual({k: (v["type"], v.get("required", False)) for k, v in inputs.items()},
-                         {"instance_path": ("string", False), "platform_repository": ("string", True), "platform_ref": ("string", True)})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in inputs.items()},
+                         {"instance_path": ("string", False, "."), "tag": ("string", False, ""),
+                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None)})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         self.assertEqual(list(self.doc["jobs"]), ["bump"])
         self.assertEqual((self.job["if"], self.job["environment"]), ("github.ref == 'refs/heads/main'", "platform-bump"))
@@ -399,7 +452,9 @@ class Workflow(unittest.TestCase):
         text = WF.read_text()
         self.assertEqual(text.count("secrets."), 1)
         (step,) = [s for s in self.job["steps"] if "secrets." in yaml.safe_dump(s)]
-        self.assertEqual(step["run"], 'python3 ../home/scripts/bump_proxmox.py --workflows ../.github/workflows --now "$(date +%s)"')
+        self.assertEqual(step["run"],
+                         'python3 ../home/scripts/bump_proxmox.py --workflows ../.github/workflows --now "$(date +%s)" --tag "$TAG"')
+        self.assertEqual(step["env"]["TAG"], "${{ inputs.tag }}")
         self.assertEqual(step["env"]["GH_TOKEN"], "${{ secrets.PLATFORM_BUMP_TOKEN }}")
         self.assertEqual(step["env"]["HOME_REPOSITORY"], "${{ job.workflow_repository || github.repository }}")
         self.assertEqual(step["env"]["GH_REPO"], "${{ github.repository }}")
