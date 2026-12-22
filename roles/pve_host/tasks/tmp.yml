@@ -1,0 +1,7 @@
+---
+# Debian 13 mounts /tmp in RAM, up to half of it, which no memory_budget counts. Masked, /tmp is a folder of the root pool
+# from the next boot; nothing is unmounted now, since running programs hold files there.
+- name: /tmp stays on disk from the next boot
+  ansible.builtin.systemd_service:
+    name: tmp.mount
+    masked: true

@@ -54,7 +54,7 @@ services:
       - {{ agent_host_memory_secrets }}/honcho.env
     extra_hosts:
       - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
-    mem_limit: 384m
+    mem_limit: 512m
     networks:
       backend: {}
       api:
