@@ -81,6 +81,7 @@ beszel_owner: ops_admin
 beszel_hub_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMfR171nVGOuDn63tJ2wVp+70gIcdnxvcCoCoJCP1mjR"
 beszel_systems:
   - {name: edge-01, mode: push}
+  - {name: db, mode: push}
 
 edge_sites:
   - {name: app-portal, kind: app, hostname: "{{ public_app_hostname }}", upstream: "{{ app_tailnet_host }}",
