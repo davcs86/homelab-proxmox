@@ -1291,6 +1291,27 @@ class OwnCI(unittest.TestCase):
         bump = [s.get("run") for s in workflow("home-bump-proxmox.yml")["jobs"]["bump"]["steps"]]
         self.assertIn("pip install --require-hashes -r requirements.txt", bump)
 
+    def test_caddy_is_built_with_the_pins_the_platforms_one_reader_prints(self):
+        """scripts/pin.sh in the platform checkout is the one shell reader of its versions.yml: no workflow here parses the file."""
+        doc = workflow("ci.yml")
+        (build,) = [s for s in doc["jobs"]["caddy"]["steps"] if "docker build" in s.get("run", "")]
+        pins = yaml.safe_load((PLATFORM / "versions.yml").read_text())
+        keys = sorted(k for k in pins if k.startswith("caddy_"))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "docker").write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FAKE_LOG"\n')
+            Path(d, "docker").chmod(0o755)
+            subprocess.run(github_shell(doc, doc["jobs"]["caddy"], build), cwd=PLATFORM, check=True,
+                           env=child_env({"PATH": f"{d}:{caller_path()}", "FAKE_LOG": str(Path(d, "log"))}))
+            args = Path(d, "log").read_text().splitlines()
+        self.assertEqual(args[0], "build")
+        self.assertEqual(sorted(a for flag, a in zip(args, args[1:]) if flag == "--build-arg"), [f"{k.upper()}={pins[k]}" for k in keys])
+        self.assertEqual(args[-3:], ["-t", "edge-caddy:ci", "roles/stack/files/caddy"])
+        for f in sorted(WF.glob("*.yml")):
+            for line in f.read_text().splitlines():
+                if "versions.yml" in line:
+                    with self.subTest(workflow=f.name, line=line.strip()):  # the file as Ansible's variables, never parsed in a shell
+                        self.assertRegex(line, r"-e @playbooks/group_vars/all/versions\.yml\b")
+
     def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
         unit = workflow("ci.yml")["jobs"]["unit"]
         self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")
