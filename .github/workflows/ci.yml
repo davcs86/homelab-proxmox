@@ -76,6 +76,8 @@ jobs:
       - name: shellcheck
         working-directory: home
         run: shellcheck scripts/*.sh templates/app-deploy/*.sh roles/pve_host/files/pve-heartbeat
+      - name: actionlint on the workflows (the platform's pin, checksum-verified)
+        run: platform/scripts/lint-workflows.sh home
       - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
         run: python3 home/scripts/home-callers-test.py
       - name: App-deploy template (pins, secret handling, source and report steps)
