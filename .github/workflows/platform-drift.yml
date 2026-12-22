@@ -53,11 +53,14 @@ jobs:
           { echo "pin=$pin"; echo "latest=$latest"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
 
   # The platform's code runs here, read-only; skipped while the newest release in the range is ci_platform, which CI runs.
+  # ci.yml's verdict job asks for the two other read permissions, and a called job gets no more than its caller's.
   test:
     needs: newest
     if: needs.newest.outputs.sha != ''
     permissions:
+      actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
     with:
       platform_sha: ${{ needs.newest.outputs.sha }}

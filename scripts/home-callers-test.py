@@ -44,6 +44,14 @@ def checkout_pin():
 CHECKOUT = checkout_pin()
 NOT_RUN_BY_CI = {}  # {a scripts/ or tests/ suite ci.yml does not run: why}
 NOT_DRIFT = "${{ !inputs.platform_sha }}"  # ci.yml called by platform-drift.yml runs at another platform commit
+# ci.yml's verdict job (the platform's scripts/ci-verdict.sh) says what a run has to run; each job reads one answer.
+RUN, FULL = "needs.verdict.outputs.run == 'true'", "needs.verdict.outputs.full == 'true'"
+OWN_FULL = "${{ needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}"
+RECORD = "${{ needs.verdict.outputs.run == 'true' && needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}"
+LIGHT = ("lint", "unit", "history-scan")  # these read the documentation, so only a tree that already passed skips them
+HEAVY = ("platform-home-on", "caddy")
+OWN = ("home-check", "terraform")  # never in a run platform-drift.yml calls: they test nothing of its platform
+DOCS = "docs/ README.md CLAUDE.md"
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -980,7 +988,7 @@ class HomeCheck(unittest.TestCase):
         ci_platform_sha, so the example's caller names that commit, commented with ci_platform."""
         compat = yaml.safe_load((ROOT / "compat.yml").read_text())
         called = workflow("ci.yml")["jobs"]["home-check"]
-        self.assertEqual(called, {"needs": "pin", "if": NOT_DRIFT, "uses": f"./.github/workflows/{CHECK_WF}", "with": {
+        self.assertEqual(called, {"needs": ["pin", "verdict"], "if": OWN_FULL, "uses": f"./.github/workflows/{CHECK_WF}", "with": {
             "instance_path": "examples/instance-home", "platform_repository": "${{ github.repository_owner }}/homelab-platform",
             "platform_ref": "${{ needs.pin.outputs.sha }}"}})
         callers = ROOT / called["with"]["instance_path"] / ".github/workflows"
@@ -1215,11 +1223,13 @@ class OwnCI(unittest.TestCase):
               "persist-credentials": False}
         checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j.get("steps", [])
                      if s.get("with", {}).get("path") == "platform"]
-        self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "history-scan", "lint", "platform-home-on", "unit"])
+        self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "ci-gate", "history-scan", "lint", "platform-home-on", "unit", "verdict"])
         for name, with_ in checkouts:
             with self.subTest(job=name):
-                self.assertEqual(with_, at)
-                self.assertEqual(jobs[name]["needs"], "pin")
+                # The gate runs whatever pin did: with no commit its checkout fails, never the platform's default branch.
+                ref = "${{ needs.pin.outputs.sha || 'unresolved-platform-commit' }}" if name == "ci-gate" else at["ref"]
+                self.assertEqual(with_, {**at, "ref": ref})
+                self.assertIn("pin", jobs[name]["needs"])
 
     def test_a_pull_request_runs_every_job_and_only_platform_drift_runs_another_platform(self):
         """Rule 3 holds for every run a pull request, a push or a dispatch starts: `inputs.platform_sha` is empty there,
@@ -1228,13 +1238,14 @@ class OwnCI(unittest.TestCase):
         self.assertEqual(doc[True], {"pull_request": None, "push": {"branches": ["main"]}, "workflow_dispatch": None, "workflow_call": {
             "inputs": {"platform_sha": {"description": "The platform commit to run against (full SHA)", "type": "string", "required": True}}}})
         self.assertEqual(doc["permissions"], {"contents": "read"})
-        self.assertEqual((WF / "ci.yml").read_text().count("inputs."), 4)
+        self.assertEqual((WF / "ci.yml").read_text().count("inputs."), 8)
         conditional = {name: j["if"] for name, j in doc["jobs"].items() if "if" in j}
-        self.assertEqual(conditional, {"home-check": NOT_DRIFT, "terraform": NOT_DRIFT, "ci-gate": "always()"})
-        steps = {(name, s["name"]): s["if"] for name, j in doc["jobs"].items() for s in j.get("steps", []) if "if" in s}
+        self.assertEqual(conditional, {**{name: RUN for name in LIGHT}, **{name: FULL for name in HEAVY}, **{name: OWN_FULL for name in OWN},
+                                       "ci-gate": "always()"})
+        steps = {(name, s.get("name") or s.get("id") or s["uses"].split("@")[0]): s["if"]
+                 for name, j in doc["jobs"].items() for s in j.get("steps", []) if "if" in s}
         self.assertEqual(steps, {("unit", "ci_platform's tag names ci_platform_sha"): NOT_DRIFT,
-                                 ("ci-gate", "Fail on upstream failure or cancellation"):
-                                     "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"})
+                                 ("ci-gate", "name"): RECORD, ("ci-gate", "actions/upload-artifact"): RECORD})
         callers = [f.name for f in sorted(WF.glob("*.yml")) for j in workflow(f.name)["jobs"].values()
                    if j.get("uses") == "./.github/workflows/ci.yml"]
         self.assertEqual(callers, [DRIFT_WF])
@@ -1320,17 +1331,52 @@ class OwnCI(unittest.TestCase):
         self.assertIn("PYTHONDONTWRITEBYTECODE", names)  # the platform's allow-list hands it on to each suite's children
         self.assertNotIn("__pycache__", (WF / "ci.yml").read_text())
 
-    def test_the_gate_needs_every_job(self):
+    def test_every_job_but_pin_and_the_gate_runs_only_when_verdict_says_so_for_its_group(self):
+        """A job with no such condition would run on a tree verdict skipped, and one that needs no verdict cannot read it."""
+        jobs = workflow("ci.yml")["jobs"]
+        self.assertEqual(sorted(jobs), sorted({"pin", "verdict", "ci-gate", *LIGHT, *HEAVY, *OWN}))
+        for name, group in ((n, g) for g, names in ((RUN, LIGHT), (FULL, HEAVY), (OWN_FULL, OWN)) for n in names):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["if"], group)
+                self.assertIn("verdict", [jobs[name]["needs"]] if isinstance(jobs[name]["needs"], str) else jobs[name]["needs"])
+        self.assertFalse({"needs", "if"} & set(jobs["pin"]))
+
+    def test_the_gate_waits_for_every_other_job_and_judges_each_in_its_group(self):
         """A job the gate does not need could fail, or be skipped by a failed job it needs, under a green gate."""
         jobs = workflow("ci.yml")["jobs"]
         gate = jobs.pop("ci-gate")
         self.assertEqual((gate["name"], gate["if"]), ("CI Gate", "always()"))
         self.assertEqual(sorted(gate["needs"]), sorted(jobs))
-        echo, fail = gate["steps"]
+        echo, home, platform, decide = gate["steps"][:4]
         for name in jobs:
             self.assertIn(f"${{{{ needs.{name}.result }}}}", echo["run"])
-        self.assertEqual(fail["if"], "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
-        self.assertIn("exit 1", fail["run"])
+        self.assertEqual(home, {"uses": CHECKOUT, "with": {"path": "home", "persist-credentials": False}})
+        self.assertEqual(platform["uses"], CHECKOUT)
+        results = {group: " ".join(f"${{{{ needs.{name}.result }}}}" for name in names)
+                   for group, names in (("LIGHT", LIGHT), ("HEAVY", HEAVY), ("OWN", OWN))}
+        self.assertEqual(decide["env"], {"PIN": "${{ needs.pin.result }}", "VERDICT": "${{ needs.verdict.result }}",
+                                         "RUN": "${{ needs.verdict.outputs.run }}", "FULL": "${{ needs.verdict.outputs.full }}",
+                                         "OWN_FULL": "${{ inputs.platform_sha && 'false' || needs.verdict.outputs.full }}", **results})
+        self.assertEqual([line for line in decide["run"].splitlines() if not line.startswith("#")],
+                         [f'"$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" gate "${answer}" "$PIN" "$VERDICT" ${group}'
+                          for answer, group in (("RUN", "LIGHT"), ("FULL", "HEAVY"), ("OWN_FULL", "OWN"))])
+        for step in gate["steps"][:4]:  # none is skipped, whatever came before
+            self.assertNotIn("if", step)
+
+    def test_only_a_run_that_ran_every_job_at_ci_platform_records_its_tree(self):
+        """The record lets a later push run nothing: a run that skipped a job writes none, nor does one at another platform."""
+        jobs = workflow("ci.yml")["jobs"]
+        name, upload = jobs["ci-gate"]["steps"][4:]
+        self.assertEqual((name["id"], name["if"], upload["if"]), ("name", RECORD, RECORD))
+        self.assertEqual(name["env"], {"TREE": "${{ needs.verdict.outputs.tree }}"})
+        self.assertEqual(name["run"].splitlines(), ['test "$TREE" = "$(git rev-parse \'HEAD^{tree}\')"',
+                                                    'echo "name=$("$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" name "$TREE")" >> "$GITHUB_OUTPUT"',
+                                                    'echo "$TREE" > "$RUNNER_TEMP/tree"'])
+        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}$")
+        self.assertEqual(upload["with"], {"name": "${{ steps.name.outputs.name }}", "path": "${{ runner.temp }}/tree", "retention-days": 30,
+                                          "overwrite": True, "if-no-files-found": "error"})
+        uploads = [j for j in jobs for s in jobs[j].get("steps", []) if "upload-artifact" in str(s.get("uses", ""))]
+        self.assertEqual(uploads, ["ci-gate"])
 
     def test_release_runs_the_platforms_guard_at_the_ci_platform_commit(self):
         """No copy of the guard here (rule 2): the platform's, from a checkout at compat.yml's ci_platform_sha."""
@@ -1395,6 +1441,217 @@ class OwnCI(unittest.TestCase):
                         self.assertIsInstance(j.get("timeout-minutes"), int)
 
 
+# GitHub's answers from FAKE_WORLD, each filtered by the call's --jq with the real jq, as gh does.
+FAKE_VERDICT_GH = r"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(a[1] + "\n")
+world, path = json.loads(os.environ["FAKE_WORLD"]), a[1]
+if "/actions/artifacts?" in path:
+    doc = {"artifacts": [x for x in world["artifacts"] if x["name"] == path.split("name=")[1].split("&")[0]]}
+elif "/actions/workflows/ci.yml/runs?" in path:
+    doc = {"workflow_runs": world["pushes"]}
+elif "/actions/runs/" in path:
+    doc = world["runs"][path.rsplit("/", 1)[1]]
+elif path.endswith("/pulls"):
+    doc = world["pulls"]
+else:
+    sys.exit(f"fake gh: unexpected call {a}")
+sys.exit(subprocess.run(["jq", "-r", a[a.index("--jq") + 1]], input=json.dumps(doc), text=True).returncode)
+"""
+
+
+class Verdict(unittest.TestCase):
+    """ci.yml's verdict and gate steps, as written, in a repository made here beside the platform checkout, against a fake gh:
+    the script is the platform's (rule 2), the documentation set and the two guards for a platform-drift run are this file's."""
+    REPO, PR_HEAD = "o/homelab-proxmox", "4" * 40
+    ALL, DOCS_ONLY, NOTHING = ("run=true", "full=true"), ("run=true", "full=false"), ("run=false", "full=false")
+
+    def setUp(self):
+        self.doc = workflow("ci.yml")
+        self.job = self.doc["jobs"]["verdict"]
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / "home"  # the job's two checkouts: home/ and platform/
+        (self.tmp / "platform").symlink_to(PLATFORM)
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "bin/gh").write_text(FAKE_VERDICT_GH)
+        (self.tmp / "bin/gh").chmod(0o755)
+        self.log = self.tmp / "log"
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.repo))
+        self.base = self.commit({"docs/runbooks/a.md": "a", "README.md": "b", "CLAUDE.md": "c", "roles/x/tasks/main.yml": "d",
+                                 "examples/instance-home/docs/tenant-versions.md": "e", "compat.yml": "f"})
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+                              cwd=cwd, env=child_env(), capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, changes):
+        for path, text in changes.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(text)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "-m", "x")
+        return self.git(self.repo, "rev-parse", "HEAD")
+
+    def merge(self, changes):
+        """A pull request's merge commit: its first parent is the base."""
+        self.git(self.repo, "checkout", "-q", "-b", "pr")
+        self.commit(changes)
+        self.git(self.repo, "checkout", "-q", "main")
+        self.git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+
+    def world(self, event="pull_request", head=None, pulls=True, pushes=()):
+        """GitHub holding a record of HEAD's tree, of a green ci.yml run (of `event`, of commit `head`) and the pull request merged as HEAD."""
+        tree, merged = self.git(self.repo, "rev-parse", "HEAD^{tree}"), self.git(self.repo, "rev-parse", "HEAD")
+        run = {"id": 7, "head_sha": head or self.PR_HEAD, "path": ".github/workflows/ci.yml", "event": event, "conclusion": "success",
+               "repository": {"id": 1}, "head_repository": {"id": 1}, "html_url": "https://example/runs/7"}
+        pull = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": merged, "head": {"sha": self.PR_HEAD, "repo": {"full_name": self.REPO}}}
+        return {"artifacts": [{"name": f"ci-green-{tree}", "expired": False,
+                               "workflow_run": {"id": 7, "repository_id": 1, "head_repository_id": 1}}],
+                "runs": {"7": run}, "pulls": [pull] if pulls else [], "pushes": list(pushes)}
+
+    def env(self, world=None, **extra):
+        self.log.write_text("")
+        return child_env({"PATH": f"{self.tmp / 'bin'}:{caller_path()}", "GH_TOKEN": "t", "GITHUB_REPOSITORY": self.REPO,
+                          "GITHUB_SHA": self.git(self.repo, "rev-parse", "HEAD"), "GITHUB_WORKSPACE": str(self.tmp), "CI_VERDICT_WAIT": "0", "FAKE_LOG": str(self.log),
+                          "FAKE_WORLD": json.dumps(world or {"artifacts": [], "runs": {}, "pulls": [], "pushes": []}), **extra})
+
+    def step(self, event, before="", world=None):
+        """(run, full, the summary) the verdict step writes for an event."""
+        step = self.job["steps"][2]
+        out, summary = self.tmp / "out", self.tmp / "summary"
+        out.write_text("")
+        summary.write_text("")
+        r = subprocess.run(github_shell(self.doc, self.job, step), cwd=self.repo, capture_output=True, text=True, check=False,
+                           env=self.env(world, EVENT=event, BEFORE=before, DOCS=step["env"]["DOCS"], GITHUB_OUTPUT=str(out),
+                                        GITHUB_STEP_SUMMARY=str(summary)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tree, run, full = out.read_text().splitlines()
+        self.assertEqual(tree, "tree=" + self.git(self.repo, "rev-parse", "HEAD^{tree}"))
+        return run, full, summary.read_text()
+
+    def calls(self):
+        return self.log.read_text().splitlines()
+
+    def test_the_job_checks_out_two_commits_and_the_platform_at_the_pin_and_reads_only(self):
+        self.assertEqual((self.job["needs"], self.job["permissions"]), ("pin", {"actions": "read", "contents": "read", "pull-requests": "read"}))
+        self.assertNotIn("if", self.job)
+        self.assertEqual(self.job["outputs"], {k: f"${{{{ steps.verdict.outputs.{k} }}}}" for k in ("tree", "run", "full")})
+        self.assertEqual(self.job["defaults"], {"run": {"working-directory": "home"}})  # the script judges the checkout it runs in
+        home, platform, step = self.job["steps"]
+        self.assertEqual(home, {"uses": CHECKOUT, "with": {"path": "home", "fetch-depth": 2, "persist-credentials": False}})
+        self.assertEqual(platform, {"uses": CHECKOUT, "with": {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ needs.pin.outputs.sha }}",
+                                                               "path": "platform", "persist-credentials": False}})
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}", "EVENT": "${{ inputs.platform_sha && 'drift' || github.event_name }}",
+                                       "BEFORE": "${{ github.event.before }}", "DOCS": DOCS})
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["run"].count("$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh"), 1)  # no copy of it here: every call is that file's
+
+    def test_no_documentation_path_is_read_by_a_job_a_documentation_only_change_skips(self):
+        """The set skips HEAVY and OWN: what those jobs run must read none of it. The example's own docs/ and README.md are not in it."""
+        for path in DOCS.split():
+            self.assertTrue((ROOT / path).exists(), path)
+        jobs = self.doc["jobs"]
+        skipped = "\n".join(yaml.safe_dump(jobs[name]) for name in (*HEAVY, *OWN))
+        read = [ROOT / f for f in re.findall(r"(?:home|\.\.)/(scripts/[\w.-]+)", skipped)] + sorted((ROOT / "terraform").rglob("*.tf*")) \
+            + [WF / CHECK_WF, ROOT / "scripts/compat-check.py"]
+        self.assertGreater(len(read), 5)
+        for f in read:
+            with self.subTest(file=f.relative_to(ROOT).as_posix()):
+                self.assertNotRegex(f.read_text(), r"\bdocs/|README|CLAUDE\.md")
+
+    def test_a_push_of_a_tree_the_merged_pull_requests_run_passed_runs_nothing_more(self):
+        self.commit({"roles/x/tasks/main.yml": "d2"})
+        run, full, why = self.step("push", self.base, self.world())
+        self.assertEqual((run, full), self.NOTHING)
+        self.assertIn("already passed in https://example/runs/7", why)
+
+    def test_a_push_runs_everything_when_the_record_is_not_the_merged_pull_requests_run(self):
+        self.commit({"roles/x/tasks/main.yml": "d2"})
+        for case, world in (("no record", None), ("a dispatched run's record", self.world(event="workflow_dispatch")),
+                            ("a platform-drift run's record", self.world(event="schedule")),
+                            ("another branch's run", self.world(head="5" * 40)), ("no pull request merged", self.world(pulls=False))):
+            with self.subTest(case):
+                self.assertEqual(self.step("push", self.base, world)[:2], self.ALL)
+
+    def test_a_documentation_only_push_runs_the_light_jobs_alone_only_onto_a_commit_whose_own_push_ran_green(self):
+        self.commit({"docs/runbooks/a.md": "a2", "README.md": "b2", "CLAUDE.md": "c2"})
+        green = {"head_sha": self.base, "head_branch": "main", "event": "push", "conclusion": "success", "html_url": "https://example/runs/9"}
+        world = {"artifacts": [], "runs": {}, "pulls": [], "pushes": [green]}
+        run, full, why = self.step("push", self.base, world)
+        self.assertEqual((run, full), self.DOCS_ONLY)
+        self.assertEqual(why, f"Only documentation changed since `{self.base}`, which passed in https://example/runs/9: "
+                              "only lint, unit and history-scan run.\n")
+        self.assertEqual(self.step("push", self.base)[:2], self.ALL)
+
+    def test_a_documentation_only_pull_request_runs_the_light_jobs_alone_and_asks_github_nothing(self):
+        self.merge({"docs/new.md": "n", "CLAUDE.md": "c2"})
+        self.assertEqual(self.step("pull_request", world=self.world())[:2], self.DOCS_ONLY)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_outside_the_documentation_set_runs_everything(self):
+        for path in ("roles/x/tasks/main.yml", "examples/instance-home/docs/tenant-versions.md", "examples/instance-home/README.md",
+                     "compat.yml", "LICENSE", "docs.yml"):
+            with self.subTest(path=path):
+                self.merge({path: "changed", "docs/new.md": path})
+                self.assertEqual(self.step("pull_request")[:2], self.ALL)
+                self.git(self.repo, "branch", "-q", "-D", "pr")
+
+    def test_a_dispatched_run_and_a_platform_drift_run_run_everything_and_ask_github_nothing(self):
+        """`drift` is what EVENT is in a run platform-drift.yml calls: it tests another platform, so no record speaks for it."""
+        self.merge({"docs/new.md": "n"})
+        for event in ("workflow_dispatch", "drift"):
+            with self.subTest(event=event):
+                self.assertEqual(self.step(event, self.base, self.world())[:2], self.ALL)
+                self.assertEqual(self.calls(), [])
+
+    def test_the_gate_step(self):
+        gate = self.doc["jobs"]["ci-gate"]
+        decide = gate["steps"][3]
+        self.assertNotIn("${{", decide["run"])
+        ok3, ok2, skip3, skip2 = "success success success", "success success", "skipped skipped skipped", "skipped skipped"
+        for case, want, answers, light, heavy, own, *upstream in (
+                ("every job passed", 0, ("true", "true", "true"), ok3, ok2, ok2),
+                ("a tree that had passed: nothing ran", 0, ("false", "false", "false"), skip3, skip2, skip2),
+                ("documentation only: the light jobs passed, the rest skipped", 0, ("true", "false", "false"), ok3, skip2, skip2),
+                ("documentation only, history-scan skipped", 1, ("true", "false", "false"), "success success skipped", skip2, skip2),
+                ("documentation only, unit failed", 1, ("true", "false", "false"), "success failure success", skip2, skip2),
+                ("documentation only, yet caddy failed", 1, ("true", "false", "false"), ok3, "skipped failure", skip2),
+                ("a full run, caddy skipped", 1, ("true", "true", "true"), ok3, "success skipped", ok2),
+                ("a full run, terraform skipped", 1, ("true", "true", "true"), ok3, ok2, "success skipped"),
+                ("a full run, home-check failed", 1, ("true", "true", "true"), ok3, ok2, "failure success"),
+                ("a full run, lint cancelled", 1, ("true", "true", "true"), "cancelled success success", ok2, ok2),
+                ("a tree that had passed, yet lint failed", 1, ("false", "false", "false"), "failure skipped skipped", skip2, skip2),
+                ("a platform-drift run: its two own jobs skipped", 0, ("true", "true", "false"), ok3, ok2, skip2),
+                ("a platform-drift run, caddy skipped", 1, ("true", "true", "false"), ok3, "success skipped", skip2),
+                ("a platform-drift run, home-on failed", 1, ("true", "true", "false"), ok3, "failure success", skip2),
+                ("pin failed, so verdict was skipped", 1, ("", "", ""), skip3, skip2, skip2, "failure", "skipped"),
+                ("verdict failed", 1, ("", "", ""), skip3, skip2, skip2, "success", "failure"),
+                ("verdict was cancelled after giving its answers", 1, ("false", "false", "false"), skip3, skip2, skip2, "success", "cancelled"),
+                ("verdict gave run alone", 1, ("true", "", ""), ok3, ok2, ok2)):
+            with self.subTest(case):
+                pin, verdict = upstream or ("success", "success")
+                r = subprocess.run(github_shell(self.doc, gate, decide), cwd=self.repo, capture_output=True, text=True, check=False,
+                                   env=self.env(RUN=answers[0], FULL=answers[1], OWN_FULL=answers[2], PIN=pin, VERDICT=verdict,
+                                                LIGHT=light, HEAVY=heavy, OWN=own))
+                self.assertEqual(r.returncode, want, r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_record_is_named_for_the_tree_the_gate_checked_out_and_no_other(self):
+        gate = self.doc["jobs"]["ci-gate"]
+        name = gate["steps"][4]
+        tree = self.git(self.repo, "rev-parse", "HEAD^{tree}")
+        for given, rc, want in ((tree, 0, f"name=ci-green-{tree}\n"), ("5" * 40, 1, "")):
+            with self.subTest(tree=given):
+                out = self.tmp / "out"
+                out.write_text("")
+                r = subprocess.run(github_shell(self.doc, gate, name), cwd=self.repo, capture_output=True, text=True, check=False,
+                                   env=self.env(TREE=given, GITHUB_OUTPUT=str(out), RUNNER_TEMP=str(self.tmp)))
+                self.assertEqual((r.returncode, out.read_text()), (rc, want), r.stderr)
+
+
 FAKE_DRIFT_GH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case "$*" in
@@ -1423,8 +1680,15 @@ class Drift(unittest.TestCase):
         self.assertNotIn("secrets.", (WF / DRIFT_WF).read_text())
 
     def test_the_job_that_runs_platform_code_is_ci_reading_only(self):
-        self.assertEqual(self.jobs["test"], {"needs": "newest", "if": "needs.newest.outputs.sha != ''", "permissions": {"contents": "read"},
+        """A called job gets no more than its caller's permissions: these are the ones ci.yml's jobs ask for, all of them read."""
+        reads = {"actions": "read", "contents": "read", "pull-requests": "read"}
+        self.assertEqual(self.jobs["test"], {"needs": "newest", "if": "needs.newest.outputs.sha != ''", "permissions": reads,
                                              "uses": "./.github/workflows/ci.yml", "with": {"platform_sha": "${{ needs.newest.outputs.sha }}"}})
+        ci = workflow("ci.yml")
+        asked = [ci["permissions"]] + [j["permissions"] for j in ci["jobs"].values() if "permissions" in j]
+        self.assertEqual(len(asked), 2)
+        for permissions in asked:
+            self.assertLessEqual(permissions.items(), reads.items())
 
     def test_the_issue_job_checks_nothing_out_and_does_not_wait_for_the_tests(self):
         issue = self.jobs["issue"]

@@ -3,6 +3,7 @@ name: ci
 
 # Three trees as the home workflows have them: this repository in home/, the platform at compat.yml's ci_platform_sha in
 # platform/. The platform's suites run on examples/instance-home, named to them as PLATFORM_EXTERNAL_EXAMPLE.
+# What a run has to run is the platform's scripts/ci-verdict.sh's answer (the verdict job), from that checkout.
 on:
   pull_request:
   push:
@@ -50,8 +51,72 @@ jobs:
           [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  lint:
+  # run: false for a push whose tree the merged pull request's own green run passed; then nothing more runs.
+  # full: false then, and for a change to the documentation only (DOCS), which runs lint, unit and history-scan.
+  verdict:
     needs: pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tree: ${{ steps.verdict.outputs.tree }}
+      run: ${{ steps.verdict.outputs.run }}
+      full: ${{ steps.verdict.outputs.full }}
+    defaults:
+      run:
+        working-directory: home
+    steps:
+      # Two commits: a pull request's merge commit and its first parent, the base docs-only compares it with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ needs.pin.outputs.sha }}
+          path: platform
+          persist-credentials: false
+      - id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A run platform-drift.yml calls is no push and no pull request: it asks nothing and runs everything.
+          EVENT: ${{ inputs.platform_sha && 'drift' || github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          DOCS: docs/ README.md CLAUDE.md
+        run: |
+          verdict="$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          run=true full=true docs=""
+          # shellcheck disable=SC2086  # DOCS is one path per word
+          if [ "$EVENT" = push ]; then
+            passed="$("$verdict" find "$tree")"
+            if [[ "$passed" == https://* ]]; then
+              run=false full=false
+              echo "Tree \`$tree\` already passed in $passed: every later job but CI Gate is skipped." >> "$GITHUB_STEP_SUMMARY"
+            elif "$verdict" docs-only "$BEFORE" $DOCS; then
+              passed="$("$verdict" green-push "$BEFORE")"
+              if [[ "$passed" == https://* ]]; then docs="since \`$BEFORE\`, which passed in $passed"; fi
+            fi
+          elif [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2^{commit}' >/dev/null &&
+            "$verdict" docs-only "$(git rev-parse 'HEAD^1')" $DOCS; then
+            docs="against \`$(git rev-parse 'HEAD^1')\`"
+          fi
+          if [ -n "$docs" ]; then
+            full=false
+            echo "Only documentation changed $docs: only lint, unit and history-scan run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: [pin, verdict]
+    if: needs.verdict.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -74,7 +139,8 @@ jobs:
         run: home/scripts/lint.sh
 
   unit:
-    needs: pin
+    needs: [pin, verdict]
+    if: needs.verdict.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -146,8 +212,9 @@ jobs:
 
   # home-check.yml as a config repository's CI calls it, on the example and the caller committed in it.
   home-check:
-    needs: pin
-    if: ${{ !inputs.platform_sha }}  # the example's caller pins ci_platform_sha
+    needs: [pin, verdict]
+    # Not in a run platform-drift.yml calls: the example's caller pins ci_platform_sha.
+    if: ${{ needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}
     uses: ./.github/workflows/home-check.yml
     with:
       instance_path: examples/instance-home
@@ -155,7 +222,9 @@ jobs:
       platform_ref: ${{ needs.pin.outputs.sha }}
 
   terraform:
-    if: ${{ !inputs.platform_sha }}  # it uses nothing of the platform
+    needs: verdict
+    # Not in a run platform-drift.yml calls: it uses nothing of the platform.
+    if: ${{ needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -206,8 +275,10 @@ jobs:
       - name: Only a guest set down is destroyed; a protected guest never is (the real provider, offline, on a written state)
         run: python3 ../scripts/guest-destroy-test.py
 
+  # It reads every file of every commit, the documentation included: only a tree that already passed skips it.
   history-scan:
-    needs: pin
+    needs: [pin, verdict]
+    if: needs.verdict.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -251,7 +322,8 @@ jobs:
 
   # The platform's suites whose subject is a home-facing feature, on this repository's example.
   platform-home-on:
-    needs: pin
+    needs: [pin, verdict]
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -300,7 +372,8 @@ jobs:
           --require-docker --require-key
 
   caddy:
-    needs: pin
+    needs: [pin, verdict]
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -334,26 +407,71 @@ jobs:
       - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams)
         run: scripts/caddy-routing-test.sh edge-caddy:ci
 
-  # The only check the `main` ruleset should require; skipped upstream jobs count as passing.
+  # The only check the `main` ruleset should require. A skipped job passes only when verdict said not to run its group:
+  # LIGHT by run, HEAVY by full, OWN by full and never in a run platform-drift.yml calls, which also records no tree.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [pin, lint, unit, home-check, terraform, history-scan, platform-home-on, caddy]
+    needs: [pin, verdict, lint, unit, history-scan, home-check, terraform, platform-home-on, caddy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: home
     steps:
-      - name: Evaluate upstream results
+      - name: Upstream results
+        working-directory: .
         run: |
           echo "pin:          ${{ needs.pin.result }}"
+          echo "verdict:      ${{ needs.verdict.result }} (run: ${{ needs.verdict.outputs.run }}, full: ${{ needs.verdict.outputs.full }})"
           echo "lint:         ${{ needs.lint.result }}"
           echo "unit:         ${{ needs.unit.result }}"
+          echo "history-scan: ${{ needs.history-scan.result }}"
           echo "home-check:   ${{ needs.home-check.result }}"
           echo "terraform:    ${{ needs.terraform.result }}"
-          echo "history-scan: ${{ needs.history-scan.result }}"
           echo "home-on:      ${{ needs.platform-home-on.result }}"
           echo "caddy:        ${{ needs.caddy.result }}"
-      - name: Fail on upstream failure or cancellation
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
+      # With no commit from pin the checkout fails, and the gate with it: never the platform's default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPOSITORY }}
+          ref: ${{ needs.pin.outputs.sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - name: Every job passed, or verdict said not to run its group and none of it failed
+        env:
+          PIN: ${{ needs.pin.result }}
+          VERDICT: ${{ needs.verdict.result }}
+          RUN: ${{ needs.verdict.outputs.run }}
+          FULL: ${{ needs.verdict.outputs.full }}
+          OWN_FULL: ${{ inputs.platform_sha && 'false' || needs.verdict.outputs.full }}
+          LIGHT: ${{ needs.lint.result }} ${{ needs.unit.result }} ${{ needs.history-scan.result }}
+          HEAVY: ${{ needs.platform-home-on.result }} ${{ needs.caddy.result }}
+          OWN: ${{ needs.home-check.result }} ${{ needs.terraform.result }}
         run: |
-          echo "::error::One or more CI jobs failed or were cancelled"
-          exit 1
+          # shellcheck disable=SC2086  # one result per word
+          "$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" gate "$RUN" "$PIN" "$VERDICT" $LIGHT
+          # shellcheck disable=SC2086  # one result per word
+          "$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" gate "$FULL" "$PIN" "$VERDICT" $HEAVY
+          # shellcheck disable=SC2086  # one result per word
+          "$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" gate "$OWN_FULL" "$PIN" "$VERDICT" $OWN
+      - id: name
+        if: ${{ needs.verdict.outputs.run == 'true' && needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}
+        env:
+          TREE: ${{ needs.verdict.outputs.tree }}
+        run: |
+          test "$TREE" = "$(git rev-parse 'HEAD^{tree}')"
+          echo "name=$("$GITHUB_WORKSPACE/platform/scripts/ci-verdict.sh" name "$TREE")" >> "$GITHUB_OUTPUT"
+          echo "$TREE" > "$RUNNER_TEMP/tree"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ needs.verdict.outputs.run == 'true' && needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/tree
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error

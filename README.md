@@ -112,3 +112,11 @@ together. `scripts/root-access-static-test.py` needs `requirements.txt` (python-
 `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
 `init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
 provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.
+
+One run per change: `ci.yml`'s `verdict` job calls the platform's `scripts/ci-verdict.sh` from that checkout. A push to
+`main` whose tree the merged pull request's own green run recorded (artifact `ci-green-<tree>`, 30 days) runs only `pin`,
+`verdict` and `CI Gate`. A change to `docs/`, `README.md` and `CLAUDE.md` only runs `lint`, `unit` and `history-scan`, which
+read them; the example's own `docs/` and `README.md` are not in that set (the platform's checks read them). `CI Gate`
+takes a skipped job as passed only when `verdict` said not to run it, and records the tree only after a run of every job.
+A dispatched run and a `platform-drift` run always run everything; a `platform-drift` run is at another platform, so it
+believes no record and writes none.
