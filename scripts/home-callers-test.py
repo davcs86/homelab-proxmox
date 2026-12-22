@@ -1180,6 +1180,16 @@ class OwnCI(unittest.TestCase):
                 self.assertNotIn("lint", named)
         self.assertLessEqual(set(NOT_RUN_BY_CI), set(suites))
 
+    def test_the_lint_job_runs_lint_sh_and_nothing_else_lints(self):
+        """One list of linters, scripts/lint.sh, for CI and for a workstation: a linter named in ci.yml could drift from it."""
+        ci = (WF / "ci.yml").read_text()
+        steps = workflow("ci.yml")["jobs"]["lint"]["steps"]
+        self.assertEqual(steps[-1]["run"], "home/scripts/lint.sh")
+        for linter in ("yamllint -s", "collections ansible-lint", "--syntax-check", "shellcheck scripts", "lint-workflows.sh"):
+            with self.subTest(linter=linter):
+                self.assertNotIn(linter, ci)
+                self.assertIn(linter, (ROOT / "scripts/lint.sh").read_text())
+
     def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
         unit = workflow("ci.yml")["jobs"]["unit"]
         self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")

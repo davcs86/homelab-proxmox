@@ -47,30 +47,8 @@ jobs:
           python-version: "3.13"
       - run: pip install -r platform/requirements.txt
       - run: cd platform && scripts/install-collections.sh
-      - name: yamllint
-        working-directory: home
-        run: yamllint -s .
-      - name: ansible-lint
-        working-directory: home
-        env:
-          ANSIBLE_ROLES_PATH: roles:../platform/roles
-          ANSIBLE_COLLECTIONS_PATH: ../platform/collections
-        run: ansible-lint
-      - name: Syntax check every playbook, with the platform's roles and variables as the home workflows pass them
-        working-directory: platform
-        env:
-          PLATFORM_INSTANCE_DIR: ../home/examples/instance-home
-          ANSIBLE_ROLES_PATH: roles:../home/roles
-        run: |
-          . scripts/instance.sh
-          for p in ../home/playbooks/*.yml; do
-            ansible-playbook --syntax-check "$p" -e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml
-          done
-      - name: shellcheck
-        working-directory: home
-        run: shellcheck scripts/*.sh templates/app-deploy/*.sh roles/pve_host/files/pve-heartbeat
-      - name: actionlint on the workflows (the platform's pin, checksum-verified)
-        run: platform/scripts/lint-workflows.sh home
+      - name: yamllint, ansible-lint, each playbook's syntax, shellcheck, actionlint (the platform's pin, checksum-verified)
+        run: home/scripts/lint.sh
 
   unit:
     runs-on: ubuntu-24.04
