@@ -63,7 +63,8 @@ A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nod
 release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
 a `main` whose CI Gate is green and publishes the release.
 
-A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `platform_ref`; no secret). It runs
+A config repository's CI calls `home-check.yml` (inputs `platform_repository`, `platform_ref`, and `instance_path` when the
+instance is not the repository's root; no secret). It reads the callers in the instance's `.github/workflows` and runs
 `scripts/compat-check.py`: the platform checkout must be at the config's platform pin, whose `# vX.Y.Z` comment (the one
 the bump workflows write) must be the pinned commit's tag and inside `platform:`. `nodes/` may hold only `<site>.yml`
 files, each valid against `schemas/site.schema.json` (example: `examples/instance-home/nodes/example.yml`) and consistent:
@@ -94,7 +95,9 @@ With no such platform release, the release waits and nothing is proposed. A PR c
 CI (`.github/workflows/ci.yml`) checks the platform out at `ci_platform_sha` beside this repository and runs, besides
 yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.*`) and the platform's home-bound suites on
 `examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
-`history-scan.sh` on this tree; `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the
-platform's. In `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
+`history-scan.sh` on this tree. Its `home-check` job calls `home-check.yml` as a config repository does, on the example,
+whose caller (`examples/instance-home/.github/workflows/ci.yml`) pins the platform at `ci_platform_sha`: move the two
+together. `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the platform's. In
+`terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
 `init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
 provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.

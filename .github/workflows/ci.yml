@@ -132,17 +132,15 @@ jobs:
         run: python3 home/scripts/add-guest-test.py
       - name: The backup-host push-window guard (window edges, midnight, fail closed on any other schedule)
         run: python3 home/scripts/backup-quiet-test.py
-      - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
-        env:
-          SHA: ${{ needs.pin.outputs.sha }}
-        run: |
-          tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
-          cfg="$RUNNER_TEMP/example-config"
-          cp -r home/examples/instance-home "$cfg"
-          mkdir -p "$cfg/.github/workflows"
-          printf -- '---\njobs:\n  deploy:\n    uses: %s/.github/workflows/platform-deploy.yml@%s  # %s\n' \
-            "$PLATFORM_REPOSITORY" "$SHA" "$tag" > "$cfg/.github/workflows/deploy.yml"
-          python3 home/scripts/compat-check.py "$cfg" home/compat.yml platform
+
+  # home-check.yml as a config repository's CI calls it, on the example and the caller committed in it.
+  home-check:
+    needs: pin
+    uses: ./.github/workflows/home-check.yml
+    with:
+      instance_path: examples/instance-home
+      platform_repository: ${{ github.repository_owner }}/homelab-platform
+      platform_ref: ${{ needs.pin.outputs.sha }}
 
   terraform:
     runs-on: ubuntu-24.04
@@ -326,7 +324,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [pin, lint, unit, terraform, history-scan, platform-home-on, caddy]
+    needs: [pin, lint, unit, home-check, terraform, history-scan, platform-home-on, caddy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -335,6 +333,7 @@ jobs:
           echo "pin:          ${{ needs.pin.result }}"
           echo "lint:         ${{ needs.lint.result }}"
           echo "unit:         ${{ needs.unit.result }}"
+          echo "home-check:   ${{ needs.home-check.result }}"
           echo "terraform:    ${{ needs.terraform.result }}"
           echo "history-scan: ${{ needs.history-scan.result }}"
           echo "home-on:      ${{ needs.platform-home-on.result }}"

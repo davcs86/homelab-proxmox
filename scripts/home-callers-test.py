@@ -939,13 +939,14 @@ class GuestFacts(unittest.TestCase):
 
 
 class HomeCheck(unittest.TestCase):
-    def test_it_is_called_with_the_platform_pin_only_and_reads(self):
+    def test_it_is_called_with_the_instance_path_and_the_platform_pin_and_reads(self):
         doc = workflow(CHECK_WF)
         self.assertEqual(set(doc[True]), {"workflow_call"})
         call = doc[True]["workflow_call"]
         self.assertEqual(set(call), {"inputs"})
-        self.assertEqual({k: (v["type"], v["required"]) for k, v in call["inputs"].items()},
-                         {"platform_repository": ("string", True), "platform_ref": ("string", True)})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
+                         {"instance_path": ("string", False, "."), "platform_repository": ("string", True, None),
+                          "platform_ref": ("string", True, None)})
         self.assertEqual(doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", doc)
         j = job(CHECK_WF)
@@ -961,13 +962,30 @@ class HomeCheck(unittest.TestCase):
                          [{"persist-credentials": False}, TREES[1], TREES[2] | {"fetch-depth": 0}])
         self.assertEqual(steps[2]["name"], PIN_STEP)
         self.assertEqual([s["uses"] for s in steps if str(s.get("uses", "")).startswith("./")], ["./platform/.github/actions/setup"])
-        self.assertEqual(job(CHECK_WF)["env"], {"PLATFORM_INSTANCE_DIR": ".."})  # the caller's tree, for the setup action
+        # the instance in the caller's tree, for the setup action, which resolves it from platform/
+        self.assertEqual(job(CHECK_WF)["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
 
     def test_it_runs_compat_check_from_the_home_tree_last(self):
         last = job(CHECK_WF)["steps"][-1]
-        self.assertEqual(last["run"].strip(), "python3 home/scripts/compat-check.py . home/compat.yml platform")
+        self.assertEqual(last["env"], {"INSTANCE": "${{ inputs.instance_path }}"})
+        self.assertEqual(last["run"].strip(), 'python3 home/scripts/compat-check.py "$INSTANCE" home/compat.yml platform')
         self.assertNotIn("working-directory", last)
         self.assertTrue((ROOT / "scripts/compat-check.py").is_file())
+
+    def test_ci_calls_it_on_the_example_whose_caller_pins_ci_platform_sha(self):
+        """compat-check.py refuses a platform checkout that is not at the callers' pin: CI's is at compat.yml's
+        ci_platform_sha, so the example's caller names that commit, commented with ci_platform."""
+        compat = yaml.safe_load((ROOT / "compat.yml").read_text())
+        called = workflow("ci.yml")["jobs"]["home-check"]
+        self.assertEqual(called, {"needs": "pin", "uses": f"./.github/workflows/{CHECK_WF}", "with": {
+            "instance_path": "examples/instance-home", "platform_repository": "${{ github.repository_owner }}/homelab-platform",
+            "platform_ref": "${{ needs.pin.outputs.sha }}"}})
+        callers = ROOT / called["with"]["instance_path"] / ".github/workflows"
+        pins = re.findall(r"^\s*uses:\s*[\w.-]+/[\w.-]+/\.github/workflows/platform-[\w.-]+\.yml@(\S+)  # (\S+)$",
+                          "".join(f.read_text() for f in sorted(callers.glob("*.yml"))), re.M)
+        self.assertEqual(pins, [(compat["ci_platform_sha"], compat["ci_platform"])])
+        self.assertEqual([j["uses"].split("@")[1] for f in sorted(callers.glob("*.yml"))
+                          for j in yaml.safe_load(f.read_text())["jobs"].values()], [compat["ci_platform_sha"]])
 
 
 BESZEL_SECRET = "{{{{ edge_secrets['beszel_{}_' ~ inventory_hostname | replace('-', '_')] | default('') }}}}".format
@@ -1169,7 +1187,7 @@ class OwnCI(unittest.TestCase):
     def test_every_test_script_is_run_by_ci(self):
         """A suite nothing runs guards nothing. NOT_RUN_BY_CI names each exception with its reason; none today."""
         jobs = workflow("ci.yml")["jobs"]
-        runs = {name: "\n".join(s.get("run", "") for s in j["steps"]) for name, j in jobs.items()}
+        runs = {name: "\n".join(s.get("run", "") for s in j.get("steps", [])) for name, j in jobs.items()}
         suites = sorted(p.relative_to(ROOT).as_posix() for d in ("scripts", "tests") for p in (ROOT / d).rglob("*-test.*"))
         self.assertGreater(len(suites), 20)
         for suite in suites:
@@ -1190,7 +1208,8 @@ class OwnCI(unittest.TestCase):
         self.assertIn('[[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||', read["run"])
         at = {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ needs.pin.outputs.sha }}", "path": "platform",
               "persist-credentials": False}
-        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j["steps"] if s.get("with", {}).get("path") == "platform"]
+        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j.get("steps", [])
+                     if s.get("with", {}).get("path") == "platform"]
         self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "history-scan", "lint", "platform-home-on", "unit"])
         for name, with_ in checkouts:
             with self.subTest(job=name):

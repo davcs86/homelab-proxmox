@@ -478,7 +478,7 @@ class CompatCheck(unittest.TestCase):
             git(self.platform, "-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "-m", tag, tag)
             self.commits[tag] = git(self.platform, "rev-parse", "HEAD")
         self.config = self.tmp / "config"
-        shutil.copytree(EXAMPLE, self.config)
+        shutil.copytree(EXAMPLE, self.config, ignore=shutil.ignore_patterns(".github"))  # each case writes its own callers
         # The suite's own range, so the cases below do not move with this repository's compat.yml.
         self.compat = self.tmp / "compat.yml"
         self.compat.write_text('---\nplatform: ">=v0.3.0 <v1.0.0"\nci_platform: v0.3.0\n')
