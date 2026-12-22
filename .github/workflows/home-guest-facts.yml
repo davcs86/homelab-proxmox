@@ -43,7 +43,7 @@ on:
         description: production, or proxmox-<site> for a secrets-node guest
         value: ${{ jobs.facts.outputs.environment }}
       plays:
-        description: JSON list of the plays it gets (guest, db-host, app-host, llm-host, agent-host)
+        description: JSON list of the plays it gets (guest, db-host, app-host, llm-host, agent-host, backup-host)
         value: ${{ jobs.facts.outputs.plays }}
       configure:
         description: The site file's configure (true or false)

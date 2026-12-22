@@ -11,7 +11,7 @@ on:
         type: string
         default: .
       environment:
-        description: production (DEPLOY_SSH_KEY, tag:ci) or proxmox-<site> for a secrets-node guest (NODE_SSH_KEY, tag:ci-<site>)
+        description: proxmox-<site> (NODE_SSH_KEY, tag:ci-<site>); production, the default, is refused (backup is a secrets-node guest)
         type: string
         default: production
       site:
@@ -87,15 +87,15 @@ jobs:
           ref: ${{ inputs.platform_ref }}
           path: platform
           persist-credentials: false
-      - name: "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+      - name: "The inputs: the environment is proxmox-<site> with a plain site and one host"
         run: |
           case "$ENVIRONMENT" in
-            production) ;;
+            production) echo "::error::backup-host runs only from proxmox-<site> (backup is a secrets: node guest); nothing ran."; exit 1 ;;
             "proxmox-$SITE")
               [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
               test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
-            *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
+            *) echo "::error::environment is not proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
           [ -n "$HOST" ] || { echo "::error::host is required: one guest per run; nothing ran."; exit 1; }
           [ -z "$HOST" ] || [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::host is not an inventory host name; nothing ran."; exit 1; }

@@ -852,8 +852,8 @@ class HomeJobs(unittest.TestCase):
                               (WF / name).read_text())
 
     def test_the_inputs_and_the_site_files_are_checked_before_any_secret(self):
-        title = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
         for name in HOME:
+            title = BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS
             steps = job(name)["steps"]
             titles = [s.get("name") for s in steps]
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
@@ -877,6 +877,7 @@ class HomeJobs(unittest.TestCase):
                      ("proxmox-example", "example", "", 1), ("proxmox-other", "example", "vault", 1), ("proxmox-nosite", "nosite", "x", 1),
                      ("proxmox-", "", "x", 1), ("staging", "", "db", 1), ("production", "", "db;x", 1), ("production", "", "-db", 1))
             for env_, site, host, rc in cases:
+                rc = 1 if name == BACKUP_WF and env_ == "production" else rc  # backup is a secrets: node guest
                 with self.subTest(name=name, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
@@ -1039,6 +1040,8 @@ class BeszelAgent(unittest.TestCase):
 
 
 BACKUP_WF = "home-backup-host.yml"
+HOME_INPUTS = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+BACKUP_INPUTS = "The inputs: the environment is proxmox-<site> with a plain site and one host"
 GUARD_STEP = "Not in the edge's push window"
 # A stand-in for backup-quiet.py: records the schedule it was given and passes.
 FAKE_QUIET = '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["QUIET_ARGS"], "w").write("\\n".join(sys.argv[1:]))\n'
@@ -1097,6 +1100,23 @@ class BackupHost(unittest.TestCase):
                                    env=child_env({"PLATFORM_INSTANCE_DIR": "../inst", "HOST": "backup"}))
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(why, r.stdout + r.stderr)
+
+    def test_production_is_refused_before_any_secret(self):
+        steps = job(BACKUP_WF)["steps"]
+        titles = [s.get("name") for s in steps]
+        first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+        self.assertLess(titles.index(BACKUP_INPUTS), first_secret)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "inst/nodes").mkdir(parents=True)
+            Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+            for env_, site, rc in (("production", "", 1), ("production", "example", 1), ("proxmox-example", "example", 0)):
+                with self.subTest(env=env_, site=site):
+                    r = subprocess.run(argv(BACKUP_WF, step(BACKUP_WF, BACKUP_INPUTS)), cwd=d, capture_output=True, text=True,
+                                       env=child_env({"ENVIRONMENT": env_, "SITE": site, "HOST": "backup",
+                                                      "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}), check=False)
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                    if rc:
+                        self.assertIn("backup-host runs only from proxmox-<site>", r.stdout)
 
     def test_the_play_reads_the_sites_heartbeat_file_only(self):
         s = play_step(BACKUP_WF)

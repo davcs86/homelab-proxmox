@@ -18,8 +18,9 @@ for its **proxmox-host** caller, and so on).
   `/root`, the `root` account and password, `root@pam`, `/etc/pve/firewall/` and `/etc/network/interfaces`. Every host
   play and every Terraform apply or retire is wrapped in a root-access fingerprint (`scripts/root-fingerprint.sh`); a
   difference fails the run and latches `/var/lib/homelab/root-access-changed` (see [Root access changed](#root-access-changed)).
-- **The rule covers the Proxmox hosts only.** Guests keep the platform's `tailnet_host` sshd hardening, which closes root
-  SSH on every configured guest, as on `db` and the app VMs. Root on the host still reaches any guest:
+- **The rule covers the Proxmox hosts only.** Guests a guest play converges (`db`, the app VMs, the LLM and agent guests)
+  keep the platform's `tailnet_host` sshd hardening, which closes root SSH on them. The backup VM gets no `tailnet_host`
+  (backup-host runs only the Beszel agent), so its sshd stays as the owner set it. Root on the host still reaches any guest:
   `pct enter <vmid>` for an LXC, or the console (`qm terminal <vmid>` on a VM with `serial0`, or the web UI).
   The backup VM is also reached directly: the site's `NODE_SSH_KEY` logs in to it over SSH as `deploy`, with full sudo
   (the backup-host workflow), and this fingerprint does not see that path.
