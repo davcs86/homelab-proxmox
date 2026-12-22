@@ -31,7 +31,15 @@ UPGRADE = "home-proxmox-upgrade.yml"
 BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
-CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+def checkout_pin():
+    """The one commit every checkout in this repository's workflows is pinned to; a bump moves them together."""
+    pins = set(re.findall(r"uses: (actions/checkout@[0-9a-f]{40})\b", "".join(p.read_text() for p in sorted(WF.glob("*.yml")))))
+    if len(pins) != 1:
+        raise AssertionError(f"the workflows pin actions/checkout at {len(pins)} commits, not one: {sorted(pins)}")
+    return pins.pop()
+
+
+CHECKOUT = checkout_pin()
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLER_REF = "${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}"
@@ -981,6 +989,14 @@ class OwnCI(unittest.TestCase):
 
     def test_only_a_pull_requests_previous_run_is_cancelled(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
+
+    def test_every_job_that_runs_steps_has_a_timeout(self):
+        """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
+        for f in sorted(WF.glob("*.yml")):
+            for name, j in workflow(f.name)["jobs"].items():
+                if "uses" not in j:
+                    with self.subTest(workflow=f.name, job=name):
+                        self.assertIsInstance(j.get("timeout-minutes"), int)
 
 
 if __name__ == "__main__":

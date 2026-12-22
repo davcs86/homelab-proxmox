@@ -64,6 +64,21 @@ class Pins(unittest.TestCase):
         self.assertIn("sha256sum -c -", step("1Password CLI")["run"])
 
 
+class Hygiene(unittest.TestCase):
+    def test_no_checkout_leaves_the_token_in_the_clone(self):
+        for name, j in WORKFLOW["jobs"].items():
+            for i, s in enumerate(j["steps"]):
+                if str(s.get("uses", "")).startswith("actions/checkout@"):
+                    with self.subTest(job=name, step=i):
+                        self.assertIs(s.get("with", {}).get("persist-credentials"), False)
+
+    def test_no_input_is_written_into_a_script(self):
+        for name, j in WORKFLOW["jobs"].items():
+            for i, s in enumerate(j["steps"]):
+                with self.subTest(job=name, step=i):
+                    self.assertNotIn("${{", s.get("run", ""))
+
+
 class SecretHandling(unittest.TestCase):
     def test_the_token_is_only_in_the_source_check_and_the_load_step(self):
         holders = [s.get("name") for s in STEPS if "OP_SERVICE_ACCOUNT_TOKEN" in yaml.dump(s)]

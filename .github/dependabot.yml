@@ -1,0 +1,16 @@
+---
+version: 2
+
+# cooldown 14: a release is pinned only after it has been out two weeks (pins.yml's rule).
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      actions:
+        patterns: ["*"]
