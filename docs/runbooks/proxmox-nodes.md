@@ -21,6 +21,8 @@ for its **proxmox-host** caller, and so on).
 - **The rule covers the Proxmox hosts only.** Guests keep the platform's `tailnet_host` sshd hardening, which closes root
   SSH on every configured guest, as on `db` and the app VMs. Root on the host still reaches any guest:
   `pct enter <vmid>` for an LXC, or the console (`qm terminal <vmid>` on a VM with `serial0`, or the web UI).
+  The backup VM is also reached directly: the site's `NODE_SSH_KEY` logs in to it over SSH as `deploy`, with full sudo
+  (the backup-host workflow), and this fingerprint does not see that path.
 - **A host runs Proxmox VE 9 (Debian 13)** on a ZFS root, with the directory storage `local` and the web UI on 8006;
   `pve_host`'s preflight refuses anything else. The host package pins in `playbooks/group_vars/all/pins.yml` are Debian 13
   builds.
