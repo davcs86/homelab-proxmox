@@ -22,9 +22,12 @@ env:
   PLATFORM_REPOSITORY: ${{ github.repository_owner }}/homelab-platform
 
 jobs:
-  lint:
+  # compat.yml's ci_platform_sha, read and checked once: each job that checks the platform out needs this one.
+  pin:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -36,10 +39,20 @@ jobs:
           sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
           [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: home
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ env.PLATFORM_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
           path: platform
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -51,6 +64,7 @@ jobs:
         run: home/scripts/lint.sh
 
   unit:
+    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -61,23 +75,17 @@ jobs:
         with:
           path: home
           persist-credentials: false
-      - name: The CI platform commit (compat.yml)
-        id: pin
-        run: |
-          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
-          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ env.PLATFORM_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
           path: platform
           persist-credentials: false
       - name: ci_platform's tag names ci_platform_sha
         run: |
           tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
           git -C platform fetch --no-tags --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
-          [ "$(git -C platform rev-parse "$tag^{commit}")" = "${{ steps.pin.outputs.sha }}" ] \
+          [ "$(git -C platform rev-parse "$tag^{commit}")" = "${{ needs.pin.outputs.sha }}" ] \
             || { echo "::error file=compat.yml::$tag is not ci_platform_sha"; exit 1; }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -126,7 +134,7 @@ jobs:
         run: python3 home/scripts/backup-quiet-test.py
       - name: compat-check on the example, pinned at ci_platform_sha as ci_platform
         env:
-          SHA: ${{ steps.pin.outputs.sha }}
+          SHA: ${{ needs.pin.outputs.sha }}
         run: |
           tag="$(awk '/^ci_platform:/{print $2}' home/compat.yml)"
           cfg="$RUNNER_TEMP/example-config"
@@ -147,18 +155,35 @@ jobs:
         with:
           path: home
           persist-credentials: false
-      - name: Terraform from the pinned zip, its SHA-256 checked (pins.yml)
+      - name: The Terraform pins (pins.yml)
+        id: tf
         run: |
           pins=../playbooks/group_vars/all/pins.yml
           version="$(awk -F'"' '/^terraform_version:/{print $2}' "$pins")"
           sha="$(awk -F'"' '/^terraform_zip_sha256:/{print $2}' "$pins")"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] \
             || { echo "::error file=playbooks/group_vars/all/pins.yml::terraform pins unreadable"; exit 1; }
+          { echo "version=$version"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+      # Nothing restored is trusted: the zip is checked against pins.yml on every run, the provider by init against the lock file.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/terraform.zip
+            ${{ runner.temp }}/tf-plugins
+          key: terraform-${{ steps.tf.outputs.version }}-${{ hashFiles('home/terraform/.terraform.lock.hcl') }}
+      - name: Terraform from the pinned zip, its SHA-256 checked (pins.yml); downloaded unless the cached zip is that one
+        env:
+          VERSION: ${{ steps.tf.outputs.version }}
+          SHA: ${{ steps.tf.outputs.sha }}
+        run: |
           zip="$RUNNER_TEMP/terraform.zip"
-          curl -fsSL -o "$zip" "https://releases.hashicorp.com/terraform/$version/terraform_${version}_linux_amd64.zip"
-          echo "$sha  $zip" | sha256sum -c -
+          echo "$SHA  $zip" | sha256sum -c - >/dev/null 2>&1 \
+            || curl -fsSL -o "$zip" "https://releases.hashicorp.com/terraform/$VERSION/terraform_${VERSION}_linux_amd64.zip"
+          echo "$SHA  $zip" | sha256sum -c -
           unzip -q -o "$zip" terraform -d "$RUNNER_TEMP/tf-bin"
           echo "$RUNNER_TEMP/tf-bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/tf-plugins"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tf-plugins" >> "$GITHUB_ENV"
       - run: terraform fmt -check -recursive
       - name: Init without a backend (the provider by the lock file's hashes)
         run: terraform init -backend=false -input=false
@@ -171,6 +196,7 @@ jobs:
         run: python3 ../scripts/guest-destroy-test.py
 
   history-scan:
+    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -179,16 +205,10 @@ jobs:
           path: home
           fetch-depth: 0
           persist-credentials: false
-      - name: The CI platform commit (compat.yml)
-        id: pin
-        run: |
-          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
-          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ env.PLATFORM_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
           path: platform
           persist-credentials: false
       - name: No key, recipient, ciphertext or credential in the tree of any commit pushed or proposed (the platform's scan)
@@ -220,6 +240,7 @@ jobs:
 
   # The platform's suites whose subject is a home-facing feature, on this repository's example.
   platform-home-on:
+    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -233,17 +254,10 @@ jobs:
         with:
           path: home
           persist-credentials: false
-      - name: The CI platform commit (compat.yml)
-        id: pin
-        working-directory: .
-        run: |
-          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
-          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ env.PLATFORM_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/setup
@@ -273,6 +287,7 @@ jobs:
           --require-docker --require-key
 
   caddy:
+    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -286,17 +301,10 @@ jobs:
         with:
           path: home
           persist-credentials: false
-      - name: The CI platform commit (compat.yml)
-        id: pin
-        working-directory: .
-        run: |
-          sha="$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)"
-          [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error file=compat.yml::ci_platform_sha is not a full commit SHA"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ env.PLATFORM_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/setup
@@ -318,12 +326,13 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, unit, terraform, history-scan, platform-home-on, caddy]
+    needs: [pin, lint, unit, terraform, history-scan, platform-home-on, caddy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Evaluate upstream results
         run: |
+          echo "pin:          ${{ needs.pin.result }}"
           echo "lint:         ${{ needs.lint.result }}"
           echo "unit:         ${{ needs.unit.result }}"
           echo "terraform:    ${{ needs.terraform.result }}"

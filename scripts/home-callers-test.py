@@ -1180,6 +1180,46 @@ class OwnCI(unittest.TestCase):
                 self.assertNotIn("lint", named)
         self.assertLessEqual(set(NOT_RUN_BY_CI), set(suites))
 
+    def test_the_platform_commit_is_read_once_and_every_platform_checkout_is_at_it(self):
+        """Rule 3: CI runs the platform at compat.yml's ci_platform_sha only, read and checked in one job."""
+        jobs = workflow("ci.yml")["jobs"]
+        self.assertEqual((WF / "ci.yml").read_text().count("ci_platform_sha:/"), 1)
+        self.assertEqual(jobs["pin"]["outputs"], {"sha": "${{ steps.pin.outputs.sha }}"})
+        (read,) = [s for s in jobs["pin"]["steps"] if s.get("id") == "pin"]
+        self.assertIn("sha=\"$(awk '/^ci_platform_sha:/{print $2}' home/compat.yml)\"", read["run"])
+        self.assertIn('[[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||', read["run"])
+        at = {"repository": "${{ env.PLATFORM_REPOSITORY }}", "ref": "${{ needs.pin.outputs.sha }}", "path": "platform",
+              "persist-credentials": False}
+        checkouts = [(name, s["with"]) for name, j in jobs.items() for s in j["steps"] if s.get("with", {}).get("path") == "platform"]
+        self.assertEqual(sorted(n for n, _ in checkouts), ["caddy", "history-scan", "lint", "platform-home-on", "unit"])
+        for name, with_ in checkouts:
+            with self.subTest(job=name):
+                self.assertEqual(with_, at)
+                self.assertEqual(jobs[name]["needs"], "pin")
+
+    def test_terraform_is_the_pinned_one_whatever_the_cache_restored(self):
+        steps = workflow("ci.yml")["jobs"]["terraform"]["steps"]
+        (cache,) = [s for s in steps if s.get("uses", "").startswith("actions/cache@")]
+        self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
+        self.assertEqual(cache["with"], {
+            "path": "${{ runner.temp }}/terraform.zip\n${{ runner.temp }}/tf-plugins\n",
+            "key": "terraform-${{ steps.tf.outputs.version }}-${{ hashFiles('home/terraform/.terraform.lock.hcl') }}"})
+        install = steps[steps.index(cache) + 1]
+        self.assertEqual(install["env"], {"VERSION": "${{ steps.tf.outputs.version }}", "SHA": "${{ steps.tf.outputs.sha }}"})
+        lines = [line.strip() for line in install["run"].splitlines()]
+        check = 'echo "$SHA  $zip" | sha256sum -c -'  # not behind ||: a zip that is not the pinned one stops the job
+        self.assertLess(next(i for i, line in enumerate(lines) if "curl" in line), lines.index(check))
+        self.assertLess(lines.index(check), next(i for i, line in enumerate(lines) if line.startswith("unzip")))
+        self.assertIn('echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tf-plugins" >> "$GITHUB_ENV"', lines)
+        self.assertIn("terraform init -backend=false -input=false", [s.get("run") for s in steps[steps.index(install):]])
+
+    def test_pins_and_the_module_name_one_terraform_version(self):
+        """pve_host and CI install pins.yml's terraform_version; terraform/versions.tf refuses any other."""
+        pin = yaml.safe_load((ROOT / "playbooks/group_vars/all/pins.yml").read_text())["terraform_version"]
+        required = re.findall(r'^\s*required_version\s*=\s*"([^"]*)"', (ROOT / "terraform/versions.tf").read_text(), re.M)
+        self.assertRegex(pin, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(required, [pin])
+
     def test_the_lint_job_runs_lint_sh_and_nothing_else_lints(self):
         """One list of linters, scripts/lint.sh, for CI and for a workstation: a linter named in ci.yml could drift from it."""
         ci = (WF / "ci.yml").read_text()
