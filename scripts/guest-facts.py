@@ -20,7 +20,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 TAG = re.compile(r"tag:[a-z0-9][a-z0-9-]*")
 SSH_ED25519 = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
 PLAYS = (("guests", "guest"), ("database", "db-host"), ("apps", "app-host"), ("llms", "llm-host"),
-         ("agents", "agent-host"))
+         ("agents", "agent-host"), ("backups", "backup-host"))
 
 
 def refuse(why):

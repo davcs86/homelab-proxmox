@@ -24,7 +24,7 @@ isolate()  # in-process production code starts its children under the allow-list
 WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
         "home-guest.yml": ("guest", "ansible_host"), "home-llm-host.yml": ("llm", "ansible_host"),
-        "home-agent-host.yml": ("agent", "ansible_host")}
+        "home-agent-host.yml": ("agent", "ansible_host"), "home-backup-host.yml": ("backup", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 UPGRADE = "home-proxmox-upgrade.yml"
@@ -53,7 +53,7 @@ GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
 HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
-              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml"]
+              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -852,8 +852,8 @@ class HomeJobs(unittest.TestCase):
                               (WF / name).read_text())
 
     def test_the_inputs_and_the_site_files_are_checked_before_any_secret(self):
-        title = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
         for name in HOME:
+            title = BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS
             steps = job(name)["steps"]
             titles = [s.get("name") for s in steps]
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
@@ -877,6 +877,7 @@ class HomeJobs(unittest.TestCase):
                      ("proxmox-example", "example", "", 1), ("proxmox-other", "example", "vault", 1), ("proxmox-nosite", "nosite", "x", 1),
                      ("proxmox-", "", "x", 1), ("staging", "", "db", 1), ("production", "", "db;x", 1), ("production", "", "-db", 1))
             for env_, site, host, rc in cases:
+                rc = 1 if name == BACKUP_WF and env_ == "production" else rc  # backup is a secrets: node guest
                 with self.subTest(name=name, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
@@ -972,13 +973,14 @@ BESZEL_SECRET = "{{{{ edge_secrets['beszel_{}_' ~ inventory_hostname | replace('
 BESZEL_PUSH = {"beszel_agent_token": BESZEL_SECRET("token"), "beszel_agent_fingerprint": BESZEL_SECRET("fingerprint")}
 BESZEL_PULL = {"beszel_agent_listen_address": "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"}
 # Per play: the inputs it passes the platform's beszel_agent (the mode is the instance's beszel_systems entry) and the
-# role it runs after (the app and agent VMs' docker group must exist).
+# role it runs after (the app and agent VMs' docker group must exist; None: no role before it).
 BESZEL = {
     "playbooks/proxmox-host.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ pve_host_heartbeat.edge_ip | default('') }}"}, "pve_host"),
     "playbooks/db.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ db_heartbeat_edge_ip }}"}, "db_host"),
     "playbooks/app.yml": (BESZEL_PUSH, "docker"),
     "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
     "playbooks/agent.yml": (BESZEL_PULL, "docker"),
+    "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),
 }
 
 
@@ -1003,12 +1005,23 @@ class BeszelAgent(unittest.TestCase):
             names = [n for n, _ in roles]
             with self.subTest(play=path):
                 self.assertEqual(names.count("beszel_agent"), 1)
-                self.assertLess(names.index(after), names.index("beszel_agent"))
+                if after is not None:
+                    self.assertLess(names.index(after), names.index("beszel_agent"))
                 entry = roles[names.index("beszel_agent")][1]
                 self.assertEqual(entry.get("vars"), inputs)
                 self.assertNotIn("beszel_agent_mode", entry.get("vars") or {})
                 # A push play passes its system's token and fingerprint: nothing of the role logs them.
                 self.assertIs(entry.get("no_log", False), "beszel_agent_token" in inputs)
+
+    def test_the_backup_play_runs_secrets_load_and_the_agent_only(self):
+        """No tailnet_host or guest role on the backup VM: nothing of its Tailscale, logins, sshd or packages changes."""
+        self.assertEqual([n for n, _ in play_roles("playbooks/backup.yml")], ["secrets_load", "beszel_agent"])
+        play = yaml.safe_load((ROOT / "playbooks/backup.yml").read_text())[1]
+        self.assertEqual(play["hosts"], "backups")
+
+    def test_update_reaches_the_backups_group(self):
+        play = yaml.safe_load((ROOT / "playbooks/guest-update.yml").read_text())[1]
+        self.assertIn("backups", play["hosts"].split(":"))
 
     def test_no_other_play_runs_the_agent(self):
         for path in set(HOME_FILES) - set(BESZEL):
@@ -1024,6 +1037,110 @@ class BeszelAgent(unittest.TestCase):
                 self.assertNotRegex(f.read_text(), r"\bcheck_mode\s*:")
                 tasks = (yaml.safe_load(f.read_text()) or []) if f.parent.name in ("tasks", "handlers") else []
                 self.assertEqual([t.get("name") for t in walk(tasks) if set(t) & MODULE_KEYS], [])
+
+
+BACKUP_WF = "home-backup-host.yml"
+HOME_INPUTS = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+BACKUP_INPUTS = "The inputs: the environment is proxmox-<site> with a plain site and one host"
+GUARD_STEP = "Not in the edge's push window"
+# A stand-in for backup-quiet.py: records the schedule it was given and passes.
+FAKE_QUIET = '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["QUIET_ARGS"], "w").write("\\n".join(sys.argv[1:]))\n'
+
+
+class BackupHost(unittest.TestCase):
+    """home-backup-host: converge and update refuse to start in the edge's push window; its play reads the site's
+    heartbeat file only."""
+
+    def workspace(self, schedule):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        shutil.copytree(ROOT / "examples/instance-home", d / "inst")
+        hosts_file = d / "inst/inventory/hosts.yml"
+        hosts = yaml.safe_load(hosts_file.read_text())
+        hosts["all"]["children"]["backups"] = {"hosts": {"backup": {"tailnet_host_tag": "tag:backup"}}}
+        hosts_file.write_text(yaml.safe_dump(hosts, sort_keys=False))
+        main = d / "inst/inventory/group_vars/all/main.yml"
+        text = re.sub(r"(?m)^backup_schedule:.*\n", "", main.read_text())
+        main.write_text(text + (f"backup_schedule: {json.dumps(schedule)}\n" if schedule is not None else ""))
+        (d / "platform").mkdir()
+        return d
+
+    def test_the_guard_runs_before_the_play_and_not_for_check(self):
+        steps = job(BACKUP_WF)["steps"]
+        titles = [s.get("name") for s in steps]
+        guard = step(BACKUP_WF, GUARD_STEP)
+        play = next(i for i, t in enumerate(titles) if (t or "").startswith("Check, converge or update"))
+        self.assertLess(titles.index(GUARD_STEP), play)
+        self.assertLess(titles.index(GUEST_MODE_STEP), titles.index(GUARD_STEP))
+        first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+        self.assertLess(titles.index(GUARD_STEP), first_secret)
+        self.assertEqual(guard["if"], "inputs.mode != 'check'")
+        self.assertIn('python3 ../home/scripts/backup-quiet.py "$SCHEDULE"', guard["run"])
+        self.assertIn('ansible-inventory -i "$PLATFORM_INSTANCE_DIR/inventory/hosts.yml" --host "$HOST"', guard["run"])
+
+    def test_the_guard_passes_the_hosts_schedule_and_fails_closed(self):
+        guard = step(BACKUP_WF, GUARD_STEP)
+        for schedule in ("*-*-* 00,12:00:00 UTC", "*-*-* 03:30:00 UTC"):
+            with self.subTest(schedule=schedule):
+                d = self.workspace(schedule)
+                (d / "home/scripts").mkdir(parents=True)
+                (d / "home/scripts/backup-quiet.py").write_text(FAKE_QUIET)
+                r = subprocess.run(argv(BACKUP_WF, guard), cwd=d / "platform", capture_output=True, text=True, check=False,
+                                   env=child_env({"PLATFORM_INSTANCE_DIR": "../inst", "HOST": "backup",
+                                                  "QUIET_ARGS": str(d / "args")}))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual((d / "args").read_text(), schedule)
+        every_hour = "*-*-* " + ",".join(str(h) for h in range(24)) + ":00:00 UTC"
+        for schedule, why in ((None, "backup_schedule"), ("", "backup_schedule"), ("daily", "backup-quiet:"),
+                              (every_hour, "push window")):
+            with self.subTest(schedule=schedule):
+                d = self.workspace(schedule)
+                (d / "home").symlink_to(ROOT)
+                r = subprocess.run(argv(BACKUP_WF, guard), cwd=d / "platform", capture_output=True, text=True, check=False,
+                                   env=child_env({"PLATFORM_INSTANCE_DIR": "../inst", "HOST": "backup"}))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(why, r.stdout + r.stderr)
+
+    def test_production_is_refused_before_any_secret(self):
+        steps = job(BACKUP_WF)["steps"]
+        titles = [s.get("name") for s in steps]
+        first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
+        self.assertLess(titles.index(BACKUP_INPUTS), first_secret)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "inst/nodes").mkdir(parents=True)
+            Path(d, "inst/nodes/example.yml").write_text("site: example\n")
+            for env_, site, rc in (("production", "", 1), ("production", "example", 1), ("proxmox-example", "example", 0)):
+                with self.subTest(env=env_, site=site):
+                    r = subprocess.run(argv(BACKUP_WF, step(BACKUP_WF, BACKUP_INPUTS)), cwd=d, capture_output=True, text=True,
+                                       env=child_env({"ENVIRONMENT": env_, "SITE": site, "HOST": "backup",
+                                                      "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}), check=False)
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                    if rc:
+                        self.assertIn("backup-host runs only from proxmox-<site>", r.stdout)
+
+    def test_the_play_reads_the_sites_heartbeat_file_only(self):
+        s = play_step(BACKUP_WF)
+        self.assertNotIn("deploy_authorized_key", s["run"])
+        self.assertNotIn("guests/", s["run"])
+        for mode in ("converge", "update"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                bin_dir = Path(d, "bin")
+                bin_dir.mkdir()
+                fake = bin_dir / "ansible-playbook"
+                fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
+                fake.chmod(0o755)
+                shutil.copytree(ROOT / "examples/instance-home", Path(d, "inst"))
+                env = {"MODE": mode, "HOST": "backup", "ENVIRONMENT": "proxmox-example", "SITE": "example", "GUEST_IP": "100.64.0.9",
+                       "PLATFORM_INSTANCE_DIR": str(Path(d, "inst")), "RUNNER_TEMP": d, "ARGS_FILE": str(Path(d, "args")),
+                       "PATH": f"{bin_dir}:{caller_path()}"}
+                r = subprocess.run(argv(BACKUP_WF, s), cwd=d, env=child_env(env), capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                args = Path(d, "args").read_text().splitlines()
+                (node_vars,) = [a[1:] for a in args if a.startswith("@") and a.endswith("node-vars.json")]
+                self.assertEqual(json.loads(Path(node_vars).read_text()),
+                                 {"secrets_load_files": ["nodes/example/heartbeat.sops.yaml"]})
+                self.assertEqual(args[0], "../home/playbooks/" + ("backup.yml" if mode == "converge" else "guest-update.yml"))
+                self.assertEqual(args[args.index("--limit") + 1], "backup")
 
 
 class SharedRoles(unittest.TestCase):

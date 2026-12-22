@@ -376,6 +376,28 @@ class GuestFacts(unittest.TestCase):
                                    "plays": "[]", "configure": "false"})
             self.assertEqual(len(r.stdout.splitlines()), 7)
 
+    def test_guest_facts_backup_host_secrets_node(self):
+        """An adopted secrets: node guest in group backups (only there) runs backup-host alone, from proxmox-<site>."""
+        with tempfile.TemporaryDirectory() as d:
+            inst, recipients = fixture_instance(d)
+            site_file = inst / "nodes/example.yml"
+            site = yaml.safe_load(site_file.read_text())
+            site["guests"].append({"name": "vault2", "kind": "vm", "vmid": 134, "adopted": True, "secrets": "node"})
+            site_file.write_text(yaml.safe_dump(site, sort_keys=False))
+            hosts = yaml.safe_load((inst / "inventory/hosts.yml").read_text())
+            hosts["all"]["children"]["backups"] = {"hosts": {"vault2": {"tailnet_host_tag": "tag:backup"}}}
+            (inst / "inventory/hosts.yml").write_text(yaml.safe_dump(hosts, sort_keys=False))
+            r, out = facts(inst, "vault2")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(out, {"tag": "tag:backup", "recipients": recipients, "alias": "vault2", "tailnet_name": "vault2",
+                                   "environment": "proxmox-example", "plays": '["backup-host"]', "configure": "true"})
+            r, _ = facts(inst, "vault2", "example", "--first-contact")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("vault2 is adopted", r.stderr)
+            r = peer(inst, "proxmox-example", "example", "vault2")
+            self.assertEqual((r.returncode, r.stdout), (0, "name=vault2\n"), r.stderr)
+
     def test_guest_facts_refuses_retired(self):
         with tempfile.TemporaryDirectory() as d:
             inst, _ = fixture_instance(d)
@@ -711,7 +733,7 @@ class Update(unittest.TestCase):
                     self.assertNotIn("--check", args)
                     self.assertEqual(args[args.index("--limit") + 1], limit)
         play = yaml.safe_load((ROOT / "playbooks/guest-update.yml").read_text())[-1]
-        self.assertEqual(play["hosts"], "guests:database:apps")
+        self.assertEqual(play["hosts"], "guests:database:apps:backups")
 
     def test_a_needed_reboot_reaches_the_summary(self):
         tasks = yaml.safe_load((ROOT / "roles/guest/tasks/update.yml").read_text())
