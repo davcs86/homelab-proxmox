@@ -575,6 +575,21 @@ class CompatCheck(unittest.TestCase):
         self.callers(self.commits["v0.3.0"], "v0.3.0", head=self.commits["v0.3.1"])
         self.assert_result(self.run_check(), 1, "platform checkout", self.commits["v0.3.1"], self.commits["v0.3.0"])
 
+    def test_newest_prints_the_highest_version_inside_the_range(self):
+        def newest(spec, tags):
+            return subprocess.run([sys.executable, str(CHECK), "--newest", spec], input="\n".join(tags) + "\n", env=child_env(),
+                                  capture_output=True, text=True, check=False)
+        tags = ["v0.9.12", "v1.0.0", "v0.10.0", "v0.2.9", "main", "v0.10", "v0.10.1-rc1", "v0.3.0"]
+        for spec, want in ((">=v0.3.0 <v1.0.0", "v0.10.0"), (">=v0.3.0 <v0.10.0", "v0.9.12"), ("==v0.3.0", "v0.3.0"), (">=v0.3.0", "v1.0.0")):
+            with self.subTest(spec=spec):
+                r = newest(spec, tags)
+                self.assertEqual((r.returncode, r.stdout), (0, want + "\n"), r.stderr)
+        for spec, given in ((">v1.0.0", tags), (">=v0.3.0 <v1.0.0", []), ("", tags), ("~v0.3.0", tags), (">=0.3.0", tags)):
+            with self.subTest(spec=spec, given=given):
+                r = newest(spec, given)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                self.assertIn("inside", r.stderr)
+
     def site(self, doc, name="example.yml"):
         (self.config / "nodes" / name).write_text(yaml.safe_dump(doc))
 

@@ -59,8 +59,12 @@ A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nod
 ## Versions
 
 `compat.yml` names the platform releases this repository works with (`platform:`) and the one its CI runs against
-(`ci_platform`, at the commit `ci_platform_sha`). `platform-drift` opens an issue weekly when the platform has a newer
-release. Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
+(`ci_platform`, at the commit `ci_platform_sha`). `platform-drift` runs weekly and is not a required check: it calls
+`ci.yml` with the commit of the newest platform release inside `platform:` (read from that release's tag; nothing runs
+while that release is `ci_platform`), which runs every job that uses the platform at that commit, reading only, and fails
+when one breaks; and it opens an issue when the platform has a release newer than `ci_platform`.
+
+Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
 a `main` whose CI Gate is green and publishes the release. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
 the instance repository with `tag: vX.Y.Z`, so the pin PR opens by itself. The instance (`owner/name`) and a fine-grained
 token for it (Actions: read and write, that repository only) are the secrets `INSTANCE_REPOSITORY` and
