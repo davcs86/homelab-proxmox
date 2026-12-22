@@ -1315,6 +1315,9 @@ class OwnCI(unittest.TestCase):
     def test_no_suite_leaves_bytecode_for_the_root_access_check(self):
         unit = workflow("ci.yml")["jobs"]["unit"]
         self.assertEqual(unit["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+        names = subprocess.run([sys.executable, str(PLATFORM / "scripts/child_env.py"), "--names"], env=child_env(), capture_output=True,
+                               text=True, check=True).stdout.split()
+        self.assertIn("PYTHONDONTWRITEBYTECODE", names)  # the platform's allow-list hands it on to each suite's children
         self.assertNotIn("__pycache__", (WF / "ci.yml").read_text())
 
     def test_the_gate_needs_every_job(self):

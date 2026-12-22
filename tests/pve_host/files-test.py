@@ -155,8 +155,8 @@ def render(site_edit=None):
         Path(d, "play.yml").write_text(yaml.safe_dump([{"hosts": "pve", "gather_facts": False, "roles": ["probe"]}]))
         Path(d, "extra.json").write_text(json.dumps({**RUNTIME, "instance_dir": str(instance)}))
         r = subprocess.run(["ansible-playbook", "-i", str(instance / "inventory/hosts.yml"), "-i", "hosts.yml", "play.yml",
-                            "-e", "@extra.json"], cwd=d,  # the role's filter plugin is loaded: no .pyc beside it
-                           env=child_env({"ANSIBLE_ROLES_PATH": str(Path(d, "roles")), "PYTHONDONTWRITEBYTECODE": "1"}),
+                            "-e", "@extra.json"], cwd=d,
+                           env=child_env({"ANSIBLE_ROLES_PATH": str(Path(d, "roles"))}),
                            capture_output=True, text=True, check=False)
         if r.returncode:
             raise AssertionError(r.stdout[-3000:] + r.stderr[-2000:])
