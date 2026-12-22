@@ -266,6 +266,19 @@ tf example admit "$sha" "$commit" < /dev/null > /dev/null
 if FAIL_ZFS=1 tf example apply "$sha" "$commit" < /dev/null > /dev/null 2>&1; then fail "a failed snapshot stops the apply" "exit 0"
 elif grep -q 'terraform apply' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then fail "a failed snapshot stops the apply" "$(cat "$TFLOG")"
 else pass "a failed snapshot stops the apply"; fi
+# A failed apply fails and says why in the log the summary reads; the plan and its admission are gone, so what is left to
+# know the site by is a read-only plan and the state's guests, which both still answer.
+if out="$(FAIL_TF=apply tf example apply "$sha" "$commit" < /dev/null 2>&1)"; then fail "a failed apply fails" "exit 0"
+elif ! grep -q 'tf-run: terraform apply failed (exit 1)' <<< "$out" || ! grep -qx 'Error: fake apply failure' "$TF_RUN_OUT/log" \
+  || ! grep -q 'zfs snapshot' "$TFLOG" || [ -e "$state/plan.tfplan" ] || [ -e "$state/plan.gated" ]; then
+  fail "a failed apply fails, says so in its log, and drops the plan and its admission" "$out"
+else pass "a failed apply fails, says so in its log, and drops the plan and its admission"; fi
+if out="$(tf example plan --temp < /dev/null 2>&1)" && grep -qx 'show PLAN' "$TF_RUN_OUT/plan.txt" && [ -z "$(find "$state" -name '*.tfplan')" ] \
+  && ! grep -q 'terraform apply\|zfs snapshot\|state rm' "$TFLOG"; then
+  pass "after a failed apply, plan --temp shows what is left to do, saves no plan and changes nothing"
+else fail "after a failed apply, plan --temp shows what is left to do, saves no plan and changes nothing" "$out"; fi
+if [ "$(tf example state-list < /dev/null)" = db ]; then pass "after a failed apply, state-list names the guests the root-only step goes through"
+else fail "after a failed apply, state-list names the guests the root-only step goes through" "$(cat "$TFLOG")"; fi
 printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
 if out="$(FAIL_ZFS=1 tf example retire < /dev/null 2>&1)"; then fail "a failed snapshot stops the retire" "exit 0"
 elif grep -q 'state rm' "$TFLOG" || grep -q 'removed old' <<< "$out" || [ -s "$TF_RUN_OUT/removed" ]; then

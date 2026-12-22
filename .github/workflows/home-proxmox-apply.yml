@@ -522,12 +522,22 @@ jobs:
               "homelab@$ip" sudo bash -s save < ../home/scripts/root-fingerprint.sh
           done
       - name: Apply the saved plan a plan run admitted (the typed SHA-256, at this commit), after a snapshot of the state
+        id: apply
         env:
           SITE: ${{ inputs.site }}
           PLAN: ${{ inputs.plan_sha256 }}
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-apply
         run: bash ../home/scripts/tf-run.sh "$SITE" apply "$PLAN" "$(git -C .. rev-parse HEAD)" < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1
+      - name: What Terraform would do after the apply, done or failed (a plan to a temporary file the host deletes)
+        if: always() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure' || steps.apply.outcome == 'cancelled')
+        env:
+          SITE: ${{ inputs.site }}
+          TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
+          TF_RUN_OUT: ${{ runner.temp }}/tf-after
+        run: |
+          bash ../home/scripts/tf-run.sh "$SITE" plan --temp < /dev/null >> "$RUNNER_TEMP/job.log" 2>&1 \
+            || echo "no plan after the apply (above); the apply's own result stands" >> "$RUNNER_TEMP/job.log" 2>&1
       - name: First contact is forgotten for each guest set down (its marker, on every host); set up again, add-guest restarts it
         if: inputs.target_guest == ''
         env:
@@ -548,9 +558,11 @@ jobs:
           done 3< "$RUNNER_TEMP/down.txt"
           } >> "$RUNNER_TEMP/job.log" 2>&1
       - name: Root-only settings on each managed guest (or the target), on its node; added only, never restarted
+        if: always() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure' || steps.apply.outcome == 'cancelled')
         env:
           SITE: ${{ inputs.site }}
           TARGET: ${{ inputs.target_guest }}
+          APPLIED: ${{ steps.apply.outcome }}
           TF_HOST: ${{ steps.site.outputs.tf_host }}
           TF_RUN_ADDRESSES: ${{ runner.temp }}/addresses.json
           TF_RUN_OUT: ${{ runner.temp }}/tf-state
@@ -579,8 +591,10 @@ jobs:
               "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
           }
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
+          # An apply that did not end well may have created none or some of its guests: only those Proxmox holds get their settings.
+          held=(); [ "$APPLIED" = success ] || held=(--held)
           # shellcheck disable=SC2086  # one name per word
-          python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
+          python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "${held[@]}" \
             --resources "$RUNNER_TEMP/resources.json" --addresses "$RUNNER_TEMP/addresses.json" $guests > "$RUNNER_TEMP/where.txt"
           install -d -m 0700 "$RUNNER_TEMP/root-only/scripts" "$RUNNER_TEMP/root-only/schemas"
           cp ../home/scripts/root-only.sh ../home/scripts/compat-check.py ../home/scripts/guest-firewall.py "$RUNNER_TEMP/root-only/scripts/"
@@ -743,8 +757,9 @@ jobs:
           SITE: ${{ inputs.site }}
         run: |
           python3 ../home/scripts/summary.py render --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" --inventory "$PLATFORM_INSTANCE_DIR/inventory" \
-            --title "proxmox apply: $SITE" --apply-log "$RUNNER_TEMP/tf-apply/log" --root-only "$RUNNER_TEMP/root-only.txt" \
-            --pending-dir "$RUNNER_TEMP/pending" --host-keys-dir "$RUNNER_TEMP/host-keys" >> "$GITHUB_STEP_SUMMARY"
+            --title "proxmox apply: $SITE" --apply-log "$RUNNER_TEMP/tf-apply/log" --after-plan "$RUNNER_TEMP/tf-after/plan.txt" \
+            --root-only "$RUNNER_TEMP/root-only.txt" --pending-dir "$RUNNER_TEMP/pending" --host-keys-dir "$RUNNER_TEMP/host-keys" \
+            >> "$GITHUB_STEP_SUMMARY"
       - name: Leave tailnet
         if: always()
         run: scripts/runner-tailnet.sh down

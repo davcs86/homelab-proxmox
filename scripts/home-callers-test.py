@@ -853,6 +853,8 @@ class PlanApply(unittest.TestCase):
         self.assertEqual(guard["env"]["FIRST_CONTACT"], "${{ inputs.first_contact }}")
 
 
+AFTER_APPLY = "always() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure' || steps.apply.outcome == 'cancelled')"
+ROOT_ONLY_STEP = "Root-only settings on each managed guest (or the target), on its node; added only, never restarted"
 HOST_KEYS_STEP = "Host keys of adopted guests not yet pinned, read inside each guest (for the summary)"
 EXAMPLE_SITE = ROOT / "examples/instance-home/nodes/example.yml"
 GUEST_KEY = yaml.safe_load(EXAMPLE_SITE.read_text())["ssh_public_key"]  # the example's throwaway key
@@ -863,6 +865,84 @@ case "$*" in
   *) cat > /dev/null; printf '%s\\n' "$GUEST_KEY" ;;
 esac
 """
+
+
+class AfterApply(unittest.TestCase):
+    """An apply that fails has dropped its plan and may have created some guests: a plan made after it, saved nowhere,
+    goes into the summary, and each guest Proxmox holds still gets its root-only settings."""
+
+    def setUp(self):
+        self.steps = workflow(APPLY_WF)["jobs"]["apply"]["steps"]
+        (self.apply,) = [i for i, s in enumerate(self.steps) if s.get("id") == "apply"]
+
+    def test_a_plan_follows_the_apply_done_or_failed_and_never_fails_the_job(self):
+        self.assertIn(f'{TF_RUN} "$SITE" apply ', self.steps[self.apply]["run"])
+        self.assertNotIn("if", self.steps[self.apply])
+        after = self.steps[self.apply + 1]
+        self.assertEqual(after["if"], AFTER_APPLY)
+        self.assertEqual(after["env"]["TF_RUN_OUT"], "${{ runner.temp }}/tf-after")
+        self.assertEqual([line.strip() for line in after["run"].splitlines()],
+                         [f'bash {TF_RUN} "$SITE" plan --temp < /dev/null {JOB_LOG} \\',
+                          f'|| echo "no plan after the apply (above); the apply\'s own result stands" {JOB_LOG}'])
+        (summary,) = runs(self.steps, "summary.py render")
+        self.assertIn('--apply-log "$RUNNER_TEMP/tf-apply/log" --after-plan "$RUNNER_TEMP/tf-after/plan.txt"', self.steps[summary]["run"])
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("platform", "home/scripts", "tmp"):
+                Path(d, sub).mkdir(parents=True)
+            Path(d, "home/scripts/tf-run.sh").write_text('echo "ran $*"; echo "Error: no API"; exit 1\n')
+            r = subprocess.run(argv(APPLY_WF, after, "apply"), cwd=Path(d, "platform"), capture_output=True, text=True, check=False,
+                               env=child_env({"SITE": "example", "RUNNER_TEMP": str(Path(d, "tmp"))}))
+            self.assertEqual((r.returncode, r.stdout + r.stderr), (0, ""))
+            self.assertEqual(Path(d, "tmp/job.log").read_text(), "ran example plan --temp\nError: no API\n"
+                             "no plan after the apply (above); the apply's own result stands\n")
+
+    def test_only_the_plan_and_the_root_only_step_run_after_a_failed_apply(self):
+        (compare,) = runs(self.steps, "bash -s compare < ")
+        always = {s["name"]: s["if"] for s in self.steps[self.apply + 1:compare] if "always()" in str(s.get("if", ""))}
+        self.assertEqual(always, {self.steps[self.apply + 1]["name"]: AFTER_APPLY, ROOT_ONLY_STEP: AFTER_APPLY})
+        root_only = next(s for s in self.steps if s.get("name") == ROOT_ONLY_STEP)
+        self.assertEqual(root_only["env"]["APPLIED"], "${{ steps.apply.outcome }}")
+        self.assertIn('held=(); [ "$APPLIED" = success ] || held=(--held)', root_only["run"])
+
+    def run_root_only(self, applied, held):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for sub in ("bin", "platform", "home", "tmp", "inst/nodes"):
+            (d / sub).mkdir(parents=True)
+        for sub in ("scripts", "schemas"):
+            (d / "home" / sub).symlink_to(ROOT / sub)
+        (d / "bin/ssh").write_text(KEYS_SSH)
+        (d / "bin/ssh").chmod(0o755)
+        shutil.copy(EXAMPLE_SITE, d / "inst/nodes/example.yml")
+        (d / "tmp/addresses.json").write_text('{"pve": "100.64.0.1"}')
+        (d / "resources.json").write_text(json.dumps([{"vmid": 101, "node": "pve"}] if held else []))
+        s = next(x for x in self.steps if x.get("name") == ROOT_ONLY_STEP)
+        r = subprocess.run(argv(APPLY_WF, s, "apply"), cwd=d / "platform", capture_output=True, text=True, check=False,
+                           env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "GUEST_KEY": "added db tun", "SITE": "example",
+                                          "TARGET": "db", "TF_HOST": "pve", "APPLIED": applied, "RUNNER_TEMP": str(d / "tmp"),
+                                          "PLATFORM_INSTANCE_DIR": "../inst"}))
+        self.assertEqual(r.stdout + r.stderr, "")
+        return r.returncode, (d / "ssh.args").read_text().splitlines(), (d / "tmp/job.log").read_text(), d
+
+    def test_root_only_settings_reach_each_guest_proxmox_holds_after_an_apply_that_did_not_end_well(self):
+        for applied in ("failure", "cancelled"):
+            with self.subTest(applied=applied):
+                rc, calls, log, d = self.run_root_only(applied, held=True)
+                self.assertEqual((rc, len(calls)), (0, 2), log)
+                self.assertTrue(calls[1].endswith("root-only.sh /var/lib/homelab/root-only/site.json db"), calls)
+                self.assertEqual((d / "tmp/root-only.txt").read_text(), "added db tun\n")
+                rc, calls, log, d = self.run_root_only(applied, held=False)
+                self.assertEqual((rc, len(calls)), (0, 1), log)
+                self.assertIn("db (vmid 101): Proxmox holds no such guest", log)
+                self.assertEqual((d / "tmp/where.txt").read_text(), "")
+
+    def test_after_an_apply_that_ended_well_a_guest_proxmox_does_not_hold_still_fails_the_step(self):
+        rc, calls, log, _ = self.run_root_only("success", held=True)
+        self.assertEqual((rc, len(calls)), (0, 2), log)
+        rc, calls, log, _ = self.run_root_only("success", held=False)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("db (vmid 101) runs on no host of the site", log)
 
 
 class HostKeys(unittest.TestCase):

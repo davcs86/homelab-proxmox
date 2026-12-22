@@ -40,6 +40,10 @@ for its **proxmox-host** caller, and so on).
   repository; a later plan replaces the saved one, and Terraform itself refuses a plan once the state has moved. The
   first run's plan refuses a state that is not the one its own retire left (another run changed it in between): run it again. A
   caller that runs it for one guest (`target_guest`, as add-guest does) is two runs the same way.
+- **After an apply, done or failed,** the run plans the site again to a temporary file the host deletes and puts the
+  result under "After the apply" in its summary: `No changes.`, or what is left to do. A failed apply has dropped its
+  saved plan; each guest Proxmox holds by then still gets its root-only settings in that run (a contained guest: its
+  firewall file and NIC flag). Read the summary, fix the cause, and run proxmox-apply's two runs again.
 - **proxmox-host `converge` and proxmox-upgrade** run only with the site's name typed in `confirm`; a first job with no
   environment and no secret checks it. `mode: check` needs none.
 - **A mistyped `site` or `environment` ends proxmox-plan and a guest's run (`home-guest.yml`) in their first job**, which
