@@ -42,8 +42,8 @@ prints:
 ```
 
 The guest is also in `guests`. The policy needs `tag:print` in `tagOwners` and a grant of `tcp:22` to it from the CI tag.
-**add-guest** creates it and makes first contact; then the **guest** play, then **print-host** with `mode: converge` (a first
-`check` stops at a CUPS that is not installed yet).
+**add-guest** creates it, makes first contact and runs both its plays, **guest** and **print-host**. Later changes: run
+**print-host** with `mode: check`, then `converge`.
 
 ## Add a printer
 

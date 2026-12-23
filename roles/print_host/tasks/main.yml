@@ -61,6 +61,7 @@
     update_cache: true
     cache_valid_time: 3600
     install_recommends: false
+  register: _print_packages
 
 - name: No printer discovery daemon
   ansible.builtin.apt:
@@ -77,6 +78,7 @@
     enabled: true
     state: started
     daemon_reload: true
+  when: not (ansible_check_mode and _print_packages is changed)
 
 - name: Verification
   ansible.builtin.import_tasks: verify.yml
