@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +25,8 @@ isolate()  # in-process production code starts its children under the allow-list
 WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
         "home-guest.yml": ("guest", "ansible_host"), "home-llm-host.yml": ("llm", "ansible_host"),
-        "home-agent-host.yml": ("agent", "ansible_host"), "home-backup-host.yml": ("backup", "ansible_host")}
+        "home-agent-host.yml": ("agent", "ansible_host"), "home-backup-host.yml": ("backup", "ansible_host"),
+        "home-print-host.yml": ("print", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 UPGRADE = "home-proxmox-upgrade.yml"
@@ -65,9 +67,10 @@ TREES = [{"ref": CALLER_REF, "persist-credentials": False},
 MODE_STEP = "The mode is check or converge"
 GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
-HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host"}
+HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host", "print_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
-              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml"]
+              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml",
+              "playbooks/print.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -77,6 +80,7 @@ D = "roles/db_host/tasks/{}.yml".format
 P = "roles/pve_host/tasks/{}.yml".format
 L = "roles/llm_host/tasks/{}.yml".format
 A = "roles/agent_host/tasks/{}.yml".format
+R = "roles/print_host/tasks/{}.yml".format
 OLLAMA_TAGS = "/usr/local/bin/ollama list"
 VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
              "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
@@ -111,6 +115,8 @@ PROBES = {
     (A("verify"), "The container publishes no port"): ("docker port {{ agent_host_container }}", None),
     (A("verify"), "The container's main process"): ("docker inspect --format {{ '{{' }}.State.Pid{{ '}}' }} {{ agent_host_container }}", None),
     (A("verify"), "Nothing of Hermes listens inside the container"): ("nsenter -t {{ _agent_pid.stdout | trim }} -n ss -ltnH", None),
+    (R("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
+    (R("verify"), "What listens"): ("ss -ltnH", None),
     (P("preflight"), "Where the root filesystem is mounted from"): ("findmnt -n -o SOURCE,FSTYPE /", None),
     (P("preflight"), "Storage definitions"): ("pvesh get /storage --output-format json", None),
     (P("preflight"), "Guests and templates"): ("pvesh get /cluster/resources --type vm --output-format json", None),
@@ -1209,6 +1215,49 @@ class BeszelAgent(unittest.TestCase):
                 self.assertNotRegex(f.read_text(), r"\bcheck_mode\s*:")
                 tasks = (yaml.safe_load(f.read_text()) or []) if f.parent.name in ("tasks", "handlers") else []
                 self.assertEqual([t.get("name") for t in walk(tasks) if set(t) & MODULE_KEYS], [])
+
+
+class PrintHost(unittest.TestCase):
+    """CUPS answers the tailnet only, and the printers are the owner's data: a converge never touches a queue."""
+
+    def conf(self):
+        text = (ROOT / "roles/print_host/templates/cupsd.conf.j2").read_text()
+        return jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(text).render(
+            _print_ip={"stdout": "100.64.0.9\n"}, inventory_hostname="print", magicdns_base_domain="ts.example.com",
+            tailnet_v4_prefix="100.64.0.0/10",
+            **yaml.safe_load((ROOT / "roles/print_host/defaults/main.yml").read_text())).splitlines()
+
+    def test_cups_listens_on_the_tailnet_address_and_answers_the_tailnet_alone(self):
+        conf = self.conf()
+        self.assertEqual([x for x in conf if re.match(r"(Listen|Port|SSLListen|SSLPort)\b", x)],
+                         ["Listen 100.64.0.9:631", "Listen /run/cups/cups.sock"])
+        location = conf[conf.index("<Location />"):conf.index("</Location>")]
+        self.assertEqual([x.strip() for x in location[1:]], ["Order allow,deny", "Allow from 100.64.0.0/10"])
+        self.assertIn("ServerAlias print print.ts.example.com", conf)
+        self.assertIn("WebInterface No", conf)
+
+    def test_a_job_waits_for_its_printer_and_its_document_is_not_kept(self):
+        conf = self.conf()
+        self.assertIn("ErrorPolicy retry-current-job", conf)
+        self.assertIn("PreserveJobFiles No", conf)
+
+    def test_administration_needs_a_login(self):
+        text = "\n".join(self.conf())
+        for op in ("CUPS-Add-Modify-Printer", "CUPS-Delete-Printer", "Cancel-Jobs"):
+            with self.subTest(op=op):
+                (block,) = [b for b in re.findall(r"<Limit ([^>]+)>(.*?)</Limit>", text, re.S) if op in b[0].split()]
+                self.assertIn("AuthType Default", block[1])
+                self.assertIn("Require user @SYSTEM", block[1])
+
+    def test_no_task_touches_a_queue(self):
+        for f in sorted((ROOT / "roles/print_host").rglob("*.y*ml")):
+            with self.subTest(file=f.name):
+                self.assertNotRegex(f.read_text(), r"lpadmin|printers\.conf|cupsctl")
+
+    def test_nothing_that_discovers_printers_is_installed(self):
+        tasks = {t["name"]: t for t in walk(yaml.safe_load((ROOT / "roles/print_host/tasks/main.yml").read_text()))}
+        self.assertIs(tasks["CUPS and its filters, nothing that discovers printers"]["ansible.builtin.apt"]["install_recommends"], False)
+        self.assertEqual(tasks["No printer discovery daemon"]["ansible.builtin.apt"]["state"], "absent")
 
 
 BACKUP_WF = "home-backup-host.yml"

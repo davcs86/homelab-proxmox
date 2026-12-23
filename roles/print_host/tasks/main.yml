@@ -1,0 +1,84 @@
+---
+# CUPS on the tailnet address only. Printers are data the owner manages: no task here adds, changes or removes a queue.
+- name: This guest's tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: _print_ip
+  changed_when: false
+  check_mode: false
+  failed_when: _print_ip.rc != 0 or _print_ip.stdout_lines | length != 1
+
+- name: Wait-for-tailnet-address helper
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/wait-tailnet-ip
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Block until $1 is on tailscale0: CUPS binds to it, and tailscaled brings it up after boot.
+      i=0
+      while ! ip -o -4 addr show dev tailscale0 | grep -q " $1/"; do
+        i=$((i + 1)); [ "$i" -gt 60 ] && exit 1; sleep 1
+      done
+
+- name: Folder of CUPS's settings
+  ansible.builtin.file:
+    path: /etc/cups
+    state: directory
+    mode: "0755"
+
+# Before the package, so CUPS's first start already has them (dpkg keeps a configuration file it finds).
+- name: CUPS's settings
+  ansible.builtin.template:
+    src: cupsd.conf.j2
+    dest: /etc/cups/cupsd.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart CUPS
+
+- name: Drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/cups.service.d
+    state: directory
+    mode: "0755"
+
+- name: CUPS starts once the tailnet address is up
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cups.service.d/10-tailnet.conf
+    mode: "0644"
+    content: |
+      [Unit]
+      After=tailscaled.service
+      [Service]
+      ExecStartPre=/usr/local/sbin/wait-tailnet-ip {{ _print_ip.stdout | trim }}
+  notify: Restart CUPS
+
+# Not version-pinned: Debian stable's security fixes must reach a network daemon through mode update.
+# No recommended package: they bring cups-browsed, avahi and ipp-usb.
+- name: CUPS and its filters, nothing that discovers printers
+  ansible.builtin.apt:
+    name: [cups, cups-filters]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  register: _print_packages
+
+- name: No printer discovery daemon
+  ansible.builtin.apt:
+    name: cups-browsed
+    state: absent
+    purge: true
+
+- name: Restart a changed CUPS now
+  ansible.builtin.meta: flush_handlers
+
+- name: CUPS runs
+  ansible.builtin.systemd_service:
+    name: cups.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not (ansible_check_mode and _print_packages is changed)
+
+- name: Verification
+  ansible.builtin.import_tasks: verify.yml

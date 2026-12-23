@@ -61,7 +61,8 @@ add-guest), `home-proxmox-host.yml` (`mode` `check` or `converge`; a converge ne
 (`compat-check.py --sites`) before it reads a secret, and shows what a host printed only once the log guard passed it.
 A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nodes.md` (the order and its pitfalls:
 `docs/runbooks/new-node-checklist.md`). First builds:
-`docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`, `docs/runbooks/llm-and-agent.md`; what runs where at home: `docs/runbooks/home-side.md`.
+`docs/runbooks/db-host.md`, `docs/runbooks/deploy-compose-app.md`, `docs/runbooks/llm-and-agent.md`,
+`docs/runbooks/print-host.md`; what runs where at home: `docs/runbooks/home-side.md`.
 
 ## Versions
 

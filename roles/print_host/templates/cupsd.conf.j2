@@ -1,0 +1,66 @@
+# Written by homelab-proxmox (print_host). Printers are not here: CUPS keeps them in printers.conf.
+LogLevel warn
+MaxLogSize 1m
+Listen {{ _print_ip.stdout | trim }}:{{ print_host_port }}
+Listen /run/cups/cups.sock
+# Names a client may use for this server; any other Host header is refused.
+ServerAlias {{ inventory_hostname }} {{ inventory_hostname }}.{{ magicdns_base_domain }}
+IdleExitTimeout 0
+Browsing No
+WebInterface No
+DefaultShared Yes
+DefaultAuthType Basic
+# A job waits for a printer that is off; the default stops the queue until someone starts it again.
+ErrorPolicy retry-current-job
+PreserveJobHistory Yes
+PreserveJobFiles No
+MaxJobs {{ print_host_max_jobs }}
+
+# The policy in the tailnet's grants says which devices reach this port; nothing off the tailnet is answered.
+<Location />
+  Order allow,deny
+  Allow from {{ tailnet_v4_prefix }}
+</Location>
+
+# CUPS's own default policy: titles and user names are hidden from other people, administration needs group lpadmin.
+<Policy default>
+  JobPrivateAccess default
+  JobPrivateValues default
+  SubscriptionPrivateAccess default
+  SubscriptionPrivateValues default
+
+  <Limit Create-Job Print-Job Print-URI Validate-Job>
+    Order deny,allow
+  </Limit>
+  <Limit Send-Document Send-URI Hold-Job Release-Job Restart-Job Purge-Jobs Set-Job-Attributes Create-Job-Subscription Renew-Subscription Cancel-Subscription Get-Notifications Reprocess-Job Cancel-Current-Job Suspend-Current-Job Resume-Job Cancel-My-Jobs Close-Job CUPS-Move-Job>
+    Require user @OWNER @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit CUPS-Get-Document>
+    AuthType Default
+    Require user @OWNER @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit CUPS-Add-Modify-Printer CUPS-Delete-Printer CUPS-Add-Modify-Class CUPS-Delete-Class CUPS-Set-Default CUPS-Get-Devices>
+    AuthType Default
+    Require user @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit Pause-Printer Resume-Printer Enable-Printer Disable-Printer Pause-Printer-After-Current-Job Hold-New-Jobs Release-Held-New-Jobs Deactivate-Printer Activate-Printer Restart-Printer Shutdown-Printer Startup-Printer Promote-Job Schedule-Job-After Cancel-Jobs CUPS-Accept-Jobs CUPS-Reject-Jobs>
+    AuthType Default
+    Require user @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit Cancel-Job>
+    Require user @OWNER @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit CUPS-Authenticate-Job>
+    AuthType Default
+    Require user @OWNER @SYSTEM
+    Order deny,allow
+  </Limit>
+  <Limit All>
+    Order deny,allow
+  </Limit>
+</Policy>
