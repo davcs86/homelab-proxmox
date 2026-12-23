@@ -1,0 +1,64 @@
+---
+# Adds and removes printers for the queue page; who calls it is the policy's grant plus the token.
+- name: The agent's settings
+  ansible.builtin.assert:
+    that:
+      - print_host_agent_token | length >= 32
+      - print_host_agent_subnet is match('^[0-9.]+/[0-9]+$')
+    fail_msg: print_host_agent_token needs 32 characters or more, print_host_agent_subnet the LAN's IPv4 subnet
+  no_log: true
+
+# In CUPS's administrator group, which the package made; no shell, no home.
+- name: The agent's user
+  ansible.builtin.user:
+    name: print-agent
+    system: true
+    groups: "{{ [] if ansible_check_mode and _print_packages is changed else ['lpadmin'] }}"
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+  register: _print_agent_user
+
+- name: The agent
+  ansible.builtin.copy:
+    src: print-agent
+    dest: /usr/local/sbin/print-agent
+    mode: "0755"
+  notify: Restart the print agent
+
+- name: Folder of the agent's token
+  ansible.builtin.file:
+    path: /etc/print-agent
+    state: directory
+    owner: root
+    group: "{{ 'root' if ansible_check_mode and _print_agent_user is changed else 'print-agent' }}"
+    mode: "0750"
+
+- name: The agent's token
+  ansible.builtin.copy:
+    dest: /etc/print-agent/token
+    owner: root
+    group: "{{ 'root' if ansible_check_mode and _print_agent_user is changed else 'print-agent' }}"
+    mode: "0640"
+    content: "{{ print_host_agent_token }}\n"
+  no_log: true
+  notify: Restart the print agent
+
+- name: The agent's unit
+  ansible.builtin.template:
+    src: print-agent.service.j2
+    dest: /etc/systemd/system/print-agent.service
+    mode: "0644"
+  register: _print_agent_unit
+  notify: Restart the print agent
+
+- name: Restart a changed agent now
+  ansible.builtin.meta: flush_handlers
+
+- name: The agent runs
+  ansible.builtin.systemd_service:
+    name: print-agent.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not (ansible_check_mode and _print_agent_unit is changed)

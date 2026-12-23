@@ -263,7 +263,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "token"), encoding="ascii") as f:
+    with open(os.environ["PRINT_AGENT_TOKEN_FILE"], encoding="ascii") as f:
         token = f.read().strip().encode()
     if len(token) < 32:
         sys.exit("print-agent: the token is shorter than 32 characters")

@@ -80,5 +80,9 @@
     daemon_reload: true
   when: not (ansible_check_mode and _print_packages is changed)
 
+- name: The queue page's agent
+  ansible.builtin.import_tasks: agent.yml
+  when: print_host_agent_token | length > 0
+
 - name: Verification
   ansible.builtin.import_tasks: verify.yml

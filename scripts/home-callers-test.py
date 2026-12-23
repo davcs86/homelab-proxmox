@@ -1252,7 +1252,18 @@ class PrintHost(unittest.TestCase):
     def test_no_task_touches_a_queue(self):
         for f in sorted((ROOT / "roles/print_host").rglob("*.y*ml")):
             with self.subTest(file=f.name):
-                self.assertNotRegex(f.read_text(), r"lpadmin|printers\.conf|cupsctl")
+                # The agent's user is in that group; no task runs the command.
+                self.assertNotRegex(f.read_text().replace("['lpadmin']", ""), r"lpadmin|printers\.conf|cupsctl")
+
+    def test_the_agent_is_not_root_and_comes_only_with_a_token(self):
+        tasks = {t["name"]: t for t in walk(yaml.safe_load((ROOT / "roles/print_host/tasks/main.yml").read_text()))}
+        self.assertEqual(tasks["The queue page's agent"]["when"], "print_host_agent_token | length > 0")
+        self.assertEqual(yaml.safe_load((ROOT / "roles/print_host/defaults/main.yml").read_text())["print_host_agent_token"], "")
+        unit = (ROOT / "roles/print_host/templates/print-agent.service.j2").read_text().splitlines()
+        for line in ("User=print-agent", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict",
+                     "Environment=PRINT_AGENT_LISTEN={{ _print_ip.stdout | trim }}"):
+            self.assertIn(line, unit)
+        self.assertNotIn("print_host_agent_token", "\n".join(unit))
 
     def test_nothing_that_discovers_printers_is_installed(self):
         tasks = {t["name"]: t for t in walk(yaml.safe_load((ROOT / "roles/print_host/tasks/main.yml").read_text()))}

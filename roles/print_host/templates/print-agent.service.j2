@@ -1,0 +1,28 @@
+# Written by homelab-proxmox (print_host).
+[Unit]
+Description=Lists, adds and removes printers for the queue page
+After=cups.service tailscaled.service
+Wants=cups.service
+
+[Service]
+User=print-agent
+Environment=PRINT_AGENT_LISTEN={{ _print_ip.stdout | trim }}
+Environment=PRINT_AGENT_PORT={{ print_host_agent_port }}
+Environment=PRINT_AGENT_SUBNET={{ print_host_agent_subnet }}
+Environment=PRINT_AGENT_TOKEN_FILE=/etc/print-agent/token
+ExecStartPre=/usr/local/sbin/wait-tailnet-ip {{ _print_ip.stdout | trim }}
+ExecStart=/usr/local/sbin/print-agent
+Restart=always
+RestartSec=5
+TimeoutStartSec=90
+MemoryMax=96M
+TasksMax=64
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

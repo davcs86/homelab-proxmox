@@ -2,3 +2,8 @@
 print_host_port: 631
 # Job records CUPS keeps, waiting jobs among them; documents are deleted once printed.
 print_host_max_jobs: 100
+# The agent the queue page calls; installed once the instance gives it a token (32 characters or more).
+print_host_agent_token: ""
+print_host_agent_port: 8631
+# The LAN printers may be added from (the site's lan.subnet); required with the token.
+print_host_agent_subnet: ""

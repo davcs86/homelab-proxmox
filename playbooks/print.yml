@@ -9,6 +9,11 @@
   become: "{{ ansible_user | default('root') != 'root' }}"
   gather_facts: false
   pre_tasks:
+    # print_host_agent_token comes from the queue page's own SOPS file.
+    - name: Load secrets
+      ansible.builtin.include_role:
+        name: secrets_load
+
     - name: Python for Ansible (a fresh template may not ship it)
       ansible.builtin.raw: >-
         python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
