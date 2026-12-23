@@ -212,6 +212,44 @@ out="$(tf example state-list < /dev/null)"
 if [ "$out" = db ] && [ "$(cat "$TF_RUN_OUT/state")" = db ]; then pass "state-list prints the guests in the state"
 else fail "state-list prints the guests in the state" "$out"; fi
 
+# retire returns the checksum of the state it leaves; plan --since refuses any other state before it touches the saved plan.
+sum() { sha256sum < "$1" | cut -d' ' -f1; }
+echo STATE-1 > "$state/terraform.tfstate"
+tf example retire < /dev/null > /dev/null
+left="$(cat "$TF_RUN_OUT/state.sha256")"
+if [ "$left" = "$(sum "$state/terraform.tfstate")" ]; then pass "retire with nothing to forget returns the state's sha256"
+else fail "retire with nothing to forget returns the state's sha256" "$left"; fi
+printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
+tf example retire < /dev/null > /dev/null
+if [ "$(cat "$TF_RUN_OUT/state.sha256")" = "$left" ] && grep -q 'terraform state rm' "$TFLOG"; then
+  pass "retire returns the state's sha256 after it forgot a guest"
+else fail "retire returns the state's sha256 after it forgot a guest" "$(cat "$TF_RUN_OUT/state.sha256" 2>&1)"; fi
+echo 'proxmox_virtual_environment_container.guest["db"]' > "$STATE_LIST"
+if tf example plan --since "$left" < /dev/null > /dev/null && grep -q 'terraform plan' "$TFLOG" && [ -e "$state/plan.tfplan" ]; then
+  pass "plan --since the state retire left plans"
+else fail "plan --since the state retire left plans" "$(cat "$TFLOG")"; fi
+sha="$(sum "$state/plan.tfplan")"
+tf example admit "$sha" "$commit" < /dev/null > /dev/null
+echo STATE-2 > "$state/terraform.tfstate"
+if out="$(tf example plan --since "$left" < /dev/null 2>&1)"; then fail "plan --since refuses a state another run changed" "exit 0"
+elif grep -q 'terraform plan' "$TFLOG" || [ "$(sum "$state/plan.tfplan")" != "$sha" ] || [ "$(cat "$state/plan.gated")" != "$sha $commit" ] \
+  || [ -e "$TF_RUN_OUT/plan.sha256" ] || ! grep -q "the state changed since this run's retire: nothing planned" <<< "$out"; then
+  fail "plan --since refuses a state another run changed" "$out"
+else pass "plan --since refuses a state another run changed, plans nothing and leaves the saved plan and its admission"; fi
+if out="$(tf example plan --since none < /dev/null 2>&1)"; then fail "plan --since none refuses a site that has a state" "exit 0"
+elif grep -q 'terraform plan' "$TFLOG"; then fail "plan --since none refuses a site that has a state" "terraform plan ran"
+else pass "plan --since none refuses a site that has a state"; fi
+rm -f "$state/terraform.tfstate"
+tf example retire < /dev/null > /dev/null
+if [ "$(cat "$TF_RUN_OUT/state.sha256")" = none ] && tf example plan --since none < /dev/null > /dev/null && grep -q 'terraform plan' "$TFLOG"; then
+  pass "with no state file yet retire returns none, and plan --since none plans"
+else fail "with no state file yet retire returns none, and plan --since none plans" "$(cat "$TFLOG")"; fi
+for bad in latest "${left:0:63}" "$left;x" ""; do
+  if tf example plan --since "$bad" < /dev/null > /dev/null 2>&1 || grep -q '^ssh ' "$TFLOG"; then fail "plan --since '$bad' is refused on the runner" "ran"
+  else pass "plan --since '$bad' is refused on the runner"; fi
+done
+: > "$state/terraform.tfstate"
+
 if out="$(LEAK=1 tf example plan < /dev/null 2>&1)"; then fail "the API token in Terraform's output is withheld" "exit 0"
 elif grep -rqF "${token#*=}" "$TF_RUN_OUT" <<< "" || grep -qF "${token#*=}" <<< "$out"; then
   fail "the API token in Terraform's output is withheld" "the token left the host"
@@ -228,6 +266,19 @@ tf example admit "$sha" "$commit" < /dev/null > /dev/null
 if FAIL_ZFS=1 tf example apply "$sha" "$commit" < /dev/null > /dev/null 2>&1; then fail "a failed snapshot stops the apply" "exit 0"
 elif grep -q 'terraform apply' "$TFLOG" || [ ! -e "$state/plan.tfplan" ]; then fail "a failed snapshot stops the apply" "$(cat "$TFLOG")"
 else pass "a failed snapshot stops the apply"; fi
+# A failed apply fails and says why in the log the summary reads; the plan and its admission are gone, so what is left to
+# know the site by is a read-only plan and the state's guests, which both still answer.
+if out="$(FAIL_TF=apply tf example apply "$sha" "$commit" < /dev/null 2>&1)"; then fail "a failed apply fails" "exit 0"
+elif ! grep -q 'tf-run: terraform apply failed (exit 1)' <<< "$out" || ! grep -qx 'Error: fake apply failure' "$TF_RUN_OUT/log" \
+  || ! grep -q 'zfs snapshot' "$TFLOG" || [ -e "$state/plan.tfplan" ] || [ -e "$state/plan.gated" ]; then
+  fail "a failed apply fails, says so in its log, and drops the plan and its admission" "$out"
+else pass "a failed apply fails, says so in its log, and drops the plan and its admission"; fi
+if out="$(tf example plan --temp < /dev/null 2>&1)" && grep -qx 'show PLAN' "$TF_RUN_OUT/plan.txt" && [ -z "$(find "$state" -name '*.tfplan')" ] \
+  && ! grep -q 'terraform apply\|zfs snapshot\|state rm' "$TFLOG"; then
+  pass "after a failed apply, plan --temp shows what is left to do, saves no plan and changes nothing"
+else fail "after a failed apply, plan --temp shows what is left to do, saves no plan and changes nothing" "$out"; fi
+if [ "$(tf example state-list < /dev/null)" = db ]; then pass "after a failed apply, state-list names the guests the root-only step goes through"
+else fail "after a failed apply, state-list names the guests the root-only step goes through" "$(cat "$TFLOG")"; fi
 printf '%s\n' 'proxmox_virtual_environment_container.guest["db"]' 'proxmox_virtual_environment_vm.guest["old"]' > "$STATE_LIST"
 if out="$(FAIL_ZFS=1 tf example retire < /dev/null 2>&1)"; then fail "a failed snapshot stops the retire" "exit 0"
 elif grep -q 'state rm' "$TFLOG" || grep -q 'removed old' <<< "$out" || [ -s "$TF_RUN_OUT/removed" ]; then

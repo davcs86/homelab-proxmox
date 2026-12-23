@@ -135,13 +135,13 @@ class Gate(Base):
 
 class Where(Base):
     """where: the host that holds a guest, by the name the addresses and SSH use; Proxmox reports its node's own name."""
-    def where(self, site, node):
+    def where(self, site, node, names=("db",)):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "site.yml").write_text(yaml.safe_dump(site))
             Path(d, "resources.json").write_text(json.dumps([{"vmid": 100, "node": node, "type": "lxc"}]))
             Path(d, "addresses.json").write_text(json.dumps({"pve": "100.64.0.1", "pve-a": "100.64.0.2"}))
             return subprocess.run([sys.executable, str(SUMMARY), "where", "--site", str(Path(d, "site.yml")), "--resources",
-                                   str(Path(d, "resources.json")), "--addresses", str(Path(d, "addresses.json")), "db"],
+                                   str(Path(d, "resources.json")), "--addresses", str(Path(d, "addresses.json")), *names],
                                   capture_output=True, text=True, check=False)
 
     GUESTS = [{"name": "db", "kind": "lxc", "vmid": 100}]
@@ -164,6 +164,18 @@ class Where(Base):
             r = self.where(site, "elsewhere")
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("db (vmid 100) runs on no host of the site (elsewhere)", r.stderr)
+
+    def test_a_guest_proxmox_does_not_hold_stops_it_unless_only_held_guests_are_asked_for(self):
+        site = {"kind": "standalone", "host": "pve", "guests": [*self.GUESTS, {"name": "new", "kind": "vm", "vmid": 120}]}
+        r = self.where(site, "pve", ("new", "db"))
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("new (vmid 120) runs on no host of the site (None)", r.stderr)
+        r = self.where(site, "pve", ("--held", "new", "db"))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "db lxc 100 pve 100.64.0.1\n", "new (vmid 120): Proxmox holds no such guest\n"))
+        r = self.where(site, "elsewhere", ("--held", "db"))  # held, by a node that is none of the site's: still refused
+        self.assertNotEqual(r.returncode, 0)
+        r = self.where(site, "pve", ("--held", "nosuch"))
+        self.assertIn("nosuch is not a guest of the site", r.stderr)
 
 
 class Render(Base):
@@ -240,6 +252,23 @@ class Render(Base):
         self.assertIn("`old-a`", out)
         self.assertIn("`old-b`", out)
         self.assertIn("Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.", out)
+        self.assertNotIn("After the apply", out)
+
+    def test_the_plan_made_after_an_apply_follows_it(self):
+        failed = self.write("apply.log", "x\nError: creating the container failed\n")
+        plan = self.write("after.txt", "  # vm.guest[\"app\"] will be created\nPlan: 1 to add, 0 to change, 0 to destroy.\n")
+        out = self.render("--apply-log", failed, "--after-plan", plan)
+        apply_, after = out.split("### After the apply")
+        self.assertIn("`Error: creating the container failed`", apply_.split("### Apply")[1])
+        self.assertIn("`Plan: 1 to add, 0 to change, 0 to destroy.`", after)
+        self.assertIn('  # vm.guest["app"] will be created', after.split("<details>")[1])
+        clean = self.render("--apply-log", failed, "--after-plan", self.write("none.txt", "No changes. Your infrastructure matches.\n"))
+        self.assertIn("`No changes. Your infrastructure matches.`", clean.split("### After the apply")[1])
+        missing = self.render("--apply-log", failed, "--after-plan", str(self.d / "absent.txt"))
+        self.assertIn("No plan was made", missing.split("### After the apply")[1])
+        self.assertNotIn("<details>", missing)
+        # No apply ran (the job stopped before it): nothing is said about a plan after it.
+        self.assertNotIn("After the apply", self.render("--apply-log", str(self.d / "absent.log"), "--after-plan", plan))
 
 
 if __name__ == "__main__":

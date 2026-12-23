@@ -5,7 +5,8 @@
       site file sets down, at its disposable address. Prints `import <guest>`, `destroy <guest>`; exits 1 with reasons.
   down --site F  `<guest> <vmid>` for each guest the site file sets down.
   missing-keys --site F --inventory D  adopted configured guests whose alias has no line in known_hosts(_guests).
-  where --site F --resources R --addresses A <guest>...  `<guest> <kind> <vmid> <host> <address>` for each.
+  where --site F --resources R --addresses A [--held] <guest>...  `<guest> <kind> <vmid> <host> <address>` for each;
+      --held leaves out, and names on stderr, a guest Proxmox does not hold.
   render --site F --inventory D --title T [...]  the job summary in Markdown; a file given but absent is left out."""
 import argparse
 import json
@@ -80,7 +81,7 @@ def missing_keys(site, inventory):
             and "unmanaged_reason" not in g and (g["name"] not in hosts or g["name"] not in known)]
 
 
-def where(site, resources, addresses, names):
+def where(site, resources, addresses, names, held=False):
     doc = yaml.safe_load(Path(site).read_text())
     by_name = {g["name"]: g for g in doc.get("guests") or []}
     # Proxmox reports a guest's node by the node's own name; the addresses and SSH go by the host's (a standalone site's
@@ -94,6 +95,9 @@ def where(site, resources, addresses, names):
         g = by_name.get(n)
         if g is None:
             sys.exit(f"{n} is not a guest of the site")
+        if held and g["vmid"] not in nodes:
+            print(f"{n} (vmid {g['vmid']}): Proxmox holds no such guest", file=sys.stderr)
+            continue
         node = nodes.get(g["vmid"])
         host = hosts.get(node)
         if host not in addr:
@@ -157,6 +161,13 @@ def render(a):
         if gone:
             out += ["### Destroyed", "", "Set down in the site file; remove each one's tailnet node with `node-admin` `remove-device`.",
                     "", *[f"- `{n}`" for n in gone], ""]
+        if a.after_plan:
+            after = text(a.after_plan)
+            result = [x for x in (after or "").splitlines() if x.startswith(("Plan:", "No changes."))]
+            out += ["### After the apply", "", "What a plan of the site made after it (and saved nowhere) would still do:", "",
+                    f"`{result[-1].strip()}`" if result else "No plan was made, or it has no result line: see the job log.", ""]
+            if after is not None:
+                out += ["<details><summary>terraform show</summary>", "", "```", after.rstrip(), "```", "</details>", ""]
     pending = {}
     for line in (text(a.root_only) or "").splitlines():
         if line.startswith("pending-restart "):
@@ -198,11 +209,12 @@ def main():
     w.add_argument("--site", required=True)
     w.add_argument("--resources", required=True)
     w.add_argument("--addresses", required=True)
+    w.add_argument("--held", action="store_true")
     w.add_argument("guests", nargs="*")
     r = sub.add_parser("render")
     for opt in ("site", "inventory", "title"):
         r.add_argument(f"--{opt}", required=True)
-    for opt in ("plan-text", "plan-json", "restart-notice", "admitted", "retired", "apply-log", "root-only", "pending-dir", "host-keys-dir"):
+    for opt in ("plan-text", "plan-json", "restart-notice", "admitted", "retired", "apply-log", "after-plan", "root-only", "pending-dir", "host-keys-dir"):
         r.add_argument(f"--{opt}")
     a = p.parse_args()
     if a.cmd == "gate":
@@ -221,7 +233,7 @@ def main():
     elif a.cmd == "missing-keys":
         print("".join(f"{g['name']} {g['kind']} {g['vmid']}\n" for g in missing_keys(a.site, a.inventory)), end="")
     elif a.cmd == "where":
-        print("".join(x + "\n" for x in where(a.site, a.resources, a.addresses, a.guests)), end="")
+        print("".join(x + "\n" for x in where(a.site, a.resources, a.addresses, a.guests, a.held)), end="")
     else:
         print(render(a))
 

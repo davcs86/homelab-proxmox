@@ -9,10 +9,14 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: Target environment (production needs the environment's reviewers)
+        description: Target environment (production runs only from main, with confirm)
         type: choice
         options: [staging, production]
         default: staging
+      confirm:
+        description: For production, the word production, typed
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,7 +31,28 @@ env:
   OP_CLI_SHA256: 74277219e8da60958c00f9aee9d2023225e98fdda8bfd2156a5d9e85e0edaab3
 
 jobs:
+  # No environment and no secret. GitHub does not enforce an environment's reviewers on a private repository: this is the gate.
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Production deploys only from main, with production typed in confirm
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+          REF: ${{ github.ref }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          case "$ENVIRONMENT" in
+            staging) exit 0 ;;
+            production) ;;
+            *) echo "::error::environment is not staging or production; nothing ran."; exit 1 ;;
+          esac
+          [ "$REF" = refs/heads/main ] || { echo "::error::production deploys only from main; nothing ran."; exit 1; }
+          [ "$CONFIRM" = production ] || { echo "::error::confirm is not the word production; nothing ran."; exit 1; }
+
   build:
+    needs: confirm
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

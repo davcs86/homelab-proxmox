@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# tf-run.sh <site> plan [--target <guest>] [--temp] | admit <plan sha256> <commit> | apply <plan sha256> <commit> | retire |
-# state-list, on the runner: Terraform as root on the site's Terraform host (host, or a cluster's state_host) over SSH as
-# homelab. Variables on stdin (plan) reach the host only in a 0600 file it removes on exit; --temp plans as retire then
-# plan would, on a copy of the state. apply applies only the saved plan a run admitted, at that run's caller commit.
+# tf-run.sh <site> plan [--target <guest>] [--temp] [--since <state>] | admit|apply <plan sha256> <commit> | retire | state-list,
+# on the runner: Terraform as root on the site's Terraform host (host, or a cluster's state_host) over SSH as homelab.
+# Variables on stdin (plan) reach the host only in a 0600 file it removes on exit; --temp plans as retire then plan would, on
+# a copy of the state. apply applies only the saved plan a run admitted, at that run's caller commit. retire returns the
+# state's SHA-256 (none before a first apply) in state.sha256; plan --since refuses any other state.
 # Needs PLATFORM_INSTANCE_DIR, TF_RUN_ADDRESSES ({host: address}) and TF_RUN_OUT.
 set -euo pipefail
 
@@ -14,7 +15,7 @@ LXC=proxmox_virtual_environment_container
 VM=proxmox_virtual_environment_vm
 
 usage() {
-  echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] | admit|apply <plan sha256> <commit> | retire | state-list" >&2
+  echo "usage: tf-run.sh <site> plan [--target <guest>] [--temp] [--since <state>] | admit|apply <plan sha256> <commit> | retire | state-list" >&2
   exit 2
 }
 
@@ -40,6 +41,10 @@ listing() {
   terraform state list || fail "terraform state list failed"
 }
 
+state_sum() {
+  if [ -f "$state/terraform.tfstate" ]; then sha256sum < "$state/terraform.tfstate" | cut -d' ' -f1; else echo none; fi
+}
+
 names() {
   sed -n "s/^\($LXC\|$VM\)\.\(guest\|disposable\)\[\"\([^\"]*\)\"\]\$/\3/p"
 }
@@ -61,15 +66,17 @@ body() {
   local all a g
   case "$cmd" in
     plan)
-      local target="" type="" block="" temp="" forget=() list planfile
+      local target="" type="" block="" temp="" since="" forget=() list planfile
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --target) target="$2" type="$3" block="$4"; shift 4 ;;
           --temp) temp=1; shift ;;
+          --since) since="$2"; shift 2 ;;
           --forget) forget+=("$2"); shift 2 ;;
           *) fail "unknown plan option $1" ;;
         esac
       done
+      [ -z "$since" ] || [ "$(state_sum)" = "$since" ] || fail "the state changed since this run's retire: nothing planned; run it again"
       all="$(listing)"
       if [ -n "$temp" ] && [ "${#forget[@]}" -gt 0 ] && [ -f "$state/terraform.tfstate" ]; then
         # The preview plans as retire then plan would: on a copy of the state, never the state itself.
@@ -124,13 +131,14 @@ body() {
           if grep -qxF -- "$a" <<< "$all"; then addrs+=("$a"); fi
         done
       done
-      if [ "${#addrs[@]}" -eq 0 ]; then echo "no retired guest is in the state"; return 0; fi
+      if [ "${#addrs[@]}" -eq 0 ]; then echo "no retired guest is in the state"; state_sum > "$out/state.sha256"; return 0; fi
       snapshot retire
       for a in "${addrs[@]}"; do
         terraform state rm "$a" || fail "terraform state rm $a failed: it stays in the state"
         g="${a#*\[\"}"
         echo "removed ${g%\"\]}" | tee -a "$out/removed"
       done
+      state_sum > "$out/state.sha256"
       ;;
     state-list)
       all="$(listing)"
@@ -200,6 +208,11 @@ x.get('state') == 'down' and sys.exit(sys.argv[2] + ' is set down (state: down)'
 print('$LXC' if x['kind'] == 'lxc' else '$VM', 'disposable' if 'state' in x else 'guest')" "$2")"
           read -r -a address <<< "$type"  # two words: the resource type and its block
           remote_args+=(--target "$2" "${address[@]}")
+          shift 2
+          ;;
+        --since)
+          [[ "${2:-}" =~ ^([0-9a-f]{64}|none)$ ]] || usage
+          remote_args+=(--since "$2")
           shift 2
           ;;
         --temp)

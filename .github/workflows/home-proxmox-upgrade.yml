@@ -30,6 +30,10 @@ on:
         description: Empty, or the typed "upgrade kernel" to allow a kernel change
         type: string
         default: ""
+      checkout:
+        description: The caller's tree at the commit that called (sha) or at the newest main (main)
+        type: string
+        default: sha
 
 permissions:
   contents: read
@@ -67,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -99,6 +104,8 @@ jobs:
       - uses: ./platform/.github/actions/setup
         with:
           tailscale: "true"
+      - name: The site files are valid (the schema and compat-check's cross-references), before any secret is read
+        run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
       - name: Credentials (files only, never echoed)
         env:
           NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
@@ -108,6 +115,15 @@ jobs:
           printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
           echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - name: The values this job decrypts, for the log guard (masked, never echoed), and the job's log and summary
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          set -o pipefail
+          (umask 077 && sops decrypt --output-type json "$PLATFORM_INSTANCE_DIR/secrets/nodes/$SITE/ci-authkey.sops.yaml" > "$RUNNER_TEMP/guard.json")
+          jq -r 'recurse | strings' "$RUNNER_TEMP/guard.json" | while IFS= read -r v; do echo "::add-mask::$v"; done
+          : > "$RUNNER_TEMP/job.log"
+          : > "$RUNNER_TEMP/summary.md"
       - name: The site's hosts
         id: site
         env:
@@ -150,11 +166,12 @@ jobs:
           allow=(); [ "$KERNEL" != "upgrade kernel" ] || allow=(--kernel)
           for h in $HOSTS; do
             ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
-            { echo "### $h: packages"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "### $h: packages"; echo '```'; } >> "$RUNNER_TEMP/summary.md"
             rc=0
             ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$ip" sudo bash -s -- "${allow[@]}" < ../home/scripts/host-upgrade.sh | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+              "homelab@$ip" sudo bash -s -- "${allow[@]}" < ../home/scripts/host-upgrade.sh 2>> "$RUNNER_TEMP/job.log" \
+              | tee -a "$RUNNER_TEMP/summary.md" >> "$RUNNER_TEMP/job.log" || rc=$?
+            echo '```' >> "$RUNNER_TEMP/summary.md"
             [ "$rc" = 0 ] || { echo "::error::$h: the upgrade was refused or failed (see the summary); later hosts were not touched"; exit 1; }
           done
       - name: Root-access fingerprint after (even when an upgrade failed); a difference is reported, never latched
@@ -165,16 +182,31 @@ jobs:
           rc=0
           for h in $HOSTS; do
             ip="$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")"
-            { echo "### $h: root-access fingerprint"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "### $h: root-access fingerprint"; echo '```'; } >> "$RUNNER_TEMP/summary.md"
             out="$(ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$ip" sudo bash -s report < ../home/scripts/root-fingerprint.sh)" || { echo "::error::$h: no fingerprint report"; rc=1; }
-            printf '%s\n' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+              "homelab@$ip" sudo bash -s report < ../home/scripts/root-fingerprint.sh 2>> "$RUNNER_TEMP/job.log")" \
+              || { echo "::error::$h: no fingerprint report"; rc=1; }
+            printf '%s\n' "$out" | tee -a "$RUNNER_TEMP/summary.md" >> "$RUNNER_TEMP/job.log"
+            echo '```' >> "$RUNNER_TEMP/summary.md"
             if grep -q '^root access changed' <<< "$out"; then
               echo "::warning::root access on $h changed during the upgrade (reported in the summary, not latched)"
             fi
           done
           exit "$rc"
+      - name: Log guard (no decrypted value in what the hosts printed); the log and the summary are shown only when it passes
+        id: guard
+        if: always()
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/guard.json" "$RUNNER_TEMP/join.json"' EXIT
+          bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/job.log" "$RUNNER_TEMP/guard.json"
+          bash ../home/scripts/log-guard.sh "$RUNNER_TEMP/summary.md" "$RUNNER_TEMP/guard.json"
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
+          cat "$RUNNER_TEMP/job.log"
+          echo "::$stop::"
+      - name: Summary
+        if: always() && steps.guard.outcome == 'success'
+        run: cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Leave tailnet
         if: always()
         run: scripts/runner-tailnet.sh down

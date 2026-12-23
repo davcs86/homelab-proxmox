@@ -81,7 +81,11 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
 
 ## 3. GitHub side (app repo)
 
-Create environments `staging` and `production`; on `production` require reviewers. Secrets come from 1Password (3.1) when the environment has `OP_SERVICE_ACCOUNT_TOKEN`, otherwise from the same-named GitHub secrets below; if both exist, 1Password wins.
+Create environments `staging` and `production`. The workflow itself gates `production`: its first job, which has no
+environment and reads no secret, ends the run unless it was started from `main` (`refs/heads/main`) with the word
+`production` typed in `confirm`; nothing is built before it passes. GitHub does not enforce an environment's reviewers on
+a private repository (`proxmox-nodes.md`): set them, and the environment's deployment branches, where your plan offers
+them, and rely on neither. An app whose release branch is not `main` changes the branch in that step and in `on.push`. Secrets come from 1Password (3.1) when the environment has `OP_SERVICE_ACCOUNT_TOKEN`, otherwise from the same-named GitHub secrets below; if both exist, 1Password wins.
 
 | Kind | Name | Value |
 |---|---|---|
@@ -107,7 +111,7 @@ The package must be readable by the repository's `GITHUB_TOKEN` (GHCR package se
 2. Create one service account per vault. A service account cannot be given more vaults afterwards, and it cannot read your Personal, Private or Employee vaults:
    `op service-account create "<app>-<environment>" --vault "<vault>:read_items" --expires-in 365d`.
    The token is shown once: save it in a vault this account cannot read (your Private vault) before leaving the terminal.
-3. In the GitHub **environment** (so `production`'s reviewers gate it): secret `OP_SERVICE_ACCOUNT_TOKEN`; variables `OP_VAULT` (the vault name) and `OP_TOKEN_EXPIRES` (the token's expiry date).
+3. In the GitHub **environment** (so only a job in that environment reads it): secret `OP_SERVICE_ACCOUNT_TOKEN`; variables `OP_VAULT` (the vault name) and `OP_TOKEN_EXPIRES` (the token's expiry date).
 4. Rotate yearly: create a new service account for the same vault, update the secret and `OP_TOKEN_EXPIRES`, delete the old account.
 
 The first steps of the deploy job pick the source, install a pinned `op` (the action would otherwise download an unverified "latest"), load the secrets as masked step outputs (never exported to the whole job) and write a **Secret sources** list to the run summary. An expired token (`OP_TOKEN_EXPIRES` in the past), an unreachable 1Password or a missing item falls back to the GitHub secrets with a warning; a secret found in neither source fails the job. The token's expiry warns 14 days ahead; an unparseable `OP_TOKEN_EXPIRES` fails the job.
@@ -187,7 +191,7 @@ docker network rm dbprobe; unset PGPASSWORD
 | Need | Do |
 |---|---|
 | Deploy staging | push to `main` |
-| Deploy production | Actions → deploy → Run workflow → `production` (waits for reviewers) |
+| Deploy production | Actions → deploy → Run workflow, from `main` → `production`, with `production` typed in `confirm` |
 | What is running | on the VM: `sudo -u app env SSH_ORIGINAL_COMMAND=status /usr/local/bin/app-deploy /opt/<app> <app>` (the forced command ignores shell requests, so there is no interactive login with the deploy key) |
 | Roll back by hand | same, with `SSH_ORIGINAL_COMMAND='rollback <release>'`; releases are the directory names in `/opt/<app>/releases` (last 5 kept) |
 | Unhealthy release | the VM switches back to the previous release itself and the job fails |

@@ -43,12 +43,43 @@ permissions:
   contents: read
 
 jobs:
+  # No environment and no secret: an environment or site that is not the instance's ends here, before GitHub creates one.
+  inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM_INSTANCE_DIR: ${{ inputs.instance_path }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      SITE: ${{ inputs.site }}
+      HOST: ${{ inputs.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}
+          persist-credentials: false
+      - name: "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
+        run: |
+          case "$ENVIRONMENT" in
+            production) ;;
+            "proxmox-$SITE")
+              [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::site is not a plain name; nothing ran."; exit 1; }
+              test -f "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" || { echo "::error::the instance has no nodes/$SITE.yml; nothing ran."; exit 1; }
+              [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
+            *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
+          esac
+          [ -n "$HOST" ] || { echo "::error::host is required: one guest per run; nothing ran."; exit 1; }
+          [ -z "$HOST" ] || [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::host is not an inventory host name; nothing ran."; exit 1; }
+
   run:
+    needs: inputs
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
-    # proxmox-<site> queues with the site's other jobs; production does not queue.
+    # proxmox-<site> queues with the site's other jobs; production queues per host, under a name no caller's own group can have.
     concurrency:
-      group: ${{ inputs.environment == 'production' && format('home-guest-{0}-{1}', github.run_id, github.run_attempt) || inputs.environment }}
+      group: ${{ inputs.environment == 'production' && format('home-host/{0}', inputs.host) || inputs.environment }}
       cancel-in-progress: false
     timeout-minutes: 30
     defaults:

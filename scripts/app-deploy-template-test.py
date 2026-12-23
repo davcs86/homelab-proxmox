@@ -79,6 +79,47 @@ class Hygiene(unittest.TestCase):
                     self.assertNotIn("${{", s.get("run", ""))
 
 
+class Confirm(unittest.TestCase):
+    """GitHub does not enforce an environment's reviewers on a private repository: production is gated by the workflow's
+    first job, from main only and with its name typed, before anything is built or a secret is read."""
+    JOB = WORKFLOW["jobs"]["confirm"]
+
+    def test_it_is_the_first_job_with_no_environment_no_secret_and_no_token_and_every_other_job_waits_for_it(self):
+        self.assertEqual(list(WORKFLOW["jobs"]), ["confirm", "build", "deploy"])
+        self.assertEqual(set(self.JOB), {"runs-on", "timeout-minutes", "permissions", "steps"})
+        self.assertEqual(self.JOB["permissions"], {})
+        (s,) = self.JOB["steps"]
+        self.assertEqual(set(s), {"name", "env", "run"})
+        self.assertNotIn("secrets.", yaml.dump(self.JOB))
+        self.assertEqual((WORKFLOW["jobs"]["build"]["needs"], WORKFLOW["jobs"]["deploy"]["needs"]), ("confirm", "build"))
+        for name in ("build", "deploy"):  # an `if` with always() or failure() would run it past a refused confirm
+            self.assertNotIn("if", WORKFLOW["jobs"][name])
+        given = WORKFLOW[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(given["confirm"], {"description": "For production, the word production, typed", "type": "string", "default": ""})
+        self.assertEqual(given["environment"]["options"], ["staging", "production"])
+
+    def test_it_checks_the_environment_the_deploy_job_runs_in(self):
+        (s,) = self.JOB["steps"]
+        self.assertEqual(s["env"], {"ENVIRONMENT": "${{ inputs.environment || 'staging' }}", "REF": "${{ github.ref }}",
+                                    "CONFIRM": "${{ inputs.confirm }}"})
+        self.assertEqual(WORKFLOW["jobs"]["deploy"]["environment"], s["env"]["ENVIRONMENT"])
+
+    def test_production_runs_only_from_main_with_production_typed(self):
+        (s,) = self.JOB["steps"]
+        main = "refs/heads/main"
+        cases = (("staging", main, "", 0), ("staging", "refs/heads/feature", "", 0), ("staging", "refs/pull/7/merge", "x", 0),
+                 ("production", main, "production", 0), ("production", main, "", 1), ("production", main, "Production", 1),
+                 ("production", main, "production\n", 1), ("production", main, "yes", 1), ("production", "refs/heads/feature", "production", 1),
+                 ("production", "refs/tags/main", "production", 1), ("production", "refs/heads/main-2", "production", 1),
+                 ("production", "main", "production", 1), ("production", "", "production", 1), ("prod", main, "production", 1),
+                 ("", main, "production", 1), ("staging\nproduction", main, "", 1))
+        for environment, ref, typed, rc in cases:
+            with self.subTest(environment=environment, ref=ref, typed=typed):
+                r, out, summary = run_step(s, {"ENVIRONMENT": environment, "REF": ref, "CONFIRM": typed})
+                self.assertEqual((r.returncode, out, summary, r.stderr), (rc, "", "", ""))
+                self.assertEqual((r.stdout.count("::error::"), r.stdout.count("nothing ran.")), (rc, rc), r.stdout)
+
+
 class SecretHandling(unittest.TestCase):
     def test_the_token_is_only_in_the_source_check_and_the_load_step(self):
         holders = [s.get("name") for s in STEPS if "OP_SERVICE_ACCOUNT_TOKEN" in yaml.dump(s)]
