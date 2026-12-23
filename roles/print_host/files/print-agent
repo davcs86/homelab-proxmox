@@ -1,0 +1,277 @@
+#!/usr/bin/python3 -I
+"""Lists, adds and removes this print server's printers for the queue page (docs/runbooks/print-host.md).
+
+GET /v1/printers, POST /v1/printers {name, address}, DELETE /v1/printers/<name>; a bearer token on every call.
+"""
+import hmac, http.client, http.server, ipaddress, json, os, pwd, re, socket, struct, subprocess, sys, threading, time
+
+NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+RASTER = {"image/urf", "image/pwg-raster"}
+STATES = {3: "idle", 4: "printing", 5: "stopped"}
+JOB_STATES = {3: "waiting", 4: "held", 5: "printing", 6: "stopped", 7: "canceled", 8: "failed", 9: "done"}
+MAX_BODY, MAX_IPP = 1024, 1 << 20
+FINISHED = 20
+
+
+class Refused(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status, self.code = status, code
+
+
+def ipp_request(op, attrs):
+    out = struct.pack(">BBHI", 2, 0, op, 1) + b"\x01"
+    for tag, name, values in [(0x47, "attributes-charset", ["utf-8"]), (0x48, "attributes-natural-language", ["en"]), *attrs]:
+        for i, value in enumerate(values):
+            key = name.encode() if i == 0 else b""
+            data = value if isinstance(value, bytes) else str(value).encode()
+            out += bytes([tag]) + struct.pack(">H", len(key)) + key + struct.pack(">H", len(data)) + data
+    return out + b"\x03"
+
+
+def ipp_response(data):
+    """(status, [(group tag, {name: [values]})]); values are int, bool, str or, for anything else, bytes."""
+    if len(data) < 9:
+        raise ValueError("short IPP answer")
+    status, groups, at, name = struct.unpack(">H", data[2:4])[0], [], 8, None
+    while at < len(data) and data[at] != 0x03:
+        tag = data[at]
+        at += 1
+        if tag < 0x10:
+            groups.append((tag, {}))
+            continue
+        if not groups:
+            raise ValueError("an attribute outside a group")
+        fields = []
+        for _ in range(2):
+            size = struct.unpack(">H", data[at:at + 2])[0]
+            if at + 2 + size > len(data):
+                raise ValueError("cut IPP answer")
+            fields.append(data[at + 2:at + 2 + size])
+            at += 2 + size
+        name = fields[0].decode("utf-8", "replace") or name
+        value = fields[1]
+        if tag in (0x21, 0x23) and len(value) == 4:
+            value = struct.unpack(">i", value)[0]
+        elif tag == 0x22:
+            value = value == b"\x01"
+        elif 0x41 <= tag <= 0x49:
+            value = value.decode("utf-8", "replace")
+        elif 0x10 <= tag < 0x20:
+            value = None
+        groups[-1][1].setdefault(name, []).append(value)
+    return status, groups
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def post(conn, path, body, headers=None):
+    try:
+        conn.request("POST", path, body, {"Content-Type": "application/ipp", **(headers or {})})
+        answer = conn.getresponse()
+        data = answer.read(MAX_IPP + 1)
+        if answer.status != 200 or len(data) > MAX_IPP:
+            raise ValueError(f"HTTP {answer.status}")
+        return ipp_response(data)
+    finally:
+        conn.close()
+
+
+class Cups:
+    def __init__(self, sock="/run/cups/cups.sock", lpadmin="/usr/sbin/lpadmin"):
+        self.sock, self.lpadmin = sock, lpadmin
+        self.user = pwd.getpwuid(os.getuid()).pw_name
+
+    def ask(self, op, attrs, group):
+        # PeerCred on every request: without it CUPS answers, but hides titles and user names even from an administrator.
+        status, groups = post(UnixHTTP(self.sock, 10), "/", ipp_request(op, attrs), {"Authorization": f"PeerCred {self.user}"})
+        if status == 0x0406:
+            return []
+        if status >= 0x0100:
+            raise ValueError(f"CUPS answered {status:#06x}")
+        return [attributes for tag, attributes in groups if tag == group]
+
+    def printers(self):
+        wanted = ["printer-name", "printer-make-and-model", "printer-state", "printer-state-reasons", "printer-state-message",
+                  "printer-is-accepting-jobs", "device-uri", "marker-names", "marker-levels"]
+        found = self.ask(0x4002, [(0x44, "requested-attributes", wanted)], 0x04)
+        return sorted((self.printer(p) for p in found if p.get("printer-name")), key=lambda p: p["name"])
+
+    def printer(self, p):
+        first = lambda key, default=None: (p.get(key) or [default])[0]
+        name = first("printer-name")
+        address = re.fullmatch(r"ipp://([0-9.]+)(?::631)?/ipp/print", first("device-uri", "") or "")
+        levels = zip(p.get("marker-names", []), p.get("marker-levels", []))
+        waiting, finished = self.jobs(name, "not-completed"), self.jobs(name, "completed")
+        return {"name": name, "model": first("printer-make-and-model", ""), "address": address[1] if address else None,
+                "state": STATES.get(first("printer-state"), "unknown"), "message": first("printer-state-message", ""),
+                "warnings": [r for r in p.get("printer-state-reasons", []) if r and r != "none"],
+                "supplies": [{"name": n, "percent": v} for n, v in levels if isinstance(v, int) and 0 <= v <= 100],
+                "jobs": waiting, "finished": finished}
+
+    def jobs(self, name, which):
+        # The page count makes CUPS read a finished job's file; without it the title and creation time are missing.
+        wanted = ["job-id", "job-name", "job-originating-user-name", "job-state", "time-at-creation", "time-at-completed",
+                  "job-impressions-completed"]
+        attrs = [(0x45, "printer-uri", [f"ipp://localhost/printers/{name}"]), (0x42, "requesting-user-name", [self.user]),
+                 *([(0x21, "limit", [struct.pack(">i", FINISHED)])] if which == "completed" else []),
+                 (0x44, "requested-attributes", wanted), (0x44, "which-jobs", [which])]
+        first = lambda j, key: (j.get(key) or [None])[0]
+        return [{"id": first(j, "job-id"), "title": first(j, "job-name"), "user": first(j, "job-originating-user-name"),
+                 "state": JOB_STATES.get(first(j, "job-state"), "unknown"), "created": first(j, "time-at-creation"),
+                 "finished": first(j, "time-at-completed"), "pages": first(j, "job-impressions-completed")} for j in self.ask(0x000A, attrs, 0x02)]
+
+    def names(self):
+        return {p["printer-name"][0] for p in self.ask(0x4002, [(0x44, "requested-attributes", ["printer-name"])], 0x04)
+                if p.get("printer-name")}
+
+    def run(self, *args):
+        try:
+            done = subprocess.run([self.lpadmin, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            return "lpadmin took more than 90 s"
+        return "" if done.returncode == 0 else (done.stderr.strip()[:300] or f"lpadmin exit {done.returncode}")
+
+
+class Agent:
+    def __init__(self, cups, subnet, port=631, tries=3, timeout=15):
+        self.cups, self.subnet = cups, ipaddress.IPv4Network(subnet)
+        self.port, self.tries, self.timeout = port, tries, timeout
+        self.changing = threading.Lock()
+
+    def check_address(self, text):
+        try:
+            address = ipaddress.IPv4Address(text)
+        except ValueError:
+            raise Refused(422, "bad_address") from None
+        if address not in self.subnet or address in (self.subnet.network_address, self.subnet.broadcast_address):
+            raise Refused(422, "bad_address")
+        return str(address)
+
+    def driverless(self, address):
+        body = ipp_request(0x000B, [(0x45, "printer-uri", [f"ipp://{address}/ipp/print"]), (0x44, "requested-attributes",
+                                    ["ipp-features-supported", "document-format-supported"])])
+        # A printer on weak Wi-Fi may miss the first request.
+        for attempt in range(self.tries):
+            try:
+                status, groups = post(http.client.HTTPConnection(address, self.port, timeout=self.timeout), "/ipp/print", body)
+            except (OSError, ValueError, http.client.HTTPException, struct.error):
+                continue
+            attrs = next((a for tag, a in groups if tag == 0x04), {})
+            features = [f for f in attrs.get("ipp-features-supported", []) if isinstance(f, str)]
+            formats = {f for f in attrs.get("document-format-supported", []) if isinstance(f, str)}
+            return status < 0x0100 and bool(formats & RASTER) \
+                and any(f.startswith(("airprint-", "ipp-everywhere", "wfds-print-")) for f in features)
+        return False
+
+    def change(self, action, *args):
+        if not self.changing.acquire(blocking=False):
+            raise Refused(409, "busy")
+        try:
+            return action(*args)
+        finally:
+            self.changing.release()
+
+    def add(self, name, address):
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise Refused(422, "bad_name")
+        if not isinstance(address, str):
+            raise Refused(422, "bad_address")
+        address = self.check_address(address)
+        if name in self.cups.names():
+            raise Refused(409, "name_in_use")
+        # One answer for every device that is not one of these, so a caller learns nothing about the LAN.
+        if not self.driverless(address):
+            raise Refused(422, "not_a_driverless_printer")
+        # Quality 5 is high: `everywhere` calls a printer's lowest resolution normal.
+        error = self.cups.run("-p", name, "-E", "-v", f"ipp://{address}/ipp/print", "-m", "everywhere",
+                              "-o", "print-quality-default=5")
+        if error:
+            print(f"add {name}: {error}", file=sys.stderr, flush=True)
+            if name in self.cups.names():
+                self.cups.run("-x", name)
+            raise Refused(502, "cups_failed")
+        print(f"added {name} at {address}", flush=True)
+
+    def remove(self, name):
+        if not NAME.fullmatch(name) or name not in self.cups.names():
+            raise Refused(404, "no_such_printer")
+        error = self.cups.run("-x", name)
+        if error:
+            print(f"remove {name}: {error}", file=sys.stderr, flush=True)
+            raise Refused(502, "cups_failed")
+        print(f"removed {name}", flush=True)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version, timeout, server_version, sys_version = "HTTP/1.1", 15, "print-agent", ""
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_call(self):
+        agent = self.server.agent
+        try:
+            given = self.headers.get("Authorization", "").encode("utf-8", "replace")
+            if not hmac.compare_digest(given, b"Bearer " + self.server.token):
+                raise Refused(401, "unauthorized")
+            if (self.command, self.path) == ("GET", "/v1/printers"):
+                return self.answer(200, {"time": int(time.time()), "printers": agent.cups.printers()})
+            if (self.command, self.path) == ("POST", "/v1/printers"):
+                size = self.headers.get("Content-Length", "")
+                if not size.isascii() or not size.isdigit() or int(size) > MAX_BODY:
+                    raise Refused(400, "bad_request")
+                try:
+                    body = json.loads(self.rfile.read(int(size)))
+                except ValueError:
+                    raise Refused(400, "bad_request") from None
+                if not isinstance(body, dict) or set(body) != {"name", "address"}:
+                    raise Refused(400, "bad_request")
+                agent.change(agent.add, body["name"], body["address"])
+                return self.answer(201, {})
+            if self.command == "DELETE" and self.path.startswith("/v1/printers/"):
+                agent.change(agent.remove, self.path.removeprefix("/v1/printers/"))
+                return self.answer(200, {})
+            raise Refused(404, "not_found")
+        except Refused as refused:
+            return self.answer(refused.status, {"error": refused.code})
+        except (OSError, ValueError, http.client.HTTPException, struct.error) as error:
+            print(f"{self.command}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            return self.answer(502, {"error": "cups_unreachable"})
+
+    do_GET = do_POST = do_DELETE = handle_call
+
+
+def main():
+    with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "token"), encoding="ascii") as f:
+        token = f.read().strip().encode()
+    if len(token) < 32:
+        sys.exit("print-agent: the token is shorter than 32 characters")
+    server = http.server.ThreadingHTTPServer((os.environ["PRINT_AGENT_LISTEN"], int(os.environ["PRINT_AGENT_PORT"])), Handler)
+    server.daemon_threads = True
+    server.agent, server.token = Agent(Cups(), os.environ["PRINT_AGENT_SUBNET"]), token
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
