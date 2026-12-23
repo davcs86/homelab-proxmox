@@ -6,17 +6,29 @@
     timeout: 30
   when: not ansible_check_mode
 
+# It refuses a call without the token, which shows it is up.
+- name: The agent answers on the tailnet address
+  ansible.builtin.uri:
+    url: "http://{{ _print_ip.stdout | trim }}:{{ print_host_agent_port }}/v1/printers"
+    status_code: 401
+  register: _print_agent_answer
+  until: _print_agent_answer is succeeded
+  retries: 6
+  delay: 5
+  when: not ansible_check_mode and print_host_agent_token | length > 0
+
 - name: What listens
   ansible.builtin.command: ss -ltnH
   register: _print_ss
   changed_when: false
   check_mode: false
 
-- name: CUPS listens on the tailnet address and nowhere else
+- name: CUPS listens on the tailnet address and nowhere else, and the agent too where there is one
   ansible.builtin.assert:
-    that: _print_listen == [_print_ip.stdout | trim ~ ':' ~ print_host_port]
-    fail_msg: "port {{ print_host_port }} listens on {{ _print_listen | join(', ') }}, not on the tailnet address alone"
+    that: _print_listen == [_print_ip.stdout | trim ~ ':' ~ item]
+    fail_msg: "port {{ item }} listens on {{ _print_listen | join(', ') or 'nothing' }}, not on the tailnet address alone"
     quiet: true
   vars:
-    _print_listen: "{{ _print_ss.stdout_lines | map('split') | map(attribute=3) | select('search', ':' ~ print_host_port ~ '$') | list }}"
+    _print_listen: "{{ _print_ss.stdout_lines | map('split') | map(attribute=3) | select('search', ':' ~ item ~ '$') | list }}"
+  loop: "{{ [print_host_port] + ([print_host_agent_port] if print_host_agent_token | length > 0 else []) }}"
   when: not ansible_check_mode

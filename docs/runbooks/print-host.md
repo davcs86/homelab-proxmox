@@ -7,6 +7,7 @@ value below is invented.
 | Listens | Reached by |
 |---|---|
 | CUPS on its tailnet address, port 631; nothing on the LAN | the devices the policy grants 631, `tag:ci` on 22 |
+| the agent on the same address, port 8631, once the instance gives it a token | the edge, for the queue page |
 
 - **Driverless network printers only:** AirPrint, Mopria or IPP Everywhere. No vendor driver, no USB.
 - **Printers are data, not configuration.** CUPS keeps them in `/etc/cups/printers.conf` and no play adds, changes or removes
@@ -66,6 +67,32 @@ lp -d office /usr/share/cups/data/testprint
 
 Remove one, with its waiting jobs: `sudo lpadmin -x office`. A printer that moved to another address: run the first command
 again with the new one; devices keep working, since they use the name.
+
+## The agent
+
+`/usr/local/sbin/print-agent` lets a page list, add and remove printers over HTTP with a bearer token. It is installed once
+`print_host_agent_token` (32 characters or more) and `print_host_agent_subnet` (the site's `lan.subnet`) are set for the
+group `prints`:
+
+```yaml
+prints:
+  vars:
+    print_host_agent_token: "{{ tenant_secrets['printqueue']['agent_token'] }}"
+    print_host_agent_subnet: 192.0.2.0/24
+```
+
+| Call | Does |
+|---|---|
+| `GET /v1/printers` | every printer: state, warnings, toner, its waiting jobs and last 20 finished ones |
+| `POST /v1/printers` `{"name": "office", "address": "192.0.2.76"}` | asks the device what it is, then makes the queue as above |
+| `DELETE /v1/printers/office` | removes the queue and its waiting jobs |
+
+- A name is 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`; an address is an IPv4 host address of that subnet.
+- It takes only a device that says AirPrint, Mopria or IPP Everywhere at `ipp://<address>/ipp/print`. Every other one gets
+  the same answer, so the agent is no port scanner.
+- It is user `print-agent`, not root, in CUPS's administrator group. Whoever holds the token can read document titles and
+  add or remove printers; they cannot print, read a document or log in.
+- It logs each change: `journalctl -u print-agent`.
 
 ## Add it to a device
 

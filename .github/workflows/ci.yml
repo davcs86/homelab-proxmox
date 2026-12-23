@@ -192,6 +192,8 @@ jobs:
           python3 home/tests/pve_host/preflight-test.py
       - name: A contained guest's probe (which checks run, the order of the causes, the line the host reads)
         run: python3 home/scripts/contained-probe-test.py && python3 home/scripts/hermes-config-guard-test.py
+      - name: The print agent (who may call it, what it adds and removes) against a stand-in CUPS and printer
+        run: python3 home/scripts/print-agent-test.py
       - name: Hermes's memory split (the patch applies to the pinned plugin; no chat but a person's own DM gets their private memory)
         run: python3 home/scripts/hermes-memory-split-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
