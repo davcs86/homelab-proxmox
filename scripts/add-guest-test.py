@@ -40,7 +40,7 @@ HOST_KEY = throwaway_host_key()
 _VARS = yaml.safe_load((EXAMPLE / "inventory/group_vars/all/main.yml").read_text())
 DEPLOY_KEY, ADMIN_KEYS = _VARS["deploy_ssh_public_key"], _VARS["admin_ssh_public_keys"]
 GUEST_WORKFLOWS = {"home-guest.yml": "guest", "home-db-host.yml": "db", "home-app-host.yml": "app", "home-llm-host.yml": "llm",
-                   "home-agent-host.yml": "agent"}
+                   "home-agent-host.yml": "agent", "home-print-host.yml": "print"}
 
 FAKE_PCT = r"""#!/usr/bin/env bash
 printf '%s\0' pct "$@" >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"

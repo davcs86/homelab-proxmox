@@ -1,0 +1,4 @@
+---
+print_host_port: 631
+# Job records CUPS keeps, waiting jobs among them; documents are deleted once printed.
+print_host_max_jobs: 100

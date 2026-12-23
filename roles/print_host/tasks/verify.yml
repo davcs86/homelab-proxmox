@@ -1,0 +1,22 @@
+---
+- name: CUPS answers on the tailnet address
+  ansible.builtin.wait_for:
+    host: "{{ _print_ip.stdout | trim }}"
+    port: "{{ print_host_port }}"
+    timeout: 30
+  when: not ansible_check_mode
+
+- name: What listens
+  ansible.builtin.command: ss -ltnH
+  register: _print_ss
+  changed_when: false
+  check_mode: false
+
+- name: CUPS listens on the tailnet address and nowhere else
+  ansible.builtin.assert:
+    that: _print_listen == [_print_ip.stdout | trim ~ ':' ~ print_host_port]
+    fail_msg: "port {{ print_host_port }} listens on {{ _print_listen | join(', ') }}, not on the tailnet address alone"
+    quiet: true
+  vars:
+    _print_listen: "{{ _print_ss.stdout_lines | map('split') | map(attribute=3) | select('search', ':' ~ print_host_port ~ '$') | list }}"
+  when: not ansible_check_mode
