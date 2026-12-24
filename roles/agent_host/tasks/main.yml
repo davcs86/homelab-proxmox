@@ -30,6 +30,18 @@
     quiet: true
   no_log: true
 
+- name: The inventory's memory limits name containers of the two projects, in whole MiB
+  ansible.builtin.assert:
+    that:
+      - >-
+        agent_container_memory_mib | default({}) | list | difference((agent_host_container_memory_default_mib | list)
+        + (agent_host_tool_servers | map(attribute='name') | map('regex_replace', '^', 'tool-') | list)) | length == 0
+      - (agent_container_memory_mib | default({})).values() | map('string') | reject('match', '^[1-9][0-9]*$') | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}'s agent_container_memory_mib takes whole MiB numbers, for
+      {{ agent_host_container_memory_default_mib | list | join(', ') }} and tool-<name> of each agent_tool_servers entry
+    quiet: true
+
 - name: Swap in the VM's own RAM
   ansible.builtin.include_tasks: swap.yml
   when: agent_host_swap_mib | int > 0

@@ -10,7 +10,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: {{ agent_host_tools_memory }}
+    mem_limit: {{ (agent_host_container_memory_mib['tool-' ~ s.name] ~ 'm') if 'tool-' ~ s.name in agent_host_container_memory_mib else agent_host_tools_memory }}
     pids_limit: 128
 {% if s.env | default({}) %}
     environment:

@@ -190,6 +190,16 @@ hermes_openrouter_api_key: …    # used only by a session a person switches wit
 The VM needs `options.agent: true` (the host reads its verdict through the guest agent), `backup: daily` with one job that covers it,
 and the same contained keys as above. Order: **add-guest**, the **guest** play, **agent-host**.
 
+`agent_container_memory_mib` (optional) sets the memory limit of the containers beside Hermes, by container name, in whole MiB:
+`memory-database`, `memory-embed`, `memory-api`, `memory-deriver` and `tool-<name>` for each of `agent_tool_servers`. A container
+it does not name keeps the role's limit (384, 768, 512, 512; a tool server 256), and `memory-database`'s `shared_buffers` is a
+quarter of its limit. Another name (`hermes` too) or a value that is no whole number fails **agent-host** before it changes the
+role's files. A changed limit restarts its project.
+
+```yaml
+      agent_container_memory_mib: {memory-embed: 896, tool-weather: 128}
+```
+
 ### Signing an MCP server in (once per server, by a person)
 
 The first run leaves the probe at `mcp-auth-<name>` until someone signs in as the account the agent should act as. The redirect goes

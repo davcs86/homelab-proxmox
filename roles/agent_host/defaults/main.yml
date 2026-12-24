@@ -93,3 +93,6 @@ agent_host_tools_dir: /opt/tools
 agent_host_tools_network: hermes-tools
 agent_host_tools_image: homelab-tool
 agent_host_tools_memory: 256m
+# agent_container_memory_mib (inventory): container name -> MiB, over the defaults; a tool server's container is tool-<name>.
+agent_host_container_memory_default_mib: {memory-database: 384, memory-embed: 768, memory-api: 512, memory-deriver: 512}
+agent_host_container_memory_mib: "{{ agent_host_container_memory_default_mib | combine(agent_container_memory_mib | default({})) }}"
