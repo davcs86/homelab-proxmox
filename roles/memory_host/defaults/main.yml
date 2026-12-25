@@ -2,6 +2,8 @@
 # Inventory: memory_llm_host (a host of group llms), memory_model (one of its llm_models), memory_workspaces.
 # SOPS (the guest's file): memory_db_password, memory_jwt_secret. docs/runbooks/memory-host.md.
 memory_host_dir: /opt/memory
+# memory_swap_mib (inventory): compressed swap in the VM's own RAM; 0 or absent adds none.
+memory_host_swap_mib: "{{ memory_swap_mib | default(0) }}"
 memory_host_secrets: /etc/homelab/memory
 memory_host_dumps: /var/lib/homelab/memory-dumps
 memory_host_dumps_kept: 7

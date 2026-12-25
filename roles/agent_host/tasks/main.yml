@@ -43,7 +43,11 @@
     quiet: true
 
 - name: Swap in the VM's own RAM
-  ansible.builtin.include_tasks: swap.yml
+  ansible.builtin.include_role:
+    name: contained_guest
+    tasks_from: swap.yml
+  vars:
+    contained_guest_swap_mib: "{{ agent_host_swap_mib }}"
   when: agent_host_swap_mib | int > 0
 
 # The container gets the address, not a name its resolver would have to know.

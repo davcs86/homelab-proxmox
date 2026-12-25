@@ -58,6 +58,7 @@ memories:
       memory_llm_host: llm
       memory_model: "some-model:9b"       # one of llm's llm_models
       memory_workspaces: [household]
+      memory_swap_mib: 1024               # optional: compressed swap in the VM's own RAM (zram)
 ```
 
 ```yaml
@@ -70,6 +71,7 @@ reaches it on 45876 (Beszel), and the site's CI tag on 22. Order: **add-guest**,
 
 `memory_container_memory_mib` (optional) sets a container's memory limit in whole MiB: `memory-database`, `memory-embed`,
 `memory-api`, `memory-deriver` (384, 768, 512, 512 without it; the database's `shared_buffers` is a quarter of its limit).
+The limits are ceilings and may add up to more than the VM's memory: `memory_swap_mib` is what a burst then goes to.
 
 ## A consumer
 

@@ -31,5 +31,6 @@ contained_guest_nonpublic:
   - 172.16.0.0/12
   - 192.168.0.0/16
   - 224.0.0.0/3
+contained_guest_swap_algorithm: zstd
 # What the guest's own role adds to the probe's configuration (/etc/homelab/probe.json).
 contained_guest_probe: {}

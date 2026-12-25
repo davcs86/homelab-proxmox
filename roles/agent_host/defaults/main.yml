@@ -56,7 +56,6 @@ agent_host_local:
   base_url: "http://{{ agent_llm_host }}:{{ agent_host_llm_port }}/v1"
 # agent_swap_mib (inventory): compressed swap in the VM's own RAM; 0 or absent adds none.
 agent_host_swap_mib: "{{ agent_swap_mib | default(0) }}"
-agent_host_swap_algorithm: zstd
 # Memory. Inventory: agent_memory (honcho turns it on), agent_memory_host, agent_memory_workspace, agent_memory_people.
 # SOPS (the guest's file): hermes_honcho_api_key. docs/runbooks/llm-and-agent.md § Memory.
 agent_host_memory: "{{ agent_memory | default('') }}"

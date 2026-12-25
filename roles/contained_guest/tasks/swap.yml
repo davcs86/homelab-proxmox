@@ -1,46 +1,46 @@
 ---
-# Compressed swap in the VM's own RAM (zram), only where the inventory states a size: a VM has no swap allowance on
-# the host as a container has, and its template has no swap device. A size taken out later removes nothing here.
+# Compressed swap in a VM's own RAM (zram), included by the guest's own role with contained_guest_swap_mib: a VM has
+# no swap allowance on the host as a container has. A size taken out later removes nothing here.
 - name: The zram generator at its pin (pins.yml)
   ansible.builtin.apt:
     name: systemd-zram-generator={{ pve_zram_generator_package_version }}
     allow_downgrade: true
     update_cache: true
     cache_valid_time: 3600
-  register: _agent_zram_package
+  register: _contained_zram_package
 
 # In a check before the first converge the package is not installed yet, and dpkg_selections fails on one that is not.
 - name: Hold it, so a hand-run upgrade skips it
   ansible.builtin.dpkg_selections:
     name: systemd-zram-generator
     selection: hold
-  when: not (ansible_check_mode and _agent_zram_package is changed)
+  when: not (ansible_check_mode and _contained_zram_package is changed)
 
 - name: One swap device of the inventory's size
   ansible.builtin.copy:
     dest: /etc/systemd/zram-generator.conf
     content: |
-      # Managed by Ansible (roles/agent_host).
+      # Managed by Ansible (roles/{{ ansible_parent_role_names | first }}).
       [zram0]
-      zram-size = {{ agent_host_swap_mib | int }}
-      compression-algorithm = {{ agent_host_swap_algorithm }}
+      zram-size = {{ contained_guest_swap_mib | int }}
+      compression-algorithm = {{ contained_guest_swap_algorithm }}
     mode: "0644"
-  register: _agent_zram_conf
+  register: _contained_zram_conf
 
 - name: Systemd generates its units
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: _agent_zram_package is changed or _agent_zram_conf is changed
+  when: _contained_zram_package is changed or _contained_zram_conf is changed
 
 # Stopping the setup unit turns its swap off first and resets the device; what was swapped out returns to RAM.
 - name: A device of another size or compression is taken down
   ansible.builtin.systemd_service:
     name: systemd-zram-setup@zram0.service
     state: stopped
-  when: _agent_zram_conf is changed and not (ansible_check_mode and (_agent_zram_package is changed or _agent_zram_conf is changed))
+  when: _contained_zram_conf is changed and not (ansible_check_mode and (_contained_zram_package is changed or _contained_zram_conf is changed))
 
 - name: Swap on it
   ansible.builtin.systemd_service:
     name: dev-zram0.swap
     state: started
-  when: not (ansible_check_mode and (_agent_zram_package is changed or _agent_zram_conf is changed))
+  when: not (ansible_check_mode and (_contained_zram_package is changed or _contained_zram_conf is changed))

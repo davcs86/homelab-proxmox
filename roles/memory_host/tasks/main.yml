@@ -9,9 +9,11 @@
       - memory_host_workspaces | length > 0
       - memory_host_workspaces | map('string') | reject('match', '^[a-z0-9][a-z0-9_-]{0,63}$') | list | length == 0
       - memory_host_workspaces | unique | list | length == memory_host_workspaces | length
+      - memory_host_swap_mib | int >= 0 and memory_host_swap_mib | int <= 8192
     fail_msg: >-
       {{ inventory_hostname }} needs, in the inventory: memory_llm_host (a host of group llms), memory_model (one of its
-      llm_models) and memory_workspaces (plain names, each once) (docs/runbooks/memory-host.md)
+      llm_models) and memory_workspaces (plain names, each once); memory_swap_mib, if set, is 0 to 8192
+      (docs/runbooks/memory-host.md)
     quiet: true
 
 - name: The guest's secrets hold what Honcho needs
@@ -34,6 +36,14 @@
       {{ inventory_hostname }}'s memory_container_memory_mib takes whole MiB numbers, for
       {{ memory_host_container_memory_default_mib | list | join(', ') }}
     quiet: true
+
+- name: Swap in the VM's own RAM
+  ansible.builtin.include_role:
+    name: contained_guest
+    tasks_from: swap.yml
+  vars:
+    contained_guest_swap_mib: "{{ memory_host_swap_mib }}"
+  when: memory_host_swap_mib | int > 0
 
 - name: This guest's tailnet address
   ansible.builtin.command: tailscale ip -4
