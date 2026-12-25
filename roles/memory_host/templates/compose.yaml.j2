@@ -1,24 +1,23 @@
-# Written by homelab-proxmox (agent_host). Honcho, Hermes's memory. No port is published; Hermes reaches the API on the
-# network {{ agent_host_memory_network }}, which holds only the two of them.
+# Written by homelab-proxmox (memory_host). Honcho. Only the API is published, on this guest's tailnet address.
 name: memory
 services:
   database:
-    image: {{ agent_host_memory_database_image }}
+    image: {{ memory_host_database_image }}
     container_name: memory-database
-    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers={{ agent_host_container_memory_mib['memory-database'] | int // 4 }}MB"]
+    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers={{ memory_host_container_memory_mib['memory-database'] | int // 4 }}MB"]
     restart: unless-stopped
     env_file:
-      - {{ agent_host_memory_secrets }}/database.env
+      - {{ memory_host_secrets }}/database.env
     volumes:
       - pgdata:/var/lib/postgresql/data/
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
       retries: 12
-    mem_limit: {{ agent_host_container_memory_mib['memory-database'] }}m
+    mem_limit: {{ memory_host_container_memory_mib['memory-database'] }}m
     networks: [backend]
   embed:
-    image: {{ agent_host_memory_embed_image }}
+    image: {{ memory_host_embed_image }}
     container_name: memory-embed
     restart: unless-stopped
     environment:
@@ -27,12 +26,12 @@ services:
       OLLAMA_MODELS: /models
     volumes:
       - embed:/models
-    mem_limit: {{ agent_host_container_memory_mib['memory-embed'] }}m
+    mem_limit: {{ memory_host_container_memory_mib['memory-embed'] }}m
     cpus: 2
     networks: [backend]
   # Migrations, then the vector columns at the embedding model's size; the API refuses to start on another size.
   init:
-    image: {{ agent_host_memory_image }}
+    image: {{ memory_host_image }}
     container_name: memory-init
     entrypoint: ["sh", "-c", "/app/.venv/bin/python scripts/provision_db.py && /app/.venv/bin/python scripts/configure_embeddings.py --yes"]
     restart: "no"
@@ -40,10 +39,10 @@ services:
       database:
         condition: service_healthy
     env_file:
-      - {{ agent_host_memory_secrets }}/honcho.env
+      - {{ memory_host_secrets }}/honcho.env
     networks: [backend]
   api:
-    image: {{ agent_host_memory_image }}
+    image: {{ memory_host_image }}
     container_name: memory-api
     entrypoint: ["/app/.venv/bin/fastapi", "run", "--host", "0.0.0.0", "--workers", "1", "src/main.py"]
     restart: unless-stopped
@@ -51,16 +50,15 @@ services:
       init:
         condition: service_completed_successfully
     env_file:
-      - {{ agent_host_memory_secrets }}/honcho.env
+      - {{ memory_host_secrets }}/honcho.env
     extra_hosts:
-      - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
-    mem_limit: {{ agent_host_container_memory_mib['memory-api'] }}m
-    networks:
-      backend: {}
-      api:
-        aliases: [{{ agent_host_memory_api_name }}]
+      - "{{ memory_llm_host }}:{{ _memory_llm_ip }}"
+    ports:
+      - "{{ _memory_ip }}:{{ memory_host_port }}:8000"
+    mem_limit: {{ memory_host_container_memory_mib['memory-api'] }}m
+    networks: [backend]
   deriver:
-    image: {{ agent_host_memory_image }}
+    image: {{ memory_host_image }}
     container_name: memory-deriver
     entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
     restart: unless-stopped
@@ -68,16 +66,13 @@ services:
       init:
         condition: service_completed_successfully
     env_file:
-      - {{ agent_host_memory_secrets }}/honcho.env
+      - {{ memory_host_secrets }}/honcho.env
     extra_hosts:
-      - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
-    mem_limit: {{ agent_host_container_memory_mib['memory-deriver'] }}m
+      - "{{ memory_llm_host }}:{{ _memory_llm_ip }}"
+    mem_limit: {{ memory_host_container_memory_mib['memory-deriver'] }}m
     networks: [backend]
 networks:
   backend: {}
-  api:
-    name: {{ agent_host_memory_network }}
-    external: true
 volumes:
   pgdata: {}
   embed: {}

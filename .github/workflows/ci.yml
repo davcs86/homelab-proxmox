@@ -198,6 +198,8 @@ jobs:
         run: python3 home/scripts/hermes-memory-split-test.py
       - name: Hermes's container memory limits (unchanged without the inventory's setting; an unknown name or a bad value fails)
         run: python3 home/scripts/agent-container-memory-test.py
+      - name: The memory guest (only the API published, on the tailnet address; every model call local; a key names one workspace)
+        run: python3 home/scripts/memory-host-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)
         run: python3 home/scripts/root-access-static-test.py
       - name: Restart notice for guests a plan updates in place

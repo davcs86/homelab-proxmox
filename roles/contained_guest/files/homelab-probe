@@ -55,6 +55,11 @@ def ollama(c):
     return isinstance(get(c["ollama"] + "/api/version"), dict)
 
 
+def llm_reachable(c):
+    """The LLM guest answers from a guest that only calls it."""
+    return isinstance(get(c["llm_api"] + "/api/version"), dict)
+
+
 def ollama_on_gpu(c):
     """No loaded model has a part outside the GPU; no loaded model passes."""
     ps = get(c["ollama"] + "/api/ps")
@@ -128,8 +133,13 @@ def honcho_db(_c):
     return _running("memory-database") and run(["docker", "exec", "memory-database", "pg_isready", "-U", "postgres"])[0] == 0
 
 
+def memory_reachable(c):
+    """The memory guest's API answers from here."""
+    return isinstance(get(c["memory_api"] + "/health"), dict)
+
+
 def honcho_api(_c):
-    """Honcho's own health route, read inside its container: it publishes no port."""
+    """Honcho's own health route, read inside its container."""
     code = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=10)"
     return _running("memory-api") and run(["docker", "exec", "memory-api", "/app/.venv/bin/python", "-c", code])[0] == 0
 
@@ -158,12 +168,14 @@ CHECKS = (
     ("hermes-config", "hermes", hermes_config),
     ("ollama", "ollama", ollama),
     ("ollama-cpu-spill", "ollama", ollama_on_gpu),
+    ("ollama", "llm_api", llm_reachable),
     ("gtt-over-budget", "gtt", gtt),
     ("mcp-auth-staging", "hermes", mcp_auth),
     ("lan-drift", "lan_address", lan),
     ("egress-table", "lan_address", table),
     ("job-cloud-pin", "hermes", jobs_local),
     ("mcp-tools-drift", "hermes", config_held),
+    ("memory-unreachable", "memory_api", memory_reachable),
     ("honcho-db", "memory", honcho_db),
     ("honcho-api", "memory", honcho_api),
     ("honcho-deriver", "memory", honcho_deriver),

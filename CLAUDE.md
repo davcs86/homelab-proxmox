@@ -46,6 +46,7 @@ suites on the example: `.github/workflows/ci.yml`.
 | Deploy a Compose app; build or change an app VM | `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
 | What runs where at home | `docs/runbooks/home-side.md` |
 | A local LLM guest, an agent VM, a contained guest, the memory budget | `docs/runbooks/llm-and-agent.md`, `playbooks/llm.yml`, `playbooks/agent.yml`, `roles/contained_guest/` |
+| The memory guest (Honcho); a workspace, a consumer's key, restore, moving it off an agent VM | `docs/runbooks/memory-host.md`, `playbooks/memory.yml`, `roles/memory_host/` |
 | The print server; add or remove a printer | `docs/runbooks/print-host.md`, `playbooks/print.yml`, `roles/print_host/` |
 | Set up, operate or upgrade a Proxmox node; adopt or add guests | `docs/runbooks/proxmox-nodes.md` |
 | Releases, compatibility with the platform | `README.md` § Versions, `compat.yml` |

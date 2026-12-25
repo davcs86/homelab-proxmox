@@ -4,10 +4,6 @@ Description=Hermes Agent (Compose project hermes)
 Requires=docker.service
 After=docker.service tailscaled.service homelab-egress.service network-online.target
 Wants=network-online.target
-{% if agent_host_memory == 'honcho' %}
-Wants=memory.service
-After=memory.service
-{% endif %}
 {% if agent_host_tool_servers %}
 Wants=tools.service
 After=tools.service
@@ -17,9 +13,6 @@ After=tools.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'docker ps -aq --filter label=hermes-agent=1 | xargs -r docker rm -f'
-{% if agent_host_memory == 'honcho' %}
-ExecStartPre=/bin/sh -c 'docker network inspect {{ agent_host_memory_network }} >/dev/null 2>&1 || docker network create {{ agent_host_memory_network }}'
-{% endif %}
 {% if agent_host_tool_servers %}
 ExecStartPre=/bin/sh -c 'docker network inspect {{ agent_host_tools_network }} >/dev/null 2>&1 || docker network create {{ agent_host_tools_network }}'
 {% endif %}

@@ -18,10 +18,8 @@ agent_host_mcp: >-
         'tools': {'include': s.tools_include}}}) -%}
   {%- endfor -%}
   {{ out }}
-# The networks Hermes joins beside its own: memory's and the tool servers'.
-agent_host_networks: >-
-  {{ ([{'key': 'memory', 'name': agent_host_memory_network}] if agent_host_memory == 'honcho' else [])
-     + ([{'key': 'tools', 'name': agent_host_tools_network}] if agent_host_tool_servers else []) }}
+# The networks Hermes joins beside its own: the tool servers'.
+agent_host_networks: "{{ [{'key': 'tools', 'name': agent_host_tools_network}] if agent_host_tool_servers else [] }}"
 agent_host_managed_base:
   model:
     provider: "{{ agent_host_local.provider }}"
@@ -105,7 +103,8 @@ agent_host_memory_aliases: >-
   {%- endfor -%}
   {{ out }}
 agent_host_memory_plugin:
-  baseUrl: "http://{{ agent_host_memory_api_name }}:8000"
+  # A name, never an address: for a private or tailnet IP the plugin sends a placeholder in place of the key.
+  baseUrl: "http://{{ agent_memory_host }}:{{ agent_host_memory_port }}"
   workspace: "{{ agent_host_memory_workspace }}"
   aiPeer: "{{ agent_host_memory_ai_peer }}"
   pinUserPeer: false

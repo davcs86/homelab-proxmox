@@ -56,36 +56,18 @@ agent_host_local:
   base_url: "http://{{ agent_llm_host }}:{{ agent_host_llm_port }}/v1"
 # agent_swap_mib (inventory): compressed swap in the VM's own RAM; 0 or absent adds none.
 agent_host_swap_mib: "{{ agent_swap_mib | default(0) }}"
-agent_host_swap_algorithm: zstd
-# Memory. Inventory: agent_memory (honcho turns it on), agent_memory_people ([{name, discord}]: whose memory a Discord
-# ID's messages land in), agent_memory_workspace, agent_memory_embedding_model and agent_memory_embedding_dimensions.
+# Memory. Inventory: agent_memory (honcho turns it on), agent_memory_host, agent_memory_workspace, agent_memory_people.
+# SOPS (the guest's file): hermes_honcho_api_key. docs/runbooks/llm-and-agent.md § Memory.
 agent_host_memory: "{{ agent_memory | default('') }}"
+agent_host_memory_port: 8000
 # agent_memory_family (inventory): Hermes's own notes file, which every person shares, is the family's memory.
 agent_host_memory_family: "{{ agent_memory_family | default(false) }}"
-agent_host_memory_dir: /opt/memory
-agent_host_memory_secrets: "{{ agent_host_managed_dir }}/memory"
-agent_host_memory_dumps: /var/lib/homelab/memory-dumps
-agent_host_memory_dumps_kept: 7
-agent_host_memory_network: memory-api
-agent_host_memory_api_name: honcho-api
 agent_host_memory_workspace: "{{ agent_memory_workspace | default('household') }}"
 agent_host_memory_ai_peer: hermes
 # Added to a person's name for the memory of what they said outside DMs (files/hermes-memory-split).
 agent_host_memory_public_suffix: "-public"
-# Without its thinking step the worker's answer is about 60 tokens. With it, one answer ran to Honcho's 2,500 (four
-# minutes of the model), and under a cap of 800 most were cut off and nothing was derived.
-agent_host_memory_deriver_tokens: 800
-agent_host_memory_deriver_thinking: none
 agent_host_evals_dir: /var/lib/homelab/hermes-evals
 agent_host_evals_kept: 20
-# Embeddings run on CPU beside Honcho: on the LLM guest an embedding model evicts the chat model on every turn.
-agent_host_memory_embedding_model: "{{ agent_memory_embedding_model | default('nomic-embed-text') }}"
-agent_host_memory_embedding_dimensions: "{{ agent_memory_embedding_dimensions | default(768) }}"
-# Work the deriver has not done after this long turns the heartbeat red (honcho-queue).
-agent_host_memory_queue_minutes: 30
-agent_host_memory_image: "ghcr.io/plastic-labs/honcho:v{{ honcho_version }}@sha256:{{ honcho_image_sha256 }}"
-agent_host_memory_database_image: "pgvector/pgvector:pg15@sha256:{{ honcho_pgvector_image_sha256 }}"
-agent_host_memory_embed_image: "ollama/ollama:{{ ollama_version }}@sha256:{{ ollama_image_sha256 }}"
 # Tool servers beside Hermes (agent_tool_servers: name, repo, commit, port, tools_include, and path and env if needed):
 # each is built on the guest from that commit and reached over a network of its own, with no port published.
 agent_host_tool_servers: "{{ agent_tool_servers | default([]) }}"
@@ -93,6 +75,5 @@ agent_host_tools_dir: /opt/tools
 agent_host_tools_network: hermes-tools
 agent_host_tools_image: homelab-tool
 agent_host_tools_memory: 256m
-# agent_container_memory_mib (inventory): container name -> MiB, over the defaults; a tool server's container is tool-<name>.
-agent_host_container_memory_default_mib: {memory-database: 384, memory-embed: 768, memory-api: 512, memory-deriver: 512}
-agent_host_container_memory_mib: "{{ agent_host_container_memory_default_mib | combine(agent_container_memory_mib | default({})) }}"
+# agent_container_memory_mib (inventory): container name -> MiB, over the default; a tool server's container is tool-<name>.
+agent_host_container_memory_mib: "{{ agent_container_memory_mib | default({}) }}"

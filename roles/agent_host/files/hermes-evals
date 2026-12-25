@@ -112,7 +112,7 @@ class Honcho:
     def __init__(self):
         cfg = json.loads(HONCHO_JSON.read_text()) if HONCHO_JSON.exists() else {}
         self.cfg = cfg
-        self.base = (cfg.get("baseUrl") or "http://honcho-api:8000").rstrip("/")
+        self.base = cfg.get("baseUrl", "").rstrip("/")
         self.ws = cfg.get("workspace") or "hermes"
         self.key = os.environ.get("HONCHO_API_KEY", "")
         self.prefix = (cfg.get("runtimePeerPrefix") or "").strip()

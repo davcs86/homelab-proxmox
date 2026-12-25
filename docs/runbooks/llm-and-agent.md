@@ -105,14 +105,14 @@ has no swap allowance on the host as a container has. Check with `swapon --show`
 
 ## Memory (Honcho)
 
-`agent_memory: honcho` in the inventory adds a second Compose project, `memory`, beside Hermes: Honcho's API and
-deriver, Postgres with pgvector, and an Ollama container that only makes embeddings, on CPU. Nothing is published;
-Hermes reaches the API on a Docker network the two share. The deriver's model calls go to the LLM guest.
+`agent_memory: honcho` in the inventory gives Hermes a memory in Honcho, which runs on a memory guest
+(`memory-host.md`): `agent_memory_host` names that guest and `agent_memory_workspace` (`household` without it) one of
+its `memory_workspaces`. Hermes calls its API over the tailnet with that workspace's key.
 
 - **People.** `agent_memory_people` is a list of `{name, discord}`: a message from that Discord ID lands in that
   name's memory. An ID not listed gets a peer named `unmapped-<id>`. A name is never renamed: delete and re-add.
-- **Secrets** are made on the guest at the first run, in `/etc/hermes-managed/memory` (root only), and travel with
-  the VM's backup. Honcho's auth is on; the key is scoped to one workspace.
+- **The key** is `hermes_honcho_api_key` in the VM's secrets file: printed on the memory guest by `memory-key`, good
+  for one workspace.
 - **Settings.** `/etc/hermes-managed/honcho.json` is mounted read-only into Hermes's home. Memory is injected at the
   start of a session; Hermes's own `MEMORY.md` and `USER.md` are off, since every person would share them.
 - **Private and public memory.** The role patches the plugin (`files/hermes-memory-split`) so a person has two Honcho
@@ -134,11 +134,7 @@ Hermes reaches the API on a Docker network the two share. The deriver's model ca
 - **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
   a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in
   a shared channel, never from a DM unasked. The model keeps that rule, nothing enforces it; the file is readable.
-- **Dumps.** `memory-dump.timer` writes `/var/lib/homelab/memory-dumps/honcho-<time>.dump` nightly and keeps 7.
-  Restore: `systemctl stop hermes memory`, `docker volume rm memory_pgdata`, `systemctl start memory`, then
-  `docker exec -i memory-database pg_restore -U postgres -d postgres --clean --if-exists < <dump>` and
-  `systemctl restart memory hermes`.
-- **A person's memory is deleted** with Honcho's API, from inside `memory-api`, with the key in that folder.
+- **Dumps, restore and deleting a person's memory** are the memory guest's (`memory-host.md`).
 
 ## The agent VM
 
@@ -190,14 +186,12 @@ hermes_openrouter_api_key: …    # used only by a session a person switches wit
 The VM needs `options.agent: true` (the host reads its verdict through the guest agent), `backup: daily` with one job that covers it,
 and the same contained keys as above. Order: **add-guest**, the **guest** play, **agent-host**.
 
-`agent_container_memory_mib` (optional) sets the memory limit of the containers beside Hermes, by container name, in whole MiB:
-`memory-database`, `memory-embed`, `memory-api`, `memory-deriver` and `tool-<name>` for each of `agent_tool_servers`. A container
-it does not name keeps the role's limit (384, 768, 512, 512; a tool server 256), and `memory-database`'s `shared_buffers` is a
-quarter of its limit. Another name (`hermes` too) or a value that is no whole number fails **agent-host** before it changes the
-role's files. A changed limit restarts its project.
+`agent_container_memory_mib` (optional) sets the memory limit of a tool server's container, `tool-<name>` for each of
+`agent_tool_servers`, in whole MiB. A container it does not name keeps the role's limit (256). Another name (`hermes` too) or a
+value that is no whole number fails **agent-host** before it changes the role's files. A changed limit restarts the project.
 
 ```yaml
-      agent_container_memory_mib: {memory-embed: 896, tool-weather: 128}
+      agent_container_memory_mib: {tool-weather: 128}
 ```
 
 ### Signing an MCP server in (once per server, by a person)
@@ -236,9 +230,10 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `hermes` | the container is not healthy: gateway not running, Discord not connected, or its state file is stale | `docker logs hermes` |
 | `hermes-config` | Hermes's own settings file (`/opt/data/config.yaml`) does not parse and no copy that parses is held | `journalctl -t hermes-config-guard`; the copies in `/var/lib/homelab/hermes-config` |
 | `mcp-auth-<name>` | Hermes cannot use that MCP server's token | sign in again (above) |
-| `honcho-db`, `honcho-api`, `honcho-deriver` | a container of the memory project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
-| `honcho-queue` | a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
-| `memory-dump-stale` | no dump of the memory's database in 26 hours | `systemctl status memory-dump.service` |
+| `memory-unreachable` | the memory guest's API does not answer from the agent VM | the memory guest's own monitor; the policy's grant on 8000 |
+| `honcho-db`, `honcho-api`, `honcho-deriver` | on a memory guest: a container of the project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
+| `honcho-queue` | on a memory guest: a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
+| `memory-dump-stale` | on a memory guest: no dump of the database in 26 hours | `systemctl status memory-dump.service` |
 | `lan-drift` | the LAN interface holds an address other than `lan_address` | the router's reservation |
 | `egress-table` | table `inet homelab` is not loaded | `systemctl status homelab-egress` |
 | `job-cloud-pin` | a scheduled job names a provider, model or endpoint other than the local one | `/opt/data/cron/jobs.json` |

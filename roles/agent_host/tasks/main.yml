@@ -30,20 +30,24 @@
     quiet: true
   no_log: true
 
-- name: The inventory's memory limits name containers of the two projects, in whole MiB
+- name: The inventory's memory limits name the tool servers' containers, in whole MiB
   ansible.builtin.assert:
     that:
       - >-
-        agent_container_memory_mib | default({}) | list | difference((agent_host_container_memory_default_mib | list)
-        + (agent_host_tool_servers | map(attribute='name') | map('regex_replace', '^', 'tool-') | list)) | length == 0
+        agent_container_memory_mib | default({}) | list
+        | difference(agent_host_tool_servers | map(attribute='name') | map('regex_replace', '^', 'tool-') | list) | length == 0
       - (agent_container_memory_mib | default({})).values() | map('string') | reject('match', '^[1-9][0-9]*$') | list | length == 0
     fail_msg: >-
-      {{ inventory_hostname }}'s agent_container_memory_mib takes whole MiB numbers, for
-      {{ agent_host_container_memory_default_mib | list | join(', ') }} and tool-<name> of each agent_tool_servers entry
+      {{ inventory_hostname }}'s agent_container_memory_mib takes whole MiB numbers, for tool-<name> of each
+      agent_tool_servers entry
     quiet: true
 
 - name: Swap in the VM's own RAM
-  ansible.builtin.include_tasks: swap.yml
+  ansible.builtin.include_role:
+    name: contained_guest
+    tasks_from: swap.yml
+  vars:
+    contained_guest_swap_mib: "{{ agent_host_swap_mib }}"
   when: agent_host_swap_mib | int > 0
 
 # The container gets the address, not a name its resolver would have to know.
@@ -131,10 +135,7 @@
   vars:
     _agent_rendered: "{{ {agent_host_managed_dir ~ '/config.yaml': _agent_managed.stat.checksum | default('')} }}"
     _agent_probe_memory:
-      memory:
-        queue_minutes: "{{ agent_host_memory_queue_minutes | int }}"
-        dumps: "{{ agent_host_memory_dumps }}"
-        dump_hours: 26
+      memory_api: "http://{{ _agent_memory_ip | default('') }}:{{ agent_host_memory_port }}"
     contained_guest_probe: "{{ _agent_probe | combine(_agent_probe_memory if agent_host_memory == 'honcho' else {}) }}"
     _agent_probe:
       ollama: "http://{{ _agent_llm.stdout | trim }}:{{ agent_host_llm_port }}"

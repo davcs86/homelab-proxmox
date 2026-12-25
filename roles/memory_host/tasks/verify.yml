@@ -1,0 +1,86 @@
+---
+# Each workspace's own key creates it, or finds it there; no admin key is made.
+- name: A key for each workspace
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/memory-key, "{{ item }}"]
+  loop: "{{ memory_host_workspaces }}"
+  register: _memory_keys
+  changed_when: false
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Each workspace exists and answers its own key
+  ansible.builtin.uri:
+    url: "http://{{ _memory_ip }}:{{ memory_host_port }}/v3/workspaces"
+    method: POST
+    body_format: json
+    body: {id: "{{ item.item }}"}
+    headers:
+      Authorization: "Bearer {{ item.stdout | trim }}"
+    status_code: [200, 201]
+  loop: "{{ _memory_keys.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item | default('') }}"
+  register: _memory_made
+  changed_when: _memory_made.status == 201
+  until: _memory_made is succeeded
+  retries: 12
+  delay: 10
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Honcho refuses a call without a key
+  ansible.builtin.uri:
+    url: "http://{{ _memory_ip }}:{{ memory_host_port }}/v3/workspaces"
+    method: POST
+    body_format: json
+    body: {id: "{{ memory_host_workspaces | first }}"}
+    status_code: 401
+  when: not ansible_check_mode
+
+# Two of Honcho's routes, one of each way it checks a key. The name is no workspace's and nothing is created.
+- name: Honcho refuses a workspace's key on another workspace's name
+  ansible.builtin.uri:
+    url: "http://{{ _memory_ip }}:{{ memory_host_port }}/v3/workspaces{{ '' if item.1 == 'POST' else '/' ~ _other ~ '/queue/status' }}"
+    method: "{{ item.1 }}"
+    body_format: json
+    body: "{{ {'id': _other} if item.1 == 'POST' else omit }}"
+    headers:
+      Authorization: "Bearer {{ item.0.stdout | trim }}"
+    status_code: 401
+  loop: "{{ _memory_keys.results | default([]) | product(['POST', 'GET']) | list }}"
+  loop_control:
+    label: "{{ item.0.item | default('') }} {{ item.1 }}"
+  vars:
+    _other: "not-{{ item.0.item }}"
+  when: not ansible_check_mode
+  no_log: true
+
+- name: What the project publishes
+  ansible.builtin.command: docker compose -f {{ memory_host_dir }}/compose.yaml ps --format {{ '{{' }}.Name{{ '}}' }}={{ '{{' }}.Ports{{ '}}' }}
+  register: _memory_ports
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Only the API is published, on the tailnet address
+  ansible.builtin.assert:
+    that: _published == [_memory_ip ~ ':' ~ memory_host_port ~ '->8000/tcp']
+    fail_msg: "the project publishes {{ _published | join(', ') or 'nothing' }}, not the API on the tailnet address alone"
+    quiet: true
+  vars:
+    _published: "{{ _memory_ports.stdout | regex_findall('[0-9.:\\[\\]]+:[0-9]+->[0-9]+/[a-z]+') }}"
+  when: not ansible_check_mode
+
+- name: The probe's verdict now
+  ansible.builtin.systemd_service:
+    name: homelab-probe.service
+    state: restarted
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: /run/homelab/heartbeat
+  register: _memory_verdict
+  when: not ansible_check_mode
+  failed_when: (_memory_verdict.content | b64decode | trim).split() | last != 'ok'
