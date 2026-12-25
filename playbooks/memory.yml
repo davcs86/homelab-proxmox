@@ -1,0 +1,42 @@
+---
+# Memory guests (group memories, Debian 13): Honcho in Docker, from CI over the tailnet (the memory-host workflow), after
+# first contact and the guest play. docs/runbooks/memory-host.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the memory guests
+  hosts: memories
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_role:
+        name: secrets_load
+
+    - name: Python for Ansible (a fresh image may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Require Debian 13
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+        fail_msg: the Docker pins for memory guests are Debian 13 (trixie) builds
+  tasks:
+    - name: Pinned Docker
+      ansible.builtin.import_role:
+        name: docker
+
+    - name: Beszel agent (pull, on the tailnet address; the docker group exists now)
+      ansible.builtin.import_role:
+        name: beszel_agent
+      vars:
+        beszel_agent_listen_address: "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"
+
+    - name: Honcho
+      ansible.builtin.import_role:
+        name: memory_host

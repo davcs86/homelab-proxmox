@@ -10,6 +10,9 @@ services:
       - {{ agent_host_managed_dir }}/hermes.env
     extra_hosts:
       - "{{ agent_llm_host }}:{{ _agent_llm_ip }}"
+{% if agent_host_memory == 'honcho' %}
+      - "{{ agent_memory_host }}:{{ _agent_memory_ip }}"
+{% endif %}
     volumes:
       # The same absolute path on both sides: Hermes hands the VM's Docker daemon paths under it for the sandbox's mounts.
       - {{ agent_host_home }}:{{ agent_host_home }}

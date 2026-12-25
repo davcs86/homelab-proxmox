@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""A Honcho key for one workspace, printed for the owner to put in that consumer's SOPS file.
+
+usage: memory-key <workspace>
+
+The workspace is one of <folder>/workspaces (the inventory's memory_workspaces); the signing secret is read from
+<folder>/honcho.env and never printed. MEMORY_KEY_DIR names the folder (default /etc/homelab/memory).
+"""
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import sys
+
+FOLDER = os.environ.get("MEMORY_KEY_DIR", "/etc/homelab/memory")
+
+
+def b64(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=")
+
+
+def key(secret, workspace, stamp):
+    """An HS256 JWT with the claims t and w (Honcho's src/security.py): every route of another workspace refuses it."""
+    head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64(json.dumps({"t": stamp, "w": workspace}, separators=(",", ":")).encode())
+    sig = b64(hmac.new(secret.encode(), head + b"." + body, hashlib.sha256).digest())
+    return b".".join((head, body, sig)).decode()
+
+
+def secret():
+    with open(os.path.join(FOLDER, "honcho.env"), encoding="ascii") as f:
+        found = [line.split("=", 1)[1].strip() for line in f if line.startswith("AUTH_JWT_SECRET=")]
+    if len(found) != 1 or not found[0]:
+        sys.exit("memory-key: honcho.env holds no AUTH_JWT_SECRET")
+    return found[0]
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: memory-key <workspace>")
+    with open(os.path.join(FOLDER, "workspaces"), encoding="ascii") as f:
+        known = f.read().split()
+    if sys.argv[1] not in known:
+        sys.exit(f"memory-key: {sys.argv[1]} is not one of the workspaces: {', '.join(known) or 'none'}")
+    print(key(secret(), sys.argv[1], datetime.datetime.now(datetime.timezone.utc).isoformat()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,10 @@
+# Written by homelab-proxmox (memory_host). Before the VM's nightly backup, which then carries the dump.
+[Unit]
+Description=Nightly dump of Honcho's database
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

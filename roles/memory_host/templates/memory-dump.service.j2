@@ -1,0 +1,8 @@
+# Written by homelab-proxmox (memory_host).
+[Unit]
+Description=Dump of Honcho's database
+After=memory.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/memory-dump {{ memory_host_dumps }} {{ memory_host_dumps_kept }}

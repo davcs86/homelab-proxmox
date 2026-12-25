@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""roles/agent_host: the inventory's agent_container_memory_mib over the Compose templates of Hermes's memory and tool
-servers, rendered with the role's defaults by Ansible's templar, and the role's assert on it."""
+"""roles/agent_host: the inventory's agent_container_memory_mib over the Compose template of Hermes's tool servers,
+rendered with the role's defaults by Ansible's templar, and the role's assert on it."""
 import unittest
 from pathlib import Path
 
@@ -11,8 +11,7 @@ from ansible.template import Templar, trust_as_template
 ROLE = Path(__file__).resolve().parent.parent / "roles/agent_host"
 TOOLS = [{"name": name, "repo": f"https://github.com/o/{name}", "commit": "0" * 40, "port": 8000, "tools_include": ["a"]}
          for name in ("weather", "news")]
-TODAY = {"memory-database": "384m", "memory-embed": "768m", "memory-api": "512m", "memory-deriver": "512m",
-         "tool-weather": "256m", "tool-news": "256m"}
+TODAY = {"tool-weather": "256m", "tool-news": "256m"}
 
 
 def load(loader, path):
@@ -30,14 +29,11 @@ def templar(setting):
 
 
 def services(setting=None):
-    """Every service of both projects, by container name."""
-    out = {}
-    for project in ("memory", "tools"):
-        source = trust_as_template((ROLE / f"templates/{project}-compose.yaml.j2").read_text())
-        # trim_blocks as the template module sets it.
-        text = templar(setting).template(source, overrides={"trim_blocks": True})
-        out.update({s["container_name"]: s for s in yaml.safe_load(text)["services"].values()})
-    return out
+    """Every service of the tools project, by container name."""
+    source = trust_as_template((ROLE / "templates/tools-compose.yaml.j2").read_text())
+    # trim_blocks as the template module sets it.
+    text = templar(setting).template(source, overrides={"trim_blocks": True})
+    return {s["container_name"]: s for s in yaml.safe_load(text)["services"].values()}
 
 
 def limits(setting=None):
@@ -57,23 +53,16 @@ def refusals(setting):
 class ContainerMemory(unittest.TestCase):
     def test_without_the_setting_nothing_changes(self):
         self.assertEqual(limits(), TODAY)
-        self.assertIn("shared_buffers=96MB", services()["memory-database"]["command"])
         self.assertEqual(refusals(None), [])
 
     def test_a_named_container_takes_its_limit(self):
-        setting = {"memory-embed": 400, "tool-weather": 128}
-        self.assertEqual(limits(setting), {**TODAY, "memory-embed": "400m", "tool-weather": "128m"})
+        setting = {"tool-weather": 128}
+        self.assertEqual(limits(setting), {**TODAY, "tool-weather": "128m"})
         self.assertEqual(refusals(setting), [])
 
-    def test_shared_buffers_is_a_quarter_of_the_database(self):
-        for mib in (464, "464"):
-            database = services({"memory-database": mib})["memory-database"]
-            self.assertEqual(database["mem_limit"], "464m")
-            self.assertIn("shared_buffers=116MB", database["command"])
-
     def test_an_unknown_name_or_a_value_that_is_no_number_fails(self):
-        for setting in ({"memory-embedd": 400}, {"hermes": 1024}, {"tool-other": 128}, {"memory-embed": "400m"},
-                        {"memory-embed": 0}, {"tool-weather": None}):
+        for setting in ({"memory-embed": 400}, {"hermes": 1024}, {"tool-other": 128}, {"tool-news": "400m"},
+                        {"tool-news": 0}, {"tool-weather": None}):
             with self.subTest(setting=setting):
                 self.assertNotEqual(refusals(setting), [])
 

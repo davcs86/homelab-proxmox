@@ -26,7 +26,7 @@ WF = ROOT / ".github/workflows"
 HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
         "home-guest.yml": ("guest", "ansible_host"), "home-llm-host.yml": ("llm", "ansible_host"),
         "home-agent-host.yml": ("agent", "ansible_host"), "home-backup-host.yml": ("backup", "ansible_host"),
-        "home-print-host.yml": ("print", "ansible_host")}
+        "home-print-host.yml": ("print", "ansible_host"), "home-memory-host.yml": ("memory", "ansible_host")}
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 UPGRADE = "home-proxmox-upgrade.yml"
@@ -67,10 +67,11 @@ TREES = [{"ref": CALLER_REF, "persist-credentials": False},
 MODE_STEP = "The mode is check or converge"
 GUEST_MODE_STEP = "The mode is check, converge or update"
 PIN_STEP = "The platform is named by repository and full commit SHA"
-HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host", "print_host"}
+HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host", "print_host",
+              "memory_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
               "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml",
-              "playbooks/print.yml"]
+              "playbooks/print.yml", "playbooks/memory.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -81,6 +82,7 @@ P = "roles/pve_host/tasks/{}.yml".format
 L = "roles/llm_host/tasks/{}.yml".format
 A = "roles/agent_host/tasks/{}.yml".format
 R = "roles/print_host/tasks/{}.yml".format
+M = "roles/memory_host/tasks/{}.yml".format
 OLLAMA_TAGS = "/usr/local/bin/ollama list"
 VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
              "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
@@ -106,10 +108,13 @@ PROBES = {
     (L("models"), "Nothing of Ollama listens off the tailnet address"): ("ss -ltnH", None),
     (A("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ agent_llm_host }}", None),
     (A("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
-    (A("memory"), "Images of the memory project the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (A("memory"), "The memory guest's tailnet address"): ("tailscale ip -4 {{ agent_memory_host }}", None),
     (A("tools"), "Images of the tools project the VM holds"):
         ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ agent_host_tools_image }}/{{ item.name }}:{{ item.commit }}", None),
-    (A("memory"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
+    (M("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
+    (M("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ memory_llm_host }}", None),
+    (M("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
+    (M("main"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
     (A("verify"), "The container is healthy (the gateway runs and Discord is connected)"):
         ("docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}", None),
     (A("verify"), "The container publishes no port"): ("docker port {{ agent_host_container }}", None),
@@ -1158,6 +1163,7 @@ BESZEL = {
     "playbooks/app.yml": (BESZEL_PUSH, "docker"),
     "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
     "playbooks/agent.yml": (BESZEL_PULL, "docker"),
+    "playbooks/memory.yml": (BESZEL_PULL, "docker"),
     "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),
 }
 

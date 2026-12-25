@@ -1,8 +1,10 @@
 ---
-# Honcho beside Hermes: a second Compose project whose API only the Hermes container reaches. It comes up before Hermes.
-- name: The inventory says whose memory a message lands in
+# Honcho runs on a memory guest (roles/memory_host); Hermes holds a key for one of its workspaces.
+- name: The inventory says where the memory is and whose memory a message lands in
   ansible.builtin.assert:
     that:
+      - agent_memory_host is defined and agent_memory_host in groups.get('memories', [])
+      - agent_host_memory_workspace in (hostvars[agent_memory_host].memory_workspaces | default([]))
       - agent_memory_people is defined and agent_memory_people | length > 0
       - agent_memory_people | rejectattr('name', 'match', '^[a-z0-9][a-z0-9_.-]*$') | list | length == 0
       - agent_memory_people | map(attribute='discord') | map('string') | reject('match', '^[0-9]{15,22}$') | list | length == 0
@@ -10,155 +12,66 @@
       - agent_memory_people | map(attribute='name') | unique | list | length == agent_memory_people | length
       - agent_host_memory_ai_peer not in (agent_memory_people | map(attribute='name') | list)
     fail_msg: >-
-      {{ inventory_hostname }} has agent_memory: honcho and needs agent_memory_people: a list of {name, discord}, each
-      name and each Discord ID once (docs/runbooks/llm-and-agent.md)
+      {{ inventory_hostname }} has agent_memory: honcho and needs, in the inventory: agent_memory_host (a host of group
+      memories whose memory_workspaces holds {{ agent_host_memory_workspace }}) and agent_memory_people (a list of
+      {name, discord}, each name and each Discord ID once) (docs/runbooks/memory-host.md)
     quiet: true
 
-- name: Folders of the memory project, its secrets and its dumps
-  ansible.builtin.file:
-    path: "{{ item.path }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - {path: "{{ agent_host_memory_dir }}", mode: "0755"}
-    - {path: "{{ agent_host_memory_secrets }}", mode: "0700"}
-    - {path: "{{ agent_host_memory_dumps }}", mode: "0700"}
-  loop_control:
-    label: "{{ item.path }}"
-
-- name: The scripts that make the secrets and dump the database
-  ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/sbin/{{ item }}"
-    owner: root
-    group: root
-    mode: "0755"
-  loop: [hermes-memory-secrets, hermes-memory-dump]
-
-# Made on the guest and kept there: Honcho and its one client run on this VM, and its backup carries them.
-- name: The database's password, Honcho's JWT secret and the workspace's key, made once
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/hermes-memory-secrets, "{{ agent_host_memory_secrets }}", "{{ agent_host_memory_workspace }}"]
-  register: _agent_memory_made
-  changed_when: "'made' in _agent_memory_made.stdout"
-  notify: [Restart memory, Restart Hermes]
-
-- name: Read them
-  ansible.builtin.slurp:
-    src: "{{ agent_host_memory_secrets }}/{{ item }}"
-  loop: [db-password, jwt-secret, api-key]
-  register: _agent_memory_read
-  failed_when: false
+- name: The guest's secrets hold the workspace's key
+  ansible.builtin.assert:
+    that: edge_secrets.hermes_honcho_api_key | default('') | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }}'s secrets file needs hermes_honcho_api_key: what memory-key prints on
+      {{ agent_memory_host }} for {{ agent_host_memory_workspace }} (docs/runbooks/memory-host.md)
+    quiet: true
   no_log: true
 
-# A first run in check mode has made none: the files below are then rendered with a placeholder and written nowhere.
-- name: Hold them for the files below
+# The container gets the address, not a name its resolver would have to know.
+- name: The memory guest's tailnet address
+  ansible.builtin.command: tailscale ip -4 {{ agent_memory_host }}
+  register: _agent_memory
+  changed_when: false
+  check_mode: false
+  failed_when: _agent_memory.rc != 0 or _agent_memory.stdout_lines | length != 1
+
+- name: Hold it for the files below
   ansible.builtin.set_fact:
-    _agent_memory_db: "{{ (_agent_memory_read.results[0].content | default('') | b64decode | trim) or 'unset' }}"
-    _agent_memory_jwt: "{{ (_agent_memory_read.results[1].content | default('') | b64decode | trim) or 'unset' }}"
-    _agent_memory_key: "{{ (_agent_memory_read.results[2].content | default('') | b64decode | trim) or 'unset' }}"
+    _agent_memory_ip: "{{ _agent_memory.stdout | trim }}"
+
+# Before anything of the VM's own project is stopped: a wrong key or a missing grant fails here, with Hermes untouched.
+- name: The memory guest answers Hermes's key for its workspace
+  ansible.builtin.uri:
+    url: "http://{{ _agent_memory_ip }}:{{ agent_host_memory_port }}/v3/workspaces"
+    method: POST
+    body_format: json
+    body: {id: "{{ agent_host_memory_workspace }}"}
+    headers:
+      Authorization: "Bearer {{ edge_secrets.hermes_honcho_api_key }}"
+    status_code: [200, 201]
+  register: _agent_memory_auth
+  when: not ansible_check_mode
   no_log: true
 
-- name: The database's environment
-  ansible.builtin.copy:
-    content: "POSTGRES_PASSWORD={{ _agent_memory_db }}\nPGDATA=/var/lib/postgresql/data/pgdata\n"
-    dest: "{{ agent_host_memory_secrets }}/database.env"
-    owner: root
-    group: root
-    mode: "0600"
-  no_log: true
-  notify: Restart memory
+# The VM's own project of earlier releases: its volume and its secrets stay until the owner removes them (memory-host.md).
+- name: Whether this VM still runs a memory project of its own
+  ansible.builtin.stat:
+    path: /etc/systemd/system/memory.service
+  register: _agent_memory_local
 
-- name: Honcho's environment
-  ansible.builtin.template:
-    src: memory-honcho.env.j2
-    dest: "{{ agent_host_memory_secrets }}/honcho.env"
-    owner: root
-    group: root
-    mode: "0600"
-  no_log: true
-  notify: Restart memory
-
-- name: Images of the memory project the VM holds
-  ansible.builtin.command: docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}
-  loop: ["{{ agent_host_memory_image }}", "{{ agent_host_memory_database_image }}", "{{ agent_host_memory_embed_image }}"]
-  register: _agent_memory_images
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Pull a pinned image of the memory project the VM lacks (by digest)
-  ansible.builtin.command:
-    argv: [docker, pull, --quiet, "{{ item.item }}"]
-  loop: "{{ _agent_memory_images.results }}"
-  loop_control:
-    label: "{{ item.item }}"
-  when: item.rc != 0
-  changed_when: true
-
-- name: The memory project
-  ansible.builtin.template:
-    src: memory-compose.yaml.j2
-    dest: "{{ agent_host_memory_dir }}/compose.yaml"
-    mode: "0644"
-  vars:
-    _agent_llm_ip: "{{ _agent_llm.stdout | trim }}"
-  notify: Restart memory
-
-- name: The units that start it and dump it
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: "/etc/systemd/system/{{ item }}"
-    mode: "0644"
-  loop: [memory.service, memory-dump.service, memory-dump.timer]
-  notify: Restart memory
-
-- name: Restart a changed memory project now
-  ansible.builtin.meta: flush_handlers
-
-- name: The memory project starts at boot and runs
+- name: The VM's own memory project is stopped and starts no more
   ansible.builtin.systemd_service:
-    name: memory.service
-    enabled: true
-    state: started
-    daemon_reload: true
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: [memory-dump.timer, memory.service]
+  when: _agent_memory_local.stat.exists
 
-- name: Embedding models the project holds
-  ansible.builtin.command: docker exec memory-embed ollama list
-  register: _agent_memory_models
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  retries: 6
-  delay: 5
-  until: _agent_memory_models.rc == 0
-
-- name: Pull the embedding model
-  ansible.builtin.command:
-    argv: [docker, exec, memory-embed, ollama, pull, "{{ agent_host_memory_embedding_model }}"]
-  when: not ansible_check_mode and (agent_host_memory_embedding_model ~ ':') not in (_agent_memory_models.stdout | default(''))
-  changed_when: true
-
-- name: The nightly dump is scheduled
-  ansible.builtin.systemd_service:
-    name: memory-dump.timer
-    enabled: true
-    state: started
-    daemon_reload: true
-
-- name: Dumps the VM holds
-  ansible.builtin.find:
-    paths: "{{ agent_host_memory_dumps }}"
-    patterns: "honcho-*.dump"
-  register: _agent_memory_dumps
-
-- name: A first dump, so the probe has one to judge
-  ansible.builtin.systemd_service:
-    name: memory-dump.service
-    state: started
-  when: not ansible_check_mode and _agent_memory_dumps.matched | default(0) == 0
+- name: Its units are gone
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: [memory-dump.timer, memory-dump.service, memory.service]
+  notify: Systemd forgets the removed units
 
 # Mounted read-only into Hermes's home: the alias map decides whose memory a message lands in.
 - name: What Honcho's plugin reads

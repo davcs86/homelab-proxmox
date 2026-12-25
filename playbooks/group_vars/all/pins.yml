@@ -55,8 +55,8 @@ hermes_version: "0.23.6"
 hermes_image_sha256: "0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b"
 # nousresearch/hermes-sandbox:v0.23.6-desktop, the image Hermes runs the agent's commands in; same registry, same day.
 hermes_sandbox_image_sha256: "9bcea80aae9d70848750032b6be2da19d17e18a740542e1919e8e07d41608fa2"
-# Hermes's memory (agent_host, agent_memory: honcho). Honcho 3.6.0 (2026-11-05) is the server version of the commit the
-# Hermes plugin catalog pins for its honcho plugin (honcho_plugin_ref, in the same repository).
+# The memory guest (memory_host) and Hermes's plugin for it (agent_host). Honcho 3.6.0 (2026-11-05) is the server version of
+# the commit the Hermes plugin catalog pins for its honcho plugin (honcho_plugin_ref, in the same repository).
 honcho_version: "3.6.0"
 # ghcr.io/plastic-labs/honcho:v3.6.0, the index digest the registry answers for the tag (read 2026-12-19).
 honcho_image_sha256: "eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0121099"
@@ -64,3 +64,8 @@ honcho_plugin_ref: "894b88321872e01702a1aa638ddfdde6ad60f173"
 # pgvector/pgvector:pg15 and ollama/ollama:<ollama_version>, Docker Hub's index digests (read 2026-12-20).
 honcho_pgvector_image_sha256: "a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a"
 ollama_image_sha256: "8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd"
+# The embedding model, on CPU beside Honcho: the SHA-256 of registry.ollama.ai's manifest for the tag (read 2026-12-25;
+# the tag latest named the same manifest). The database's vector columns are its dimensions: another model, a new database.
+honcho_embedding_model: "nomic-embed-text:v1.5"
+honcho_embedding_dimensions: 768
+honcho_embedding_model_sha256: "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"

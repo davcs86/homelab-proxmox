@@ -1,5 +1,5 @@
 #!/bin/sh
-# A consistent copy of Honcho's database beside the VM's own backup. usage: hermes-memory-dump <folder> <kept>
+# A consistent copy of Honcho's database beside the VM's own backup. usage: memory-dump <folder> <kept>
 set -eu
 dir=$1
 kept=$2

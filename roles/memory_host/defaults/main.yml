@@ -1,0 +1,21 @@
+---
+# Inventory: memory_llm_host (a host of group llms), memory_model (one of its llm_models), memory_workspaces.
+# SOPS (the guest's file): memory_db_password, memory_jwt_secret. docs/runbooks/memory-host.md.
+memory_host_dir: /opt/memory
+memory_host_secrets: /etc/homelab/memory
+memory_host_dumps: /var/lib/homelab/memory-dumps
+memory_host_dumps_kept: 7
+memory_host_port: 8000
+memory_host_llm_port: 11434
+memory_host_workspaces: "{{ memory_workspaces | default([]) }}"
+# The worker's thinking step stays off: with it, answers pass this cap, are cut off, and nothing is derived.
+memory_host_deriver_tokens: 800
+memory_host_deriver_thinking: none
+# Work the deriver has not done after this long turns the heartbeat red (honcho-queue).
+memory_host_queue_minutes: 30
+memory_host_image: "ghcr.io/plastic-labs/honcho:v{{ honcho_version }}@sha256:{{ honcho_image_sha256 }}"
+memory_host_database_image: "pgvector/pgvector:pg15@sha256:{{ honcho_pgvector_image_sha256 }}"
+memory_host_embed_image: "ollama/ollama:{{ ollama_version }}@sha256:{{ ollama_image_sha256 }}"
+# memory_container_memory_mib (inventory): container name -> MiB, over the defaults.
+memory_host_container_memory_default_mib: {memory-database: 384, memory-embed: 768, memory-api: 512, memory-deriver: 512}
+memory_host_container_memory_mib: "{{ memory_host_container_memory_default_mib | combine(memory_container_memory_mib | default({})) }}"

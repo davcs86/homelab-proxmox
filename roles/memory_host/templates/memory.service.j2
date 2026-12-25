@@ -1,0 +1,19 @@
+# Written by homelab-proxmox (memory_host). The API binds the tailnet address: the project waits until Tailscale has one.
+[Unit]
+Description=Honcho (Compose project memory)
+Requires=docker.service
+After=docker.service tailscaled.service homelab-egress.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=900
+Restart=on-failure
+RestartSec=30
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1'
+ExecStart=/usr/bin/docker compose -f {{ memory_host_dir }}/compose.yaml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose -f {{ memory_host_dir }}/compose.yaml down
+
+[Install]
+WantedBy=multi-user.target

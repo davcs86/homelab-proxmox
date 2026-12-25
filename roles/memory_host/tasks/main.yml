@@ -1,0 +1,227 @@
+---
+# Honcho on a guest of its own: one Compose project, its API on the tailnet address; the platform's docker role ran first.
+- name: The inventory holds what Honcho needs
+  ansible.builtin.assert:
+    that:
+      - memory_llm_host is defined and memory_llm_host in groups.get('llms', [])
+      - memory_model is defined
+      - memory_model in (hostvars[memory_llm_host].llm_models | default([]) | map(attribute='name') | list)
+      - memory_host_workspaces | length > 0
+      - memory_host_workspaces | map('string') | reject('match', '^[a-z0-9][a-z0-9_-]{0,63}$') | list | length == 0
+      - memory_host_workspaces | unique | list | length == memory_host_workspaces | length
+    fail_msg: >-
+      {{ inventory_hostname }} needs, in the inventory: memory_llm_host (a host of group llms), memory_model (one of its
+      llm_models) and memory_workspaces (plain names, each once) (docs/runbooks/memory-host.md)
+    quiet: true
+
+- name: The guest's secrets hold what Honcho needs
+  ansible.builtin.assert:
+    that:
+      - edge_secrets.memory_db_password | default('') is match('^[A-Za-z0-9_-]{32,}$')
+      - edge_secrets.memory_jwt_secret | default('') is match('^[A-Za-z0-9_-]{32,}$')
+    fail_msg: >-
+      secrets/nodes/{{ contained_guest_site_name }}/guests/{{ inventory_hostname }}.sops.yaml needs memory_db_password and
+      memory_jwt_secret, each 32 or more of letters, digits, - and _ (docs/runbooks/memory-host.md)
+    quiet: true
+  no_log: true
+
+- name: The inventory's memory limits name containers of the project, in whole MiB
+  ansible.builtin.assert:
+    that:
+      - memory_container_memory_mib | default({}) | list | difference(memory_host_container_memory_default_mib | list) | length == 0
+      - (memory_container_memory_mib | default({})).values() | map('string') | reject('match', '^[1-9][0-9]*$') | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}'s memory_container_memory_mib takes whole MiB numbers, for
+      {{ memory_host_container_memory_default_mib | list | join(', ') }}
+    quiet: true
+
+- name: This guest's tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: _memory_ip_read
+  changed_when: false
+  check_mode: false
+  failed_when: _memory_ip_read.rc != 0 or _memory_ip_read.stdout_lines | length != 1
+
+# The containers get the address, not a name their resolver would have to know.
+- name: The LLM guest's tailnet address
+  ansible.builtin.command: tailscale ip -4 {{ memory_llm_host }}
+  register: _memory_llm
+  changed_when: false
+  check_mode: false
+  failed_when: _memory_llm.rc != 0 or _memory_llm.stdout_lines | length != 1
+
+- name: Hold the two addresses for the files below
+  ansible.builtin.set_fact:
+    _memory_ip: "{{ _memory_ip_read.stdout | trim }}"
+    _memory_llm_ip: "{{ _memory_llm.stdout | trim }}"
+
+- name: Egress table, LAN checks and the probe
+  ansible.builtin.import_role:
+    name: contained_guest
+  vars:
+    contained_guest_probe:
+      llm_api: "http://{{ _memory_llm_ip }}:{{ memory_host_llm_port }}"
+      memory:
+        queue_minutes: "{{ memory_host_queue_minutes | int }}"
+        dumps: "{{ memory_host_dumps }}"
+        dump_hours: 26
+
+- name: Folders of the project, its secrets and its dumps
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ memory_host_dir }}", mode: "0755"}
+    - {path: "{{ memory_host_secrets }}", mode: "0700"}
+    - {path: "{{ memory_host_dumps }}", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: The scripts that dump the database and print a workspace's key
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [memory-dump, memory-key]
+
+- name: The workspaces a key may be printed for
+  ansible.builtin.copy:
+    content: "{{ memory_host_workspaces | join('\n') }}\n"
+    dest: "{{ memory_host_secrets }}/workspaces"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: The database's environment
+  ansible.builtin.copy:
+    content: "POSTGRES_PASSWORD={{ edge_secrets.memory_db_password }}\nPGDATA=/var/lib/postgresql/data/pgdata\n"
+    dest: "{{ memory_host_secrets }}/database.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart memory
+
+- name: Honcho's environment
+  ansible.builtin.template:
+    src: honcho.env.j2
+    dest: "{{ memory_host_secrets }}/honcho.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart memory
+
+- name: Images the VM holds
+  ansible.builtin.command: docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}
+  loop: ["{{ memory_host_image }}", "{{ memory_host_database_image }}", "{{ memory_host_embed_image }}"]
+  register: _memory_images
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pull a pinned image the VM lacks (by digest)
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ item.item }}"]
+  loop: "{{ _memory_images.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0
+  changed_when: true
+
+- name: The Compose project
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ memory_host_dir }}/compose.yaml"
+    mode: "0644"
+  notify: Restart memory
+
+- name: The units that start it and dump it
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop: [memory.service, memory-dump.service, memory-dump.timer]
+  notify: Restart memory
+
+- name: Restart a changed project now
+  ansible.builtin.meta: flush_handlers
+
+- name: The project starts at boot and runs
+  ansible.builtin.systemd_service:
+    name: memory.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Embedding models the project holds
+  ansible.builtin.command: docker exec memory-embed ollama list
+  register: _memory_models
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  retries: 6
+  delay: 5
+  until: _memory_models.rc == 0
+
+- name: Pull the embedding model
+  ansible.builtin.command:
+    argv: [docker, exec, memory-embed, ollama, pull, "{{ honcho_embedding_model }}"]
+  when: not ansible_check_mode and _held | length == 0
+  changed_when: true
+  vars:
+    _held: "{{ (_memory_models.stdout_lines | default([]))[1:] | map('split') | selectattr('0', 'equalto', honcho_embedding_model) | list }}"
+
+- name: The embedding model the project holds now
+  ansible.builtin.command: docker exec memory-embed ollama list
+  register: _memory_held
+  changed_when: false
+  when: not ansible_check_mode
+
+# Before the failure below: Honcho must not go on embedding with a model that is not the pin.
+- name: An embedding model that is not the pinned digest is removed
+  ansible.builtin.command:
+    argv: [docker, exec, memory-embed, ollama, rm, "{{ honcho_embedding_model }}"]
+  vars:
+    _held: "{{ _memory_held.stdout_lines[1:] | map('split') | selectattr('0', 'equalto', honcho_embedding_model) | list }}"
+  when: not ansible_check_mode and _held | length == 1 and not honcho_embedding_model_sha256.startswith(_held[0][1])
+  changed_when: true
+
+# ollama list prints a model's ID: the first 12 hex digits of the digest its registry manifest has.
+- name: The embedding model is the pinned digest (pins.yml)
+  ansible.builtin.assert:
+    that: _held | length == 1 and _held[0][1] | length == 12 and honcho_embedding_model_sha256.startswith(_held[0][1])
+    fail_msg: >-
+      {{ honcho_embedding_model }} is {{ (_held | first | default(['', 'not held']))[1] }} on {{ inventory_hostname }};
+      pins.yml pins {{ honcho_embedding_model_sha256 }}. Upstream moved the tag: vectors of two models must not mix.
+    quiet: true
+  vars:
+    _held: "{{ _memory_held.stdout_lines[1:] | map('split') | selectattr('0', 'equalto', honcho_embedding_model) | list }}"
+  when: not ansible_check_mode
+
+- name: The nightly dump is scheduled
+  ansible.builtin.systemd_service:
+    name: memory-dump.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Dumps the VM holds
+  ansible.builtin.find:
+    paths: "{{ memory_host_dumps }}"
+    patterns: "honcho-*.dump"
+  register: _memory_dumps
+
+- name: A first dump, so the probe has one to judge
+  ansible.builtin.systemd_service:
+    name: memory-dump.service
+    state: started
+  when: not ansible_check_mode and _memory_dumps.matched | default(0) == 0
+
+- name: Verify
+  ansible.builtin.import_tasks: verify.yml
