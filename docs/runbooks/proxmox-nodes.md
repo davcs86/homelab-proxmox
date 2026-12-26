@@ -49,6 +49,8 @@ for its **proxmox-host** caller, and so on).
 - **A mistyped `site` or `environment` ends proxmox-plan and a guest play's run (`home-play.yml`) in their first job**, which
   has no environment and no secret: GitHub creates the environment a job names when that job starts, so the job that
   names it starts only for a site the instance has.
+- **A run from a ref `allowed_refs` does not admit ends in the first job** of every workflow here that reads a
+  secret; the default admits `refs/heads/main` only (`README.md`, "Calling a workflow").
 
 ## A new node
 

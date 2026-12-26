@@ -38,6 +38,10 @@ on:
         description: Empty (the database group) or the inventory host; required with proxmox-<site>
         type: string
         default: ""
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
       mode: ${{ inputs.mode }}
       checkout: ${{ inputs.checkout }}
       host: ${{ inputs.host }}
+      allowed_refs: ${{ inputs.allowed_refs }}
       playbook: db
       address_variable: db_tailnet_address
       host_group: database

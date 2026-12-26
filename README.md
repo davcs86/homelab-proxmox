@@ -65,6 +65,13 @@ them), whichever caller started it, and a `proxmox-<site>` run's in `proxmox-<si
 GitHub keeps one waiting run per group, so a third replaces the second. A caller's own workflow-level `concurrency` group
 must never be one of these names: the same group on a caller and on the job it calls never starts.
 
+Every workflow here that reads a secret (all but `home-check.yml` and `home-guest-facts.yml`) takes `allowed_refs`,
+default `refs/heads/main`: shell glob patterns separated by spaces, one of which the caller's `github.ref` must match
+(`refs/heads/main refs/heads/release/?*`). The check is the first step of the workflow's first job, which has no
+environment and no secret and which every other job needs: a run from any other ref, an empty ref or an empty list
+ends there. Only whitespace separates patterns. It stops a mistaken dispatch; a branch that edits its caller's pin or
+this input is not stopped by it.
+
 A site's own jobs take `site` and run in its environment `proxmox-<site>` (it scopes `NODE_SSH_KEY` and
 `SOPS_AGE_SSH_PRIVATE_KEY`; its approval is not relied on), joined to the tailnet as `tag:ci-<site>`:
 `home-proxmox-plan.yml` (what an apply would do), `home-proxmox-apply.yml` (two runs: without `plan_sha256`, retire and a

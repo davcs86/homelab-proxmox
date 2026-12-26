@@ -26,6 +26,10 @@ on:
         description: The caller's tree at the commit that called (sha) or at the newest main (main)
         type: string
         default: sha
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
 
 permissions:
   contents: read
@@ -41,6 +45,17 @@ jobs:
     env:
       PLATFORM_INSTANCE_DIR: ${{ inputs.instance_path }}
     steps:
+      - name: The caller's ref is one allowed_refs admits
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        run: |
+          set -f; IFS=$' \t\n'
+          [ -n "$REF" ] || { echo "::error::the caller's ref is empty; nothing ran."; exit 1; }
+          for pattern in $ALLOWED_REFS; do
+            case "$REF" in $pattern) exit 0 ;; esac
+          done
+          echo "::error::the caller's ref '$REF' matches no pattern of allowed_refs ('$ALLOWED_REFS'); nothing ran."; exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.checkout == 'main' && 'main' || inputs.checkout == 'sha' && github.sha || 'checkout-is-not-sha-or-main' }}

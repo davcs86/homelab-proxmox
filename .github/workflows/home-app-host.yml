@@ -38,6 +38,10 @@ on:
         description: App VM (inventory host in group apps)
         type: string
         required: true
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
       mode: ${{ inputs.mode }}
       checkout: ${{ inputs.checkout }}
       host: ${{ inputs.host }}
+      allowed_refs: ${{ inputs.allowed_refs }}
       playbook: app
       address_variable: app_tailnet_address
     secrets: inherit

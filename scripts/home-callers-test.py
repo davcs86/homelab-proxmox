@@ -54,7 +54,11 @@ CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
 DRIFT_WF = "platform-drift.yml"
 HOST_GROUP = "home-host/"  # a production host's concurrency group, before the host's name
-FIRST_JOBS = ("confirm", "inputs")  # no environment, no secret: what the job after them needs
+FIRST_JOBS = ("confirm", "inputs", "ref")  # no environment, no secret: what the job after them needs
+# The caller's ref against allowed_refs: the first step of the first job of every workflow that reads a secret.
+REF_STEP, REF_INPUT = "The caller's ref is one allowed_refs admits", {"type": "string", "default": "refs/heads/main"}
+REF_GUARDED = {"home-play.yml": "inputs", "home-backup-host.yml": "ref", "home-bump-proxmox.yml": "ref", "home-proxmox-apply.yml": "ref",
+               "home-proxmox-host.yml": "confirm", "home-proxmox-plan.yml": "inputs", "home-proxmox-upgrade.yml": "confirm"}
 SETUP = "./platform/.github/actions/setup"  # the platform's controller setup; its `requirements` input defaults to deploy
 def checkout_pin():
     """The one commit every checkout in this repository's workflows is pinned to; a bump moves them together."""
@@ -329,7 +333,8 @@ class Trees(unittest.TestCase):
             return {k: {x: y for x, y in v.items() if x != "description"} for k, v in inputs.items()}
 
         own = {k: v for k, v in workflow(PLAY_WF)[True]["workflow_call"]["inputs"].items() if k not in PLAY_INPUTS}
-        self.assertEqual(list(own), ["instance_path", "environment", "site", "platform_repository", "platform_ref", "mode", "checkout", "host"])
+        self.assertEqual(list(own), ["instance_path", "environment", "site", "platform_repository", "platform_ref", "mode", "checkout", "host",
+                                     "allowed_refs"])
         for name, play in PLAYS.items():
             doc = workflow(name)
             with self.subTest(name=name):
@@ -541,7 +546,7 @@ class Upgrade(unittest.TestCase):
                          {"instance_path": ("string", False, "."), "site": ("string", True, None),
                           "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
                           "confirm": ("string", True, None), "kernel": ("string", False, ""),
-                          "checkout": ("string", False, "sha")})
+                          "checkout": ("string", False, "sha"), "allowed_refs": ("string", False, "refs/heads/main")})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", self.doc)
 
@@ -656,6 +661,7 @@ class Confirm(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(list(doc["jobs"]), ["confirm", main])
                 self.assertEqual(doc["jobs"][main]["needs"], "confirm")
+                self.assertNotIn("if", doc["jobs"][main], "a failed confirm job must skip it")
                 confirm = doc["jobs"]["confirm"]
                 text = yaml.safe_dump(confirm)
                 for word in ("environment", "secrets.", "uses", "concurrency"):
@@ -663,7 +669,8 @@ class Confirm(unittest.TestCase):
                 given = doc[True]["workflow_call"]["inputs"]["confirm"]
                 self.assertEqual((given["type"], given.get("required", False), given.get("default")),
                                  ("string", False, "") if name == PROXMOX else ("string", True, None))
-                (s,) = confirm["steps"]
+                ref, s = confirm["steps"]
+                self.assertEqual(ref["name"], REF_STEP)
                 self.assertNotIn("${{", s["run"])
                 for mode, site, confirm_, rc in runs_:
                     with self.subTest(mode=mode, site=site, confirm=confirm_):
@@ -773,7 +780,7 @@ class PlanApply(unittest.TestCase):
 
     def test_inputs_and_outputs(self):
         common = {"instance_path": ("string", "."), "site": ("string", None), "platform_repository": ("string", None),
-                  "platform_ref": ("string", None), "checkout": ("string", "sha")}
+                  "platform_ref": ("string", None), "checkout": ("string", "sha"), "allowed_refs": ("string", "refs/heads/main")}
         extra = {APPLY_WF: {"target_guest": ("string", ""), "first_contact": ("boolean", False), "plan_sha256": ("string", "")}, PLAN_WF: {}}
         for name in (PLAN_WF, APPLY_WF):
             doc = workflow(name)
@@ -792,7 +799,7 @@ class PlanApply(unittest.TestCase):
     def test_apply_without_a_hash_never_applies(self):
         """A run without plan_sha256 retires and plans; its plan job admits the plan it gated and names the hash to type."""
         jobs = workflow(APPLY_WF)["jobs"]
-        self.assertEqual(list(jobs), ["retire", "plan", "apply"])
+        self.assertEqual(list(jobs), ["ref", "retire", "plan", "apply"])
         self.assertEqual(list(workflow(PLAN_WF)["jobs"]), ["inputs", "plan"])
         self.assertEqual(jobs["apply"]["if"], "inputs.plan_sha256 != ''")
         for j in ("retire", "plan"):
@@ -812,10 +819,11 @@ class PlanApply(unittest.TestCase):
     def test_apply_with_a_hash_skips_retire_and_plan(self):
         jobs = workflow(APPLY_WF)["jobs"]
         self.assertEqual(jobs["retire"]["if"], "inputs.target_guest == '' && inputs.plan_sha256 == ''")
-        self.assertEqual(jobs["plan"]["needs"], "retire")
-        self.assertEqual(jobs["plan"]["if"], "${{ !cancelled() && inputs.plan_sha256 == '' && (needs.retire.result == 'success' || "
-                                             "needs.retire.result == 'skipped') }}")
-        self.assertNotIn("needs", jobs["apply"])
+        self.assertEqual(jobs["retire"]["needs"], "ref")
+        self.assertEqual(jobs["plan"]["needs"], ["ref", "retire"])  # !cancelled() would run it after a refused ref
+        self.assertEqual(jobs["plan"]["if"], "${{ !cancelled() && needs.ref.result == 'success' && inputs.plan_sha256 == '' && "
+                                             "(needs.retire.result == 'success' || needs.retire.result == 'skipped') }}")
+        self.assertEqual(jobs["apply"]["needs"], "ref")
         self.assertNotIn("needs.", yaml.safe_dump(jobs["apply"]), "the apply run reads nothing of a plan job")
         self.assertNotIn("outputs", jobs["plan"])
         steps = jobs["apply"]["steps"]
@@ -1469,7 +1477,8 @@ class FirstJob(unittest.TestCase):
                 self.assertEqual(set(first), {"runs-on", "timeout-minutes", "defaults", "env", "steps"})
                 self.assertNotIn("secrets.", yaml.safe_dump(first))
                 self.assertEqual(first["env"]["PLATFORM_INSTANCE_DIR"], "${{ inputs.instance_path }}")  # from the workspace
-                checkout, check = first["steps"]
+                ref, checkout, check = first["steps"]
+                self.assertEqual(ref["name"], REF_STEP)
                 self.assertEqual((checkout["uses"], checkout["with"]), (CHECKOUT, TREES[0]))
                 same = next(s for s in jobs[main]["steps"] if s.get("name") == title)
                 self.assertEqual(check, same, "the main job checks again what it checked out itself")
@@ -1490,6 +1499,115 @@ class FirstJob(unittest.TestCase):
                         {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst", **play_env(PLAYS["home-guest.yml"])}))
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                     self.assertEqual("nothing ran" in r.stdout, rc != 0)
+
+
+class AllowedRefs(unittest.TestCase):
+    """GitHub enforces no environment's branch rule on a private repository of a free plan: a workflow that reads a
+    secret refuses the caller's ref itself, in a job with no environment and no secret that every other job needs."""
+
+    MAIN = "refs/heads/main"
+    # The instance's own guard refused these when it allowed main only, and these when it also allowed two prefixes.
+    REFUSED = ("refs/heads/feature/x", "refs/heads/mainx", "refs/heads/main/x", "refs/tags/v1.0.0", "refs/pull/1/merge", "refs/heads/prepare",
+               "refs/heads/prepare/", "refs/heads/cutover", "refs/heads/bump/x", "refs/heads/Main", "refs/heads/main ",
+               " refs/heads/main", "refs/heads/main\nrefs/heads/x", "xrefs/heads/main", "main", "refs/heads/", "",
+               "refs/heads/secrets")  # last: the secret scan reads that word followed by a string as a key
+    PREFIXES = "refs/heads/main refs/heads/prepare/?* refs/heads/cutover/?*"
+    LISTS = (  # (allowed_refs, the refs it admits, the refs it refuses)
+        (PREFIXES, (MAIN, "refs/heads/prepare/a", "refs/heads/cutover/a-b/c"), REFUSED),
+        (f"  refs/heads/release \t\n {MAIN}\n", (MAIN, "refs/heads/release"), REFUSED),
+        ("refs/tags/v[0-9]*", ("refs/tags/v1.0.0", "refs/tags/v0"), (MAIN, "refs/tags/x1", "refs/tags/", "")),
+        # only whitespace separates patterns: `|`, `,` and quotes are a pattern's own characters
+        (f"{MAIN}|refs/heads/x", (f"{MAIN}|refs/heads/x",), (MAIN, "refs/heads/x")),
+        (f"{MAIN},refs/heads/x", (f"{MAIN},refs/heads/x",), (MAIN, "refs/heads/x")),
+        (f"'{MAIN}'", (f"'{MAIN}'",), (MAIN,)),
+        (f'"{MAIN}"', (f'"{MAIN}"',), (MAIN,)),
+        ("$REF", ("$REF",), (MAIN,)),
+        ("$(echo refs/heads/main)", ("$(echo", "refs/heads/main)"), (MAIN,)),  # two patterns, and nothing is run
+        ("*", (MAIN, "refs/pull/1/merge"), ("",)),  # an empty ref is refused whatever the list
+        ("", (), (MAIN, "", "*")),
+        (" \t\n", (), (MAIN, "")),
+    )
+
+    def guard(self, name):
+        return workflow(name)["jobs"][REF_GUARDED[name]]["steps"][0]
+
+    def run_guard(self, name, ref, allowed, cwd):
+        return subprocess.run(argv(name, self.guard(name), REF_GUARDED[name]), cwd=cwd, capture_output=True, text=True, check=False,
+                              env=child_env({"REF": ref, "ALLOWED_REFS": allowed}))
+
+    def test_every_workflow_that_reads_a_secret_takes_allowed_refs_and_no_other_does(self):
+        reads = [f.name for f in sorted(WF.glob("home-*.yml")) if "secrets." in f.read_text()]
+        self.assertEqual(reads, sorted(REF_GUARDED))
+        for f in sorted(WF.glob("home-*.yml")):
+            doc = workflow(f.name)
+            given = doc[True]["workflow_call"]["inputs"].get("allowed_refs")
+            with self.subTest(name=f.name):
+                if f.name in PLAYS:  # it reads none itself: home-play.yml, which it calls with what it was given, does
+                    self.assertEqual(doc["jobs"]["run"]["with"]["allowed_refs"], "${{ inputs.allowed_refs }}")
+                elif f.name not in REF_GUARDED:
+                    self.assertIsNone(given)
+                    self.assertNotIn("allowed_refs", f.read_text())
+                    continue
+                self.assertEqual({k: v for k, v in given.items() if k != "description"}, REF_INPUT)
+
+    def test_the_check_is_the_first_step_of_a_job_with_no_environment_and_no_secret_that_every_other_job_needs(self):
+        for name, first in REF_GUARDED.items():
+            jobs = workflow(name)["jobs"]
+            with self.subTest(name=name):
+                self.assertEqual(list(jobs)[0], first)
+                head = jobs[first]
+                self.assertFalse({"needs", "if", "environment", "concurrency", "uses", "continue-on-error"} & set(head))
+                self.assertNotIn("secrets.", yaml.safe_dump(head))
+                self.assertEqual(head["defaults"], {"run": {"shell": "bash"}})
+                if first == "ref":
+                    self.assertEqual(head, {"runs-on": "ubuntu-24.04", "timeout-minutes": 5, "permissions": {}, "defaults": head["defaults"],
+                                            "steps": [self.guard(name)]})
+                self.assertEqual(self.guard(name), self.guard(PLAY_WF), "one check, the same in every workflow")
+                self.assertEqual(yaml.safe_dump(jobs).count("inputs.allowed_refs"), 1)
+                for k, j in jobs.items():
+                    if k == first:
+                        continue
+                    needs = [j["needs"]] if isinstance(j.get("needs"), str) else j.get("needs", [])
+                    self.assertIn(first, needs, f"{k} would start beside the check")
+                    if re.search(r"always\(\)|cancelled\(\)|failure\(\)", str(j.get("if", ""))):  # it runs after a need that failed
+                        self.assertIn(f"needs.{first}.result == 'success' &&", j["if"], k)
+                        self.assertNotIn("||", j["if"].split(f"needs.{first}.result == 'success' &&")[0])
+        s = self.guard(PLAY_WF)
+        self.assertEqual({k: v for k, v in s.items() if k != "run"},
+                         {"name": REF_STEP, "env": {"REF": "${{ github.ref }}", "ALLOWED_REFS": "${{ inputs.allowed_refs }}"}})
+        self.assertNotIn("${{", s["run"])
+
+    def test_the_default_admits_main_only_and_a_refusal_names_the_ref(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in REF_GUARDED:
+                r = self.run_guard(name, self.MAIN, REF_INPUT["default"], d)
+                self.assertEqual((r.returncode, r.stdout + r.stderr), (0, ""), name)
+                for ref in self.REFUSED:
+                    with self.subTest(name=name, ref=ref):
+                        r = self.run_guard(name, ref, REF_INPUT["default"], d)
+                        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                        self.assertTrue(r.stdout.startswith("::error::") and r.stdout.endswith("nothing ran.\n"), r.stdout)
+                        self.assertIn(f"'{ref}'" if ref else "is empty", r.stdout)
+
+    def test_a_list_admits_what_one_of_its_patterns_matches_and_an_empty_ref_or_list_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in REF_GUARDED:
+                for allowed, admitted, refused in self.LISTS:
+                    for ref, rc in [(x, 0) for x in admitted] + [(x, 1) for x in refused]:
+                        with self.subTest(name=name, allowed=allowed, ref=ref):
+                            r = self.run_guard(name, ref, allowed, d)
+                            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                            self.assertEqual("nothing ran" in r.stdout, rc != 0)
+
+    def test_a_pattern_is_matched_against_the_ref_and_never_against_the_runners_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "refs/heads").mkdir(parents=True)
+            Path(d, "refs/heads/other").write_text("")
+            for name in REF_GUARDED:
+                with self.subTest(name=name):
+                    self.assertEqual(self.run_guard(name, self.MAIN, "refs/heads/*", d).returncode, 0)
+                    self.assertEqual(self.run_guard(name, "refs/heads/other", "refs/heads/m*", d).returncode, 1)
+                    self.assertEqual(self.run_guard(name, "refs/tags/v1", "refs/heads/*", d).returncode, 1)
 
 
 class HostGuards(unittest.TestCase):

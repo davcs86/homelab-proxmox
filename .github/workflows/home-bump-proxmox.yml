@@ -22,12 +22,38 @@ on:
         description: The platform commit the caller's platform workflows pin (full SHA)
         type: string
         required: true
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
 
 permissions:
   contents: read
 
 jobs:
+  # No environment and no secret: a run from a ref allowed_refs does not admit ends here, before a job that has either starts.
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The caller's ref is one allowed_refs admits
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        run: |
+          set -f; IFS=$' \t\n'
+          [ -n "$REF" ] || { echo "::error::the caller's ref is empty; nothing ran."; exit 1; }
+          for pattern in $ALLOWED_REFS; do
+            case "$REF" in $pattern) exit 0 ;; esac
+          done
+          echo "::error::the caller's ref '$REF' matches no pattern of allowed_refs ('$ALLOWED_REFS'); nothing ran."; exit 1
+
   bump:
+    needs: ref
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
