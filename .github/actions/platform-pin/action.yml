@@ -1,0 +1,22 @@
+---
+name: platform-pin
+description: Fails unless the platform is named by a repository (owner/name) and a full commit SHA
+inputs:
+  repository:
+    description: The workflow's platform_repository input
+    required: true
+  ref:
+    description: The workflow's platform_ref input
+    required: true
+# Used from home/ after this repository's checkout and before the platform's: nothing else may reach that checkout.
+runs:
+  using: composite
+  steps:
+    - name: The platform is named by repository and full commit SHA
+      shell: bash
+      env:
+        REPO: ${{ inputs.repository }}
+        REF: ${{ inputs.ref }}
+      run: |
+        [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
+        [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }

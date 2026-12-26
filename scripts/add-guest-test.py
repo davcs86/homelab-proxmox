@@ -615,9 +615,10 @@ class NodeEnvironment(unittest.TestCase):
         site_key = yaml.safe_load((EXAMPLE / "nodes/example.yml").read_text())["ssh_public_key"]
         for name, play in GUEST_WORKFLOWS.items():
             creds = step_named(name, "Credentials")
-            self.assertEqual(creds["env"]["SSH_KEY"],
-                             "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}")
-            self.assertNotIn("DEPLOY_SSH_KEY", creds["run"])
+            self.assertEqual((creds["uses"], creds["with"]["ssh_key"]), (
+                "./home/.github/actions/credentials",
+                "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}"))
+            self.assertNotIn("run", creds)
             peer_step = step_named(name, "guest-facts.py --peer")
             join, play_step = step_named(name, "Join the tailnet"), step_named(name, "ansible-playbook")
             self.assertEqual(join["env"], {"PEER": "${{ steps.peer.outputs.name }}"})
