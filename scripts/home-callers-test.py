@@ -23,10 +23,29 @@ from child_env import caller_path, child_env, isolate  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 WF = ROOT / ".github/workflows"
-HOME = {"home-db-host.yml": ("db", "db_tailnet_address"), "home-app-host.yml": ("app", "app_tailnet_address"),
-        "home-guest.yml": ("guest", "ansible_host"), "home-llm-host.yml": ("llm", "ansible_host"),
-        "home-agent-host.yml": ("agent", "ansible_host"), "home-backup-host.yml": ("backup", "ansible_host"),
-        "home-print-host.yml": ("print", "ansible_host"), "home-memory-host.yml": ("memory", "ansible_host")}
+PLAY_WF, BACKUP_WF = "home-play.yml", "home-backup-host.yml"
+HOME = (PLAY_WF, BACKUP_WF)  # the workflows whose job reaches a guest
+# {a play's workflow, kept under the name its callers use: what it passes home-play.yml besides its own inputs}
+PLAYS = {"home-db-host.yml": {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45},
+         "home-app-host.yml": {"playbook": "app", "address_variable": "app_tailnet_address"}, "home-guest.yml": {"playbook": "guest"},
+         "home-llm-host.yml": {"playbook": "llm"}, "home-agent-host.yml": {"playbook": "agent"},
+         "home-print-host.yml": {"playbook": "print"}, "home-memory-host.yml": {"playbook": "memory"}}
+PLAY_INPUTS = {"playbook": ("string", True, None), "address_variable": ("string", False, "ansible_host"),
+               "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30)}
+
+
+def play_env(play):
+    """What home-play.yml's jobs read of the inputs a play's workflow passes it."""
+    given = {k: default for k, (_, _, default) in PLAY_INPUTS.items()} | play
+    return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"]}
+
+
+def guest_runs():
+    """(label, workflow, playbook, address variable, the job's own environment) of every play a guest workflow runs."""
+    return [(name, PLAY_WF, play["playbook"], play_env(play)["ADDRESS"], play_env(play)) for name, play in PLAYS.items()] + [
+        (BACKUP_WF, BACKUP_WF, "backup", "ansible_host", {})]
+
+
 PROXMOX = "home-proxmox-host.yml"
 PLAN_WF, APPLY_WF = "home-proxmox-plan.yml", "home-proxmox-apply.yml"
 UPGRADE = "home-proxmox-upgrade.yml"
@@ -255,7 +274,7 @@ class Fingerprint(unittest.TestCase):
 
 class Trees(unittest.TestCase):
     def test_there_are_three_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, *PLAYS, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
         for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -270,6 +289,30 @@ class Trees(unittest.TestCase):
                 self.assertEqual(doc["permissions"], {"contents": "read"})
                 self.assertNotIn("concurrency", doc)  # the caller's
 
+    def test_a_plays_workflow_takes_what_it_took_and_calls_home_play_with_its_play(self):
+        """A caller of a play's own workflow keeps working: the inputs it had, handed on with the play's four, the
+        secrets inherited, and nothing else in the file."""
+        def plain(inputs):
+            return {k: {x: y for x, y in v.items() if x != "description"} for k, v in inputs.items()}
+
+        own = {k: v for k, v in workflow(PLAY_WF)[True]["workflow_call"]["inputs"].items() if k not in PLAY_INPUTS}
+        self.assertEqual(list(own), ["instance_path", "environment", "site", "platform_repository", "platform_ref", "mode", "checkout", "host"])
+        for name, play in PLAYS.items():
+            doc = workflow(name)
+            with self.subTest(name=name):
+                self.assertEqual(set(doc), {"name", True, "permissions", "jobs"})
+                self.assertEqual(doc[True], {"workflow_call": {"inputs": doc[True]["workflow_call"]["inputs"]}})
+                want = plain(own) | ({} if "host_group" in play else {"host": {"type": "string", "required": True}})
+                self.assertEqual(plain(doc[True]["workflow_call"]["inputs"]), want)
+                self.assertEqual(doc["permissions"], {"contents": "read"})
+                self.assertEqual(doc["jobs"], {"run": {"uses": f"./.github/workflows/{PLAY_WF}", "secrets": "inherit",
+                                                       "with": {k: f"${{{{ inputs.{k} }}}}" for k in own} | play}})
+                self.assertLessEqual(set(play), set(PLAY_INPUTS))
+                self.assertTrue((ROOT / f"playbooks/{play['playbook']}.yml").is_file())
+        self.assertEqual(len({play["playbook"] for play in PLAYS.values()}), len(PLAYS))
+        admitted = re.findall(r'case "\$PLAY" in ([a-z|]+)\) ;;', step(PLAY_WF, HOME_INPUTS)["run"])
+        self.assertEqual(admitted, ["|".join(sorted(play["playbook"] for play in PLAYS.values()))])
+
     def test_three_trees_and_the_platform_first_on_the_roles_path(self):
         for name in [*HOME, PROXMOX]:
             j = job(name)
@@ -283,7 +326,7 @@ class Trees(unittest.TestCase):
                 self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
                 self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
                 if name in HOME:  # a proxmox-<site> run queues with the site's jobs; a production run with its host's
-                    host = "inputs.host || 'database'" if name == "home-db-host.yml" else "inputs.host"  # db-host's may be empty
+                    host = "inputs.host || inputs.host_group" if name == PLAY_WF else "inputs.host"  # a group's play may have no host
                     self.assertEqual(j["concurrency"], {"group": "${{ inputs.environment == 'production' && format('" + HOST_GROUP +
                                                         "{0}', " + host + ") || inputs.environment }}", "cancel-in-progress": False})
                 local = [s["uses"] for s in j["steps"] if str(s.get("uses", "")).startswith("./")]
@@ -301,27 +344,40 @@ class Trees(unittest.TestCase):
         """One group at a caller's workflow level and on the job it calls deadlocks the run. A caller's group is its file's
         name, with a host's after it: neither holds a `/`, so no caller's group is a host's group here."""
         self.assertIn("/", HOST_GROUP)
+        for name in (*HOME, *PLAYS):
+            self.assertNotRegex(name.removesuffix(".yml"), r"[^a-z-]")
+            self.assertEqual((WF / name).read_text().count("concurrency:"), int(name in HOME))
         for name in HOME:
             with self.subTest(name=name):
-                self.assertNotRegex(name.removesuffix(".yml"), r"[^a-z-]")
                 s = step(name, BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS)
                 environment, site = ("proxmox-example", "example") if name == BACKUP_WF else ("production", "")
-                for host, rc in (("db", 0), ("home-host/db", 1), ("a/b", 1), ("/", 1)):
+                # The group's name comes from host, or in home-play.yml from host_group when there is none.
+                cases = [(host, "", rc) for host, rc in (("db", 0), ("home-host/db", 1), ("a/b", 1), ("/", 1))]
+                if name == PLAY_WF:
+                    cases += [("", "database", 0), ("", "home-host/database", 1), ("", "a/b", 1), ("", "/", 1), ("db", "a/b", 1)]
+                for host, group, rc in cases:
                     with tempfile.TemporaryDirectory() as d:
                         Path(d, "inst/nodes").mkdir(parents=True)
                         Path(d, "inst/nodes/example.yml").write_text("site: example\n")
                         r = subprocess.run(argv(name, s), cwd=d, capture_output=True, text=True, check=False, env=child_env(
-                            {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}))
-                    self.assertEqual(r.returncode, rc, host + r.stdout + r.stderr)
-                self.assertEqual((WF / name).read_text().count("concurrency:"), 1)
+                            {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst")),
+                             **play_env({"playbook": "db", "host_group": group})}))
+                    self.assertEqual(r.returncode, rc, host + group + r.stdout + r.stderr)
 
     def test_the_play_is_the_home_trees(self):
-        for name, (play, address) in HOME.items():
+        for name, play, address in ((PLAY_WF, '"../home/playbooks/$PLAY.yml"', "$ADDRESS"), (BACKUP_WF, "../home/playbooks/backup.yml", "ansible_host")):
             with self.subTest(name=name):
-                self.assertIn(f"play=../home/playbooks/{play}.yml ", play_step(name)["run"])
+                self.assertIn(f"play={play} ", play_step(name)["run"])
                 self.assertIn("play=../home/playbooks/guest-update.yml", play_step(name)["run"])
                 self.assertIn('ansible-playbook "$play" ', play_step(name)["run"])
                 self.assertIn(f"-e \"{address}=", play_step(name)["run"])
+        # The play, its address variable and its group reach home-play.yml's scripts through the job's environment only.
+        for j in workflow(PLAY_WF)["jobs"].values():
+            self.assertEqual({k: j["env"][k] for k in ("PLAY", "ADDRESS", "GROUP")}, {
+                "PLAY": "${{ inputs.playbook }}", "ADDRESS": "${{ inputs.address_variable }}", "GROUP": "${{ inputs.host_group }}"})
+            for s in j["steps"]:
+                self.assertNotIn("${{", s.get("run", ""))
+        self.assertEqual(play_step(PLAY_WF)["env"], {"MODE": "${{ inputs.mode }}", "PEER_IP": "${{ steps.ts.outputs.peer_ip }}"})
         for play in ("db", "app", "guest", "guest-update"):
             with self.subTest(play=play):
                 first = yaml.safe_load((ROOT / f"playbooks/{play}.yml").read_text())[0]
@@ -356,17 +412,17 @@ class Mode(unittest.TestCase):
 
     def test_check_runs_the_play_with_check_and_converge_without(self):
         """A stand-in ansible-playbook records its arguments; --diff never: it would print the rendered secrets."""
-        for name, (play, address) in HOME.items():
+        for label, name, play, address, own in guest_runs():
             s = play_step(name)
             for mode, flagged in (("check", True), ("converge", False)):
-                with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as d:
+                with self.subTest(name=label, mode=mode), tempfile.TemporaryDirectory() as d:
                     bin_dir = Path(d, "bin")
                     bin_dir.mkdir()
                     fake = bin_dir / "ansible-playbook"
                     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
                     fake.chmod(0o755)
-                    env = {**{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}, "MODE": mode, "HOST": "vm-1",
-                           "ENVIRONMENT": "production",
+                    env = {**{k: "100.64.0.9" for k in ("PEER_IP", "GUEST_IP")}, "MODE": mode, "HOST": "vm-1",
+                           "ENVIRONMENT": "production", **own,
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}"}
                     r = self.run_script(name, s, env, d)
                     self.assertEqual(r.returncode, 0, r.stderr)
@@ -1000,7 +1056,7 @@ class HostKeys(unittest.TestCase):
 
 
 class HomeJobs(unittest.TestCase):
-    """home-db-host.yml, home-app-host.yml, home-guest.yml: production (deploy key, tag:ci) or a node's environment."""
+    """home-play.yml and home-backup-host.yml: production (deploy key, tag:ci) or a node's environment."""
 
     def test_inputs_and_secrets(self):
         for name in HOME:
@@ -1008,7 +1064,7 @@ class HomeJobs(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotIn("secrets", call)
                 self.assertEqual((call["inputs"]["environment"]["default"], call["inputs"]["site"]["default"]), ("production", ""))
-                self.assertEqual(call["inputs"]["host"].get("required", False), name != "home-db-host.yml")
+                self.assertEqual(call["inputs"]["host"].get("required", False), name == BACKUP_WF)  # a play's workflow says for its own
                 self.assertEqual(workflow(name)["permissions"], {"contents": "read"})
                 text = yaml.safe_dump(job(name)["steps"])
                 self.assertEqual(sorted(set(re.findall(r"secrets\.(\w+)", text))),
@@ -1016,6 +1072,8 @@ class HomeJobs(unittest.TestCase):
                 self.assertNotIn("GITHUB_TOKEN", text)
                 self.assertIn("SSH_KEY: ${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}",
                               (WF / name).read_text())
+        given = workflow(PLAY_WF)[True]["workflow_call"]["inputs"]
+        self.assertEqual({k: (given[k]["type"], given[k].get("required", False), given[k].get("default")) for k in PLAY_INPUTS}, PLAY_INPUTS)
 
     def test_the_inputs_and_the_site_files_are_checked_before_any_secret(self):
         for name in HOME:
@@ -1037,24 +1095,39 @@ class HomeJobs(unittest.TestCase):
                 self.assertEqual(re.findall(r"runner-tailnet\.sh up .*", join["run"]),
                                  ['runner-tailnet.sh up ci "$PEER"',
                                   'runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "$PEER"'])
-            s = steps[titles.index(title)]
-            optional = name == "home-db-host.yml"
+        for label, name, _, _, own in guest_runs():
+            s = step(name, BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS)
+            optional = bool(own.get("GROUP"))  # only a play with a group runs without a host
             cases = (("production", "", "db", 0), ("production", "", "", 0 if optional else 1), ("proxmox-example", "example", "vault", 0),
                      ("proxmox-example", "example", "", 1), ("proxmox-other", "example", "vault", 1), ("proxmox-nosite", "nosite", "x", 1),
                      ("proxmox-", "", "x", 1), ("staging", "", "db", 1), ("production", "", "db;x", 1), ("production", "", "-db", 1))
             for env_, site, host, rc in cases:
                 rc = 1 if name == BACKUP_WF and env_ == "production" else rc  # backup is a secrets: node guest
-                with self.subTest(name=name, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
+                with self.subTest(name=label, env=env_, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
                     r = subprocess.run(argv(name, s), cwd=d,
                                        env=child_env({"ENVIRONMENT": env_, "SITE": site, "HOST": host,
-                                                      "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}),
+                                                      "PLATFORM_INSTANCE_DIR": str(Path(d, "inst")), **own}),
                                        capture_output=True, text=True, check=False)
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
 
+    def test_home_play_runs_only_a_guest_play_with_an_address_variable_the_plays_read_and_a_plain_group(self):
+        """proxmox-host.yml and backup.yml have their own workflows and guards: no input of home-play.yml reaches them."""
+        s = step(PLAY_WF, HOME_INPUTS)
+        good = {"PLAY": "db", "ADDRESS": "db_tailnet_address", "GROUP": "database"}
+        cases = [({}, 0)] + [({"PLAY": x}, 1) for x in ("proxmox-host", "backup", "guest-update", "", "../playbooks/db", "db.yml", "db\nx", "DB")] \
+            + [({"ADDRESS": x}, 1) for x in ("ansible_user", "ansible_ssh_common_args", "", "ansible_host x=y", "ansible_host\nx")] \
+            + [({"GROUP": x}, 1) for x in ("data base", "all:!db", "-x", "database\nx", "Database")] + [({"GROUP": ""}, 0)]
+        for given, rc in cases:
+            with self.subTest(given=given), tempfile.TemporaryDirectory() as d:
+                r = subprocess.run(argv(PLAY_WF, s), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                    {"ENVIRONMENT": "production", "SITE": "", "HOST": "db", "PLATFORM_INSTANCE_DIR": d, **good, **given}))
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertEqual("nothing ran" in r.stdout, rc != 0)
+
     def test_the_header_comment_is_two_lines_at_most(self):
-        for name in (*HOME, FACTS_WF):
+        for name in (*HOME, *PLAYS, FACTS_WF):
             with self.subTest(name=name):
                 lines = (WF / name).read_text().splitlines()
                 at = lines.index(f"name: {name.removesuffix('.yml')}")
@@ -1064,9 +1137,10 @@ class HomeJobs(unittest.TestCase):
 
     def test_no_job_reaches_a_proxmox_host(self):
         # Guests only: nothing here runs on a node as root, so there is no root-access fingerprint to wrap.
+        for name in (*HOME, *PLAYS):
+            self.assertEqual([n for n in ("pct ", "qm ", "pvesh", FINGERPRINT) if n in (WF / name).read_text()], [], name)
         for name in HOME:
             with self.subTest(name=name):
-                self.assertEqual([n for n in ("pct ", "qm ", "pvesh", FINGERPRINT) if n in (WF / name).read_text()], [])
                 self.assertEqual(job(name)["steps"][-1]["if"], "always()")
                 self.assertIn("runner-tailnet.sh down", job(name)["steps"][-1]["run"])
 
@@ -1278,7 +1352,6 @@ class PrintHost(unittest.TestCase):
         self.assertEqual(tasks["No printer discovery daemon"]["ansible.builtin.apt"]["state"], "absent")
 
 
-BACKUP_WF = "home-backup-host.yml"
 HOME_INPUTS = "The inputs: the environment is production, or proxmox-<site> with a plain site and one host"
 BACKUP_INPUTS = "The inputs: the environment is proxmox-<site> with a plain site and one host"
 GUARD_STEP = "Not in the edge's push window"
@@ -1287,11 +1360,11 @@ FAKE_QUIET = '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["QUIET_ARG
 
 
 SUMMARY_MD, RUN_SUMMARY = '"$RUNNER_TEMP/summary.md"', '"$GITHUB_STEP_SUMMARY"'
-FIRST_SITES = {"home-guest.yml": ("run", HOME_INPUTS), PLAN_WF: ("plan", SITE_STEP)}
+FIRST_SITES = {PLAY_WF: ("run", HOME_INPUTS), PLAN_WF: ("plan", SITE_STEP)}
 
 
 class FirstJob(unittest.TestCase):
-    """GitHub creates an environment a job names when that job starts: home-guest and proxmox-plan check the inputs that
+    """GitHub creates an environment a job names when that job starts: home-play and proxmox-plan check the inputs that
     name it in a job with no environment and no secret, which the job that has one needs."""
 
     def test_a_job_with_no_environment_and_no_secret_checks_the_inputs_and_the_main_job_needs_it(self):
@@ -1309,21 +1382,21 @@ class FirstJob(unittest.TestCase):
                 self.assertEqual((checkout["uses"], checkout["with"]), (CHECKOUT, TREES[0]))
                 same = next(s for s in jobs[main]["steps"] if s.get("name") == title)
                 self.assertEqual(check, same, "the main job checks again what it checked out itself")
-                for k in ("ENVIRONMENT", "SITE", "HOST"):
+                for k in ("ENVIRONMENT", "SITE", "HOST", "PLAY", "ADDRESS", "GROUP"):
                     self.assertEqual(first["env"].get(k), jobs[main]["env"].get(k))
 
     def test_a_mistyped_site_or_environment_ends_the_run_in_it(self):
         guest = (("production", "", "db", 0), ("proxmox-example", "example", "vault", 0), ("proxmox-exmaple", "exmaple", "vault", 1),
                  ("proxmox-example", "exmaple", "vault", 1), ("prodution", "", "db", 1), ("proxmox-", "", "vault", 1))
         plan = (("", "example", "", 0), ("", "exmaple", "", 1), ("", "Example", "", 1), ("", "", "", 1), ("", "../example", "", 1))
-        for name, cases in (("home-guest.yml", guest), (PLAN_WF, plan)):
+        for name, cases in ((PLAY_WF, guest), (PLAN_WF, plan)):
             s = workflow(name)["jobs"]["inputs"]["steps"][-1]
             for env_, site, host, rc in cases:
                 with self.subTest(name=name, env=env_, site=site), tempfile.TemporaryDirectory() as d:
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
                     r = subprocess.run(argv(name, s, "inputs"), cwd=d, capture_output=True, text=True, check=False, env=child_env(
-                        {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst"}))
+                        {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst", **play_env(PLAYS["home-guest.yml"])}))
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                     self.assertEqual("nothing ran" in r.stdout, rc != 0)
 
@@ -1766,12 +1839,17 @@ class OwnCI(unittest.TestCase):
                     self.assertNotIn(hidden, out)
 
     def test_every_job_that_runs_steps_has_a_timeout(self):
-        """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
+        """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one.
+        home-play.yml's is its caller's, a number with a default."""
         for f in sorted(WF.glob("*.yml")):
             for name, j in workflow(f.name)["jobs"].items():
                 if "uses" not in j:
                     with self.subTest(workflow=f.name, job=name):
-                        self.assertIsInstance(j.get("timeout-minutes"), int)
+                        if (f.name, name) == (PLAY_WF, "run"):
+                            self.assertEqual(j.get("timeout-minutes"), "${{ inputs.timeout_minutes }}")
+                            self.assertIsInstance(PLAY_INPUTS["timeout_minutes"][2], int)
+                        else:
+                            self.assertIsInstance(j.get("timeout-minutes"), int)
 
 
 # GitHub's answers from FAKE_WORLD, each filtered by the call's --jq with the real jq, as gh does.

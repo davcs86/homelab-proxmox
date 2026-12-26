@@ -46,7 +46,7 @@ for its **proxmox-host** caller, and so on).
   firewall file and NIC flag). Read the summary, fix the cause, and run proxmox-apply's two runs again.
 - **proxmox-host `converge` and proxmox-upgrade** run only with the site's name typed in `confirm`; a first job with no
   environment and no secret checks it. `mode: check` needs none.
-- **A mistyped `site` or `environment` ends proxmox-plan and a guest's run (`home-guest.yml`) in their first job**, which
+- **A mistyped `site` or `environment` ends proxmox-plan and a guest play's run (`home-play.yml`) in their first job**, which
   has no environment and no secret: GitHub creates the environment a job names when that job starts, so the job that
   names it starts only for a site the instance has.
 

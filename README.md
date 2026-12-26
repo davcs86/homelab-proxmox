@@ -30,24 +30,33 @@ with `ANSIBLE_ROLES_PATH=roles:../home/roles` and pass the platform's `playbooks
 ```yaml
 jobs:
   db-host:
-    uses: <github-owner>/homelab-proxmox/.github/workflows/home-db-host.yml@<full commit SHA> # vX.Y.Z
+    uses: <github-owner>/homelab-proxmox/.github/workflows/home-play.yml@<full commit SHA> # vX.Y.Z
     with:
       platform_repository: <github-owner>/homelab-platform
       platform_ref: <the commit your platform callers pin>
       mode: check   # or converge, or update (packages upgraded, pins held, no reboot)
+      playbook: db
+      address_variable: db_tailnet_address
+      host_group: database
+      timeout_minutes: 45
     secrets: inherit
 ```
 
-`home-app-host.yml` and `home-guest.yml` (any guest of group `guests`: users, sshd, pinned Tailscale) take `host` as
-well. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
+`home-play.yml` runs one guest play, `playbooks/<playbook>.yml`: `agent`, `app`, `db`, `guest` (any guest of group
+`guests`: users, sshd, pinned Tailscale), `llm`, `memory` or `print`. Each but `db` takes `host`, and only `playbook`
+besides: `app` adds `address_variable: app_tailnet_address`; `address_variable` is otherwise `ansible_host`, `host_group`
+empty (`host` is required) and `timeout_minutes` 30. Its first job, with no environment and no secret, checks these
+inputs. The workflows named for one play (`home-db-host.yml`, `home-app-host.yml`, `home-guest.yml`, `home-llm-host.yml`,
+`home-agent-host.yml`, `home-memory-host.yml`, `home-print-host.yml`) take the inputs they took and call `home-play.yml`
+with their play's: a caller of one keeps working, and moves to `home-play.yml` before a release removes them. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
 node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `home-guest-facts.yml` (no secret) for what
 it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 
-One run at a time per host: a `production` run's job is in the concurrency group `home-host/<host>` (`home-db-host.yml`
-without `host`: `home-host/database`, which queues with no run that names the database host: pass `host` to queue with
+One run at a time per host: a `production` run's job is in the concurrency group `home-host/<host>` (with `host_group`
+and no `host`, as the database play: `home-host/database`, which queues with no run that names the database host: pass `host` to queue with
 them), whichever caller started it, and a `proxmox-<site>` run's in `proxmox-<site>`.
 GitHub keeps one waiting run per group, so a third replaces the second. A caller's own workflow-level `concurrency` group
 must never be one of these names: the same group on a caller and on the job it calls never starts.
