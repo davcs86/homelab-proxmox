@@ -67,7 +67,8 @@ memory_jwt_secret: …
 ```
 
 The policy: the consumers' tags reach `tag:memory` on 8000, `tag:memory` reaches the LLM guest's tag on 11434, the edge
-reaches it on 45876 (Beszel), and the site's CI tag on 22. Order: **add-guest**, the **guest** play, **memory-host**.
+reaches it on 45876 (Beszel), and the site's CI tag on 22. Order: **add-guest**, the **guest** play, **memory-host**, then
+**proxmox-host** `converge`: until it runs, the node neither pushes the guest's heartbeat nor makes its nightly backup.
 
 `memory_container_memory_mib` (optional) sets a container's memory limit in whole MiB: `memory-database`, `memory-embed`,
 `memory-api`, `memory-deriver` (384, 768, 512, 512 without it; the database's `shared_buffers` is a quarter of its limit).
