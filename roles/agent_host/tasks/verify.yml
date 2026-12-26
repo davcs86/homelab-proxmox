@@ -8,6 +8,19 @@
   delay: 10
   until: _agent_state.stdout | default('') | trim == 'running/healthy'
 
+# Asks Hermes's own policy step, which calls nothing: a plugin that did not load would let the call through.
+- name: Hermes refuses to create a calendar event and still reads the calendar
+  ansible.builtin.command:
+    argv: [docker, exec, -i, -u, "{{ agent_host_uid }}", -e, "HOME={{ agent_host_home }}", -w, /opt/hermes,
+           "{{ agent_host_container }}", /opt/hermes/.venv/bin/python, "-"]
+    stdin: |
+      from hermes_cli.plugins import get_pre_tool_call_block_message as refused
+      for name in ("connectors__googlecalendar__CREATE_EVENT", "mobile_calendar_create"):
+          assert refused(name, {}), name + " is not refused"
+      assert not refused("connectors__googlecalendar__EVENTS_LIST", {}), "reading the calendar is refused"
+  changed_when: false
+  when: not ansible_check_mode
+
 - name: The container publishes no port
   ansible.builtin.command: docker port {{ agent_host_container }}
   register: _agent_ports

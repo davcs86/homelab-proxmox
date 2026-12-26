@@ -135,6 +135,10 @@ its `memory_workspaces`. Hermes calls its API over the tailnet with that workspa
 - **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
   a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in
   a shared channel, never from a DM unasked. The model keeps that rule, nothing enforces it; the file is readable.
+- **No calendar events.** The plugin `files/no-calendar-events` refuses every tool call that would create a calendar
+  event, in Google Calendar or on a paired phone, whoever asks; each converge checks it. Reading, changing and deleting
+  still work. A Google Calendar tool it does not know is refused: read what it does, then add it to `ALLOWED`. Another
+  calendar app's connector is not covered.
 - **Dumps, restore and deleting a person's memory** are the memory guest's (`memory-host.md`).
 
 ## The agent VM
