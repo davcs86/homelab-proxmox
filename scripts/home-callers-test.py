@@ -48,6 +48,7 @@ def checkout_pin():
 CHECKOUT = checkout_pin()
 NOT_RUN_BY_CI = {}  # {a scripts/ or tests/ suite ci.yml does not run: why}
 NOT_DRIFT = "${{ !inputs.platform_sha }}"  # ci.yml called by platform-drift.yml runs at another platform commit
+SHARED_STEP = "The example's files shared with the platform's example equal them at ci_platform_sha"
 # ci.yml's verdict job (the platform's scripts/ci-verdict.sh) says what a run has to run; each job reads one answer.
 RUN, FULL = "needs.verdict.outputs.run == 'true'", "needs.verdict.outputs.full == 'true'"
 OWN_FULL = "${{ needs.verdict.outputs.full == 'true' && !inputs.platform_sha }}"
@@ -1570,13 +1571,13 @@ class OwnCI(unittest.TestCase):
         self.assertEqual(doc[True], {"pull_request": None, "push": {"branches": ["main"]}, "workflow_dispatch": None, "workflow_call": {
             "inputs": {"platform_sha": {"description": "The platform commit to run against (full SHA)", "type": "string", "required": True}}}})
         self.assertEqual(doc["permissions"], {"contents": "read"})
-        self.assertEqual((WF / "ci.yml").read_text().count("inputs."), 8)
+        self.assertEqual((WF / "ci.yml").read_text().count("inputs."), 9)
         conditional = {name: j["if"] for name, j in doc["jobs"].items() if "if" in j}
         self.assertEqual(conditional, {**{name: RUN for name in LIGHT}, **{name: FULL for name in HEAVY}, **{name: OWN_FULL for name in OWN},
                                        "ci-gate": "always()"})
         steps = {(name, s.get("name") or s.get("id") or s["uses"].split("@")[0]): s["if"]
                  for name, j in doc["jobs"].items() for s in j.get("steps", []) if "if" in s}
-        self.assertEqual(steps, {("unit", "ci_platform's tag names ci_platform_sha"): NOT_DRIFT,
+        self.assertEqual(steps, {("unit", "ci_platform's tag names ci_platform_sha"): NOT_DRIFT, ("unit", SHARED_STEP): NOT_DRIFT,
                                  ("ci-gate", "name"): RECORD, ("ci-gate", "actions/upload-artifact"): RECORD})
         callers = [f.name for f in sorted(WF.glob("*.yml")) for j in workflow(f.name)["jobs"].values()
                    if j.get("uses") == "./.github/workflows/ci.yml"]

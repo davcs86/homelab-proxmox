@@ -116,7 +116,8 @@ yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.
 `examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
 `history-scan.sh` on this tree. Its `home-check` job calls `home-check.yml` as a config repository does, on the example,
 whose caller (`examples/instance-home/.github/workflows/ci.yml`) pins the platform at `ci_platform_sha`: move the two
-together. `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the platform's. In
+together. `scripts/example-shared-test.py` holds the example's files that are the platform's example's own data equal to
+them at that commit, and names the ones that are this example's. `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the platform's. In
 `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
 `init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
 provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.
