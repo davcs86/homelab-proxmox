@@ -92,8 +92,10 @@ A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nod
 while that release is `ci_platform`), which runs every job that uses the platform at that commit, reading only, and fails
 when one breaks; and it opens an issue when the platform has a release newer than `ci_platform`.
 
-Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
-a `main` whose CI Gate is green and publishes the release. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
+Releases are made only by the `release` workflow (Actions → release → Run workflow: `bump` `patch` or `minor` raises the
+newest tag, a typed `version` `X.Y.Z` is used instead), which tags a `main` whose CI Gate is green and publishes the
+release. Its notes start with the `## Operator actions` section of each pull request the release holds (what whoever pins
+the release must do; `None` or no section adds nothing), above GitHub's generated notes. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
 the instance repository with `tag: vX.Y.Z`, so the pin PR opens by itself. The instance (`owner/name`) and a fine-grained
 token for it (Actions: read and write, that repository only) are the secrets `INSTANCE_REPOSITORY` and
 `INSTANCE_DISPATCH_TOKEN` of the `release` environment, which only `main` may use: this repository's logs are public, and

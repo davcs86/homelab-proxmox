@@ -2004,10 +2004,36 @@ class OwnCI(unittest.TestCase):
         (guard,) = [s for s in steps if s.get("id") == "guard"]
         self.assertEqual(guard["run"], 'platform/scripts/release-guard.sh >> "$GITHUB_OUTPUT"')  # its sha= and version= lines
         (publish,) = [s for s in steps if "releases" in s.get("run", "")]
-        self.assertEqual(publish["env"]["SHA"], "${{ steps.guard.outputs.sha }}")
+        self.assertEqual(publish["env"], {"VERSION": "${{ steps.guard.outputs.version }}", "SHA": "${{ steps.guard.outputs.sha }}",
+                                          "GH_TOKEN": "${{ github.token }}"})
         self.assertIn('target_commitish="$SHA"', publish["run"])
         self.assertNotIn("check-runs", runs)  # the gate is read by the guard, nowhere else
         self.assertLess(steps.index(platform), next(i for i, s in enumerate(steps) if "releases" in s.get("run", "")))
+
+    def test_a_release_takes_a_version_or_a_bump_and_its_notes_are_the_platforms(self):
+        """Rule 2 again: the guard chooses the version (typed, or the newest tag raised by bump) and release-notes.sh
+        writes the notes, both the platform's at ci_platform_sha; every later step reads the guard's version."""
+        doc = workflow("release.yml")
+        self.assertEqual({k: {x: y for x, y in v.items() if x != "description"} for k, v in doc[True]["workflow_dispatch"]["inputs"].items()},
+                         {"version": {"type": "string", "default": ""},
+                          "bump": {"type": "choice", "options": ["patch", "minor"], "default": "patch"}})
+        self.assertEqual(doc["permissions"], {"contents": "write", "checks": "read", "pull-requests": "read"})
+        steps = doc["jobs"]["release"]["steps"]
+        (guard,) = [s for s in steps if s.get("id") == "guard"]
+        self.assertEqual(guard["env"], {"VERSION": "${{ inputs.version }}", "BUMP": "${{ inputs.bump }}", "GH_TOKEN": "${{ github.token }}"})
+        text = (WF / "release.yml").read_text()
+        self.assertEqual((text.count("inputs.version"), text.count("inputs.bump")), (1, 1), "only the guard reads what was typed")
+        (publish,) = [s for s in steps if "releases" in s.get("run", "")]
+        self.assertEqual(publish["run"].splitlines()[0], 'platform/scripts/release-notes.sh > "$RUNNER_TEMP/notes.md"')
+        self.assertIn('-F body=@"$RUNNER_TEMP/notes.md"', publish["run"])
+        self.assertNotIn("generate_release_notes", text)
+        for script in ("release-guard.sh", "release-notes.sh"):  # at the commit CI runs, what this workflow checks out
+            self.assertTrue((PLATFORM / "scripts" / script).stat().st_mode & 0o111, script)
+        self.assertEqual(list((ROOT / "scripts").glob("release-*")), [], "a copy of the platform's script")
+        guard_text = (PLATFORM / "scripts/release-guard.sh").read_text()
+        self.assertIn("BUMP", guard_text)
+        self.assertIn("printf 'sha=%s\\nversion=%s\\n'", guard_text)
+        self.assertIn('"## Operator actions', (PLATFORM / "scripts/release-notes.sh").read_text().replace("'", '"'))
 
     def test_a_release_asks_the_instance_to_pin_it_and_passes_with_none_named(self):
         """Rule 1: the instance is named by a secret of the release environment, never in this tree. The job holding it
@@ -2017,7 +2043,8 @@ class OwnCI(unittest.TestCase):
         self.assertEqual((pin["needs"], pin["environment"], pin["permissions"]), ("release", "release", {}))
         self.assertNotIn("secrets.", yaml.safe_dump(doc["jobs"]["release"]))
         (step,) = pin["steps"]
-        self.assertEqual(step["env"], {"VERSION": "${{ inputs.version }}", "INSTANCE_REPOSITORY": "${{ secrets.INSTANCE_REPOSITORY }}",
+        self.assertEqual(doc["jobs"]["release"]["outputs"], {"version": "${{ steps.guard.outputs.version }}"})
+        self.assertEqual(step["env"], {"VERSION": "${{ needs.release.outputs.version }}", "INSTANCE_REPOSITORY": "${{ secrets.INSTANCE_REPOSITORY }}",
                                        "GH_TOKEN": "${{ secrets.INSTANCE_DISPATCH_TOKEN }}"})
         self.assertNotIn("${{", step["run"])
         token, instance = "github_pat_DISPATCH_VALUE", "someone/their-instance"
