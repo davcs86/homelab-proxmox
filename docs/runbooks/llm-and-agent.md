@@ -229,7 +229,7 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `gtt-over-budget` | the driver reports more shared GPU memory in use than the budget | the watchdog has stopped Ollama; `journalctl -u ollama-gtt-watchdog` |
 | `hermes` | the container is not healthy: gateway not running, Discord not connected, or its state file is stale | `docker logs hermes` |
 | `hermes-config` | Hermes's own settings file (`/opt/data/config.yaml`) does not parse and no copy that parses is held | `journalctl -t hermes-config-guard`; the copies in `/var/lib/homelab/hermes-config` |
-| `mcp-auth-<name>` | Hermes cannot use that MCP server's token | sign in again (above) |
+| `mcp-auth-<name>` | Hermes cannot use that MCP server's token; causes listed below this one are not shown while it stands | sign in again (above) |
 | `memory-unreachable` | the memory guest's API does not answer from the agent VM | the memory guest's own monitor; the policy's grant on 8000 |
 | `honcho-db`, `honcho-api`, `honcho-deriver` | on a memory guest: a container of the project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
 | `honcho-queue` | on a memory guest: a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
