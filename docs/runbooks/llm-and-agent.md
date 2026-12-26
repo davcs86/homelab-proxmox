@@ -129,7 +129,8 @@ its `memory_workspaces`. Hermes calls its API over the tailnet with that workspa
   `systemctl start --no-block hermes-evals` on the guest, about 35 minutes of the one model slot, result and log in
   `/var/lib/homelab/hermes-evals/<time>.json|.log`. Each case is pass, fail or inconclusive; the model decides, so
   compare runs rather than trusting one. A run puts the family file and the jobs back as they were; Honcho cannot
-  delete a peer, so empty `unmapped-9…` and `eval…` peers stay. Cases: `files/hermes-evals-cases.json`. The runner
+  delete a peer, so empty `unmapped-9…` and `eval…` peers stay. Calls to Discord and to connected apps (a calendar)
+  are refused, so a run neither reads nor writes them. Cases: `files/hermes-evals-cases.json`. The runner
   builds the agent with Hermes's internal gateway functions: reread it when `hermes_version` moves.
 - **Family memory.** `agent_memory_family: true` turns Hermes's own notes file (`/opt/data/memories/MEMORY.md`) on as
   a memory every person shares, and tells Hermes when to write there: on an explicit request, or for a plan stated in

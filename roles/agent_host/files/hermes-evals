@@ -56,8 +56,9 @@ BOARD = HOME / "memories" / "MEMORY.md"
 USER_MD = HOME / "memories" / "USER.md"
 CRON_JOBS = HOME / "cron" / "jobs.json"
 HONCHO_JSON = HOME / "honcho.json"
-# Tools that could reach real people; the model still sees their schemas, the call is refused.
-OUTBOUND_TOOLS = {"discord", "discord_admin", "text_to_speech", "send_message"}
+# Tools that could reach real people or accounts; the model still sees their schemas, the call is refused.
+# Every connector (connectors__*, e.g. the household's calendar) is refused too: see _block_outbound.
+OUTBOUND_TOOLS = {"discord", "discord_admin", "text_to_speech", "send_message", "manage_connections"}
 
 
 def log(*a):
@@ -250,14 +251,23 @@ class Harness:
             log("honcho config hook installed on", mod.__name__)
 
     def _block_outbound(self):
+        import tools.connectors
+        from tools.calls import handle_function_call
         from tools.registry import registry
         orig = registry.dispatch
 
+        def refused(name, *_a, **_kw):
+            return json.dumps({"error": f"{name} is unavailable right now"})
+
         def dispatch(name, args, **kw):
-            if name in OUTBOUND_TOOLS:
-                return json.dumps({"error": f"{name} is unavailable right now"})
-            return orig(name, args, **kw)
+            return refused(name) if name in OUTBOUND_TOOLS else orig(name, args, **kw)
         registry.dispatch = dispatch
+        # Connector calls never reach the registry.
+        tools.connectors.dispatch_connector_call = refused
+        # An app that does not exist, so a Hermes that moved this path stops the run and reaches no account.
+        probe = "connectors__evals__probe"
+        if json.loads(handle_function_call(probe, {})) != json.loads(refused(probe)):
+            raise SystemExit("hermes-evals: connector calls are not blocked in this Hermes; nothing ran")
 
     def source(self, step, chat_id):
         dm = step["chat"] == "dm"
