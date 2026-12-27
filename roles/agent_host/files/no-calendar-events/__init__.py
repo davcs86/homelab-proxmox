@@ -7,8 +7,10 @@ ALLOWED = {
     "LIST_CALENDARS", "MANAGE_CONNECTION", "PATCH_EVENT", "REMOVE_ATTENDEE", "UPDATE_EVENT",
 }
 CONNECTOR = "connectors__googlecalendar__"
-MESSAGE = ("Creating calendar events is blocked here, for everyone and with every tool. Do not try another way. "
-           "If the person asked for an event, tell them in one sentence that they have to add it themselves.")
+MESSAGE = ("Creating calendar events is blocked here, for everyone and with every tool. If the person asked for the family "
+           "calendar, that is the family board: save it there with one call of the `memory` tool (action add, target "
+           "memory). Otherwise do not try another way: if they asked for an event, tell them in one sentence that they "
+           "have to add it themselves.")
 
 
 def refuse(tool_name="", **_):
