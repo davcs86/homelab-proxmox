@@ -1,6 +1,6 @@
 ---
 # First contact joined the tailnet (add-guest); this run joins nothing. deploy_authorized_key: tailnet_host's default, or
-# the node's key for a secrets: node guest (home-guest.yml passes it).
+# the node's key for a secrets: node guest (home-play.yml passes it).
 - name: Users, sshd and pinned Tailscale
   ansible.builtin.import_role:
     name: tailnet_host

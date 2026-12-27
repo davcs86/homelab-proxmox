@@ -39,8 +39,18 @@ def throwaway_host_key():
 HOST_KEY = throwaway_host_key()
 _VARS = yaml.safe_load((EXAMPLE / "inventory/group_vars/all/main.yml").read_text())
 DEPLOY_KEY, ADMIN_KEYS = _VARS["deploy_ssh_public_key"], _VARS["admin_ssh_public_keys"]
+PLAY_WF = "home-play.yml"  # the one workflow that runs a guest play; each play's own workflow calls it
 GUEST_WORKFLOWS = {"home-guest.yml": "guest", "home-db-host.yml": "db", "home-app-host.yml": "app", "home-llm-host.yml": "llm",
                    "home-agent-host.yml": "agent", "home-print-host.yml": "print", "home-memory-host.yml": "memory"}
+
+
+def play_env(name):
+    """What home-play.yml's job reads of the play, address variable and group a play's workflow passes it."""
+    (job,) = yaml.safe_load((WF / name).read_text())["jobs"].values()
+    assert job["uses"] == f"./.github/workflows/{PLAY_WF}" and job["with"]["playbook"] == GUEST_WORKFLOWS[name], name
+    given = {k: v.get("default") for k, v in yaml.safe_load((WF / PLAY_WF).read_text())[True]["workflow_call"]["inputs"].items()} | job["with"]
+    return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"]}
+
 
 FAKE_PCT = r"""#!/usr/bin/env bash
 printf '%s\0' pct "$@" >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"
@@ -589,7 +599,7 @@ class GuestFacts(unittest.TestCase):
 
 
 def step_named(name, prefix):
-    steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
+    steps = yaml.safe_load((WF / (PLAY_WF if name in GUEST_WORKFLOWS else name)).read_text())["jobs"]["run"]["steps"]
     return next(s for s in steps if s.get("name", "").startswith(prefix) or prefix in s.get("run", ""))
 
 
@@ -605,9 +615,10 @@ class NodeEnvironment(unittest.TestCase):
         site_key = yaml.safe_load((EXAMPLE / "nodes/example.yml").read_text())["ssh_public_key"]
         for name, play in GUEST_WORKFLOWS.items():
             creds = step_named(name, "Credentials")
-            self.assertEqual(creds["env"]["SSH_KEY"],
-                             "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}")
-            self.assertNotIn("DEPLOY_SSH_KEY", creds["run"])
+            self.assertEqual((creds["uses"], creds["with"]["ssh_key"]), (
+                "./home/.github/actions/credentials",
+                "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}"))
+            self.assertNotIn("run", creds)
             peer_step = step_named(name, "guest-facts.py --peer")
             join, play_step = step_named(name, "Join the tailnet"), step_named(name, "ansible-playbook")
             self.assertEqual(join["env"], {"PEER": "${{ steps.peer.outputs.name }}"})
@@ -634,7 +645,7 @@ class NodeEnvironment(unittest.TestCase):
                     env = {"ENVIRONMENT": environment, "SITE": "example" if environment != "production" else "", "HOST": host,
                            "MODE": "converge", "PLATFORM_INSTANCE_DIR": str(inst), "RUNNER_TEMP": d, "TS_ARGS": str(Path(d, "ts")),
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}",
-                           "GITHUB_OUTPUT": str(Path(d, "output")), **{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}}
+                           "GITHUB_OUTPUT": str(Path(d, "output")), "PEER_IP": "100.64.0.9", **play_env(name)}
                     r = bash(peer_step["run"], env, plat)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     (out,) = Path(d, "output").read_text().splitlines()
@@ -644,6 +655,7 @@ class NodeEnvironment(unittest.TestCase):
                     r = bash(play_step["run"], env, plat)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     args = Path(d, "args").read_text().splitlines()
+                    self.assertEqual(args[0], f"../home/playbooks/{play}.yml")
                     node_vars = [a[1:] for a in args if a.startswith("@") and a.endswith("node-vars.json")]
                     if environment == "production":
                         self.assertEqual(node_vars, [])
@@ -653,7 +665,7 @@ class NodeEnvironment(unittest.TestCase):
                                           "deploy_authorized_key": site_key})
                     self.assertEqual(args[args.index("--limit") + 1], host)
             # The environment must match the guest's secrets, before any secret is read.
-            steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
+            steps = yaml.safe_load((WF / PLAY_WF).read_text())["jobs"]["run"]["steps"]
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
             self.assertLess(steps.index(peer_step), first_secret)
             for environment, site, host in (("production", "", "vault"), ("proxmox-example", "example", "db")):
@@ -669,7 +681,7 @@ class NodeEnvironment(unittest.TestCase):
 
     def test_the_environment_is_production_or_the_sites_and_checked_before_any_secret(self):
         for name in GUEST_WORKFLOWS:
-            steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
+            steps = yaml.safe_load((WF / PLAY_WF).read_text())["jobs"]["run"]["steps"]
             at = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("The inputs"))
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
             self.assertLess(at, first_secret)
@@ -682,7 +694,8 @@ class NodeEnvironment(unittest.TestCase):
                     rc = 1  # one guest per run: the play reaches it by the address the runner looks up
                 with self.subTest(name=name, environment=environment, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     shutil.copytree(EXAMPLE, Path(d, "inst"))
-                    env = {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst"))}
+                    env = {"ENVIRONMENT": environment, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": str(Path(d, "inst")),
+                           **play_env(name)}
                     r = bash(steps[at]["run"], env, d)
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
 
@@ -725,7 +738,7 @@ class Update(unittest.TestCase):
                     (bin_dir / "ansible-playbook").chmod(0o755)
                     env = {"ENVIRONMENT": "production", "SITE": "", "HOST": host, "MODE": "update", "RUNNER_TEMP": d,
                            "ARGS_FILE": str(Path(d, "args")), "PATH": f"{bin_dir}:{caller_path()}",
-                           **{k: "100.64.0.9" for k in ("DB_IP", "VM_IP", "GUEST_IP")}}
+                           "PEER_IP": "100.64.0.9", **play_env(name)}
                     r = bash(s["run"], env, d)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     args = Path(d, "args").read_text().splitlines()
@@ -752,7 +765,7 @@ class Update(unittest.TestCase):
                                env=child_env({"ANSIBLE_NOCOLOR": "1"}), capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(sorted(p.name for p in Path(d, "reboot-required").iterdir()), ["db"])
-        for name in GUEST_WORKFLOWS:
+        for name in (PLAY_WF,):
             steps = yaml.safe_load((WF / name).read_text())["jobs"]["run"]["steps"]
             summary = next(s for s in steps if "GITHUB_STEP_SUMMARY" in s.get("run", ""))
             self.assertEqual(summary["if"], "always() && inputs.mode == 'update'")

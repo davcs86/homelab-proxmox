@@ -448,10 +448,11 @@ class Workflow(unittest.TestCase):
         inputs = self.doc[True]["workflow_call"]["inputs"]
         self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in inputs.items()},
                          {"instance_path": ("string", False, "."), "tag": ("string", False, ""),
-                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None)})
+                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
+                          "allowed_refs": ("string", False, "refs/heads/main")})
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
-        self.assertEqual(list(self.doc["jobs"]), ["bump"])
-        self.assertEqual((self.job["if"], self.job["environment"]), ("github.ref == 'refs/heads/main'", "platform-bump"))
+        self.assertEqual(list(self.doc["jobs"]), ["ref", "bump"])  # ref: scripts/home-callers-test.py AllowedRefs
+        self.assertEqual((self.job["needs"], self.job["if"], self.job["environment"]), ("ref", "github.ref == 'refs/heads/main'", "platform-bump"))
         self.assertNotIn("permissions", self.job)  # every write is the token's, none the workflow token's
         text = WF.read_text()
         self.assertEqual(text.count("secrets."), 1)

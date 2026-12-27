@@ -25,32 +25,52 @@ The playbooks import `../../platform/playbooks/instance-check.yml`; the workflow
 with `ANSIBLE_ROLES_PATH=roles:../home/roles` and pass the platform's `playbooks/group_vars/all/versions.yml` and
 `instance.yml` with `-e`. This repository's own pins are in `playbooks/group_vars/all/pins.yml`, each with its reason.
 
+Two steps every such job repeats are composite actions here, used from `home/` once it is checked out:
+`.github/actions/platform-pin` (only `owner/name` and a full commit SHA reach the platform's checkout) and
+`.github/actions/credentials` (the job's SSH key and SOPS key, which the job passes, to files only the runner's user reads).
+
 ## Calling a workflow
 
 ```yaml
 jobs:
   db-host:
-    uses: <github-owner>/homelab-proxmox/.github/workflows/home-db-host.yml@<full commit SHA> # vX.Y.Z
+    uses: <github-owner>/homelab-proxmox/.github/workflows/home-play.yml@<full commit SHA> # vX.Y.Z
     with:
       platform_repository: <github-owner>/homelab-platform
       platform_ref: <the commit your platform callers pin>
       mode: check   # or converge, or update (packages upgraded, pins held, no reboot)
+      playbook: db
+      address_variable: db_tailnet_address
+      host_group: database
+      timeout_minutes: 45
     secrets: inherit
 ```
 
-`home-app-host.yml` and `home-guest.yml` (any guest of group `guests`: users, sshd, pinned Tailscale) take `host` as
-well. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
+`home-play.yml` runs one guest play, `playbooks/<playbook>.yml`: `agent`, `app`, `db`, `guest` (any guest of group
+`guests`: users, sshd, pinned Tailscale), `llm`, `memory` or `print`. Each but `db` takes `host`, and only `playbook`
+besides: `app` adds `address_variable: app_tailnet_address`; `address_variable` is otherwise `ansible_host`, `host_group`
+empty (`host` is required) and `timeout_minutes` 30. Its first job, with no environment and no secret, checks these
+inputs. The workflows named for one play (`home-db-host.yml`, `home-app-host.yml`, `home-guest.yml`, `home-llm-host.yml`,
+`home-agent-host.yml`, `home-memory-host.yml`, `home-print-host.yml`) take the inputs they took and call `home-play.yml`
+with their play's: a caller of one keeps working, and moves to `home-play.yml` before a release removes them. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
 node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `home-guest-facts.yml` (no secret) for what
 it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 
-One run at a time per host: a `production` run's job is in the concurrency group `home-host/<host>` (`home-db-host.yml`
-without `host`: `home-host/database`, which queues with no run that names the database host: pass `host` to queue with
+One run at a time per host: a `production` run's job is in the concurrency group `home-host/<host>` (with `host_group`
+and no `host`, as the database play: `home-host/database`, which queues with no run that names the database host: pass `host` to queue with
 them), whichever caller started it, and a `proxmox-<site>` run's in `proxmox-<site>`.
 GitHub keeps one waiting run per group, so a third replaces the second. A caller's own workflow-level `concurrency` group
 must never be one of these names: the same group on a caller and on the job it calls never starts.
+
+Every workflow here that reads a secret (all but `home-check.yml` and `home-guest-facts.yml`) takes `allowed_refs`,
+default `refs/heads/main`: shell glob patterns separated by spaces, one of which the caller's `github.ref` must match
+(`refs/heads/main refs/heads/release/?*`). The check is the first step of the workflow's first job, which has no
+environment and no secret and which every other job needs: a run from any other ref, an empty ref or an empty list
+ends there. Only whitespace separates patterns. It stops a mistaken dispatch; a branch that edits its caller's pin or
+this input is not stopped by it.
 
 A site's own jobs take `site` and run in its environment `proxmox-<site>` (it scopes `NODE_SSH_KEY` and
 `SOPS_AGE_SSH_PRIVATE_KEY`; its approval is not relied on), joined to the tailnet as `tag:ci-<site>`:
@@ -72,8 +92,10 @@ A new node, its manual steps and the host's upgrades: `docs/runbooks/proxmox-nod
 while that release is `ci_platform`), which runs every job that uses the platform at that commit, reading only, and fails
 when one breaks; and it opens an issue when the platform has a release newer than `ci_platform`.
 
-Releases are made only by the `release` workflow (Actions → release → Run workflow, version `X.Y.Z`), which tags
-a `main` whose CI Gate is green and publishes the release. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
+Releases are made only by the `release` workflow (Actions → release → Run workflow: `bump` `patch` or `minor` raises the
+newest tag, a typed `version` `X.Y.Z` is used instead), which tags a `main` whose CI Gate is green and publishes the
+release. Its notes start with the `## Operator actions` section of each pull request the release holds (what whoever pins
+the release must do; `None` or no section adds nothing), above GitHub's generated notes. Its `pin` job then dispatches `bump-proxmox.yml` on `main` of
 the instance repository with `tag: vX.Y.Z`, so the pin PR opens by itself. The instance (`owner/name`) and a fine-grained
 token for it (Actions: read and write, that repository only) are the secrets `INSTANCE_REPOSITORY` and
 `INSTANCE_DISPATCH_TOKEN` of the `release` environment, which only `main` may use: this repository's logs are public, and
@@ -116,7 +138,8 @@ yamllint, ansible-lint and shellcheck, this repository's tests (`scripts/*-test.
 `examples/instance-home`, with `PLATFORM_EXTERNAL_EXAMPLE=../home/examples/instance-home`, plus the platform's
 `history-scan.sh` on this tree. Its `home-check` job calls `home-check.yml` as a config repository does, on the example,
 whose caller (`examples/instance-home/.github/workflows/ci.yml`) pins the platform at `ci_platform_sha`: move the two
-together. `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the platform's. In
+together. `scripts/example-shared-test.py` holds the example's files that are the platform's example's own data equal to
+them at that commit, and names the ones that are this example's. `scripts/root-access-static-test.py` needs `requirements.txt` (python-hcl2) besides the platform's. In
 `terraform/`, with the Terraform `pins.yml` pins (zip checked by SHA-256): `terraform fmt -check -recursive`,
 `init -backend=false`, `validate`, `test` (a mock provider) and `python3 ../scripts/nic-firewall-test.py` (the real
 provider, offline). Locally, put a platform checkout at `../platform` and run the same commands.

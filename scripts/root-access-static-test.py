@@ -5,7 +5,7 @@ the allowed top-level blocks, the guest resources (each with prevent_destroy but
 local.disposable and otherwise its file's `guest`; only the nested blocks they use, no
 provisioner, connection, hookscript or bind mount, no firewall but the NIC firewall flags in ignore_changes), a provider
 with only its endpoint, no module or data block, the lock at pins.yml's provider version, nothing under .terraform in
-git. Roles, playbooks, templates and workflows: no protected path (normalised; ~ is root's home under Ansible), no root
+git. Roles, playbooks, templates, workflows and the actions they use: no protected path (normalised; ~ is root's home under Ansible), no root
 account, user or key, no firewall module or command, ssh never stopped or removed, no Proxmox Ansible module, pvecm or
 HTTP client to the API, the API's address only in a uri url (and the provider's endpoint in terraform/main.tf), no qm or
 pct set or create with a hookscript, args or a host-path mount point, no PROXMOX_VE_* variable but the API token, no
@@ -27,7 +27,7 @@ import hcl2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-SCOPE = ("terraform", "roles", "playbooks", "templates", ".github/workflows")
+SCOPE = ("terraform", "roles", "playbooks", "templates", ".github/workflows", ".github/actions")
 
 # ---- Terraform
 LXC, VM = "proxmox_virtual_environment_container", "proxmox_virtual_environment_vm"
@@ -715,6 +715,7 @@ VM_GUEST = VM_OK.replace('"fixture"', '"guest"') % (OVER % "protected")
 VM_DISPOSABLE = VM_OK.replace('"fixture"', '"disposable"').replace("    prevent_destroy = true\n", "")
 TASK = "---\n- name: Fixture\n  hosts: all\n  tasks:\n    - name: Fixture task\n%s"
 FLOW = "---\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - run: %s\n"
+ACTION = "---\nname: fx\ndescription: fixture\nruns:\n  using: composite\n  steps:\n    - shell: bash\n%s      run: %s\n"
 
 
 def role(body):
@@ -825,6 +826,13 @@ FORBIDDEN = {
     "nftables.d": (role("  ansible.builtin.copy:\n    dest: /etc/nftables.d/x.nft\n    content: x\n"), "nftables"),
     "/etc/iptables": (role("  ansible.builtin.copy:\n    dest: /etc/iptables/rules.v4\n    content: x\n"), "/etc/iptables"),
     "workflow writes /root": ({".github/workflows/fx.yml": FLOW % ("", "ssh host 'sudo tee /root/.ssh/authorized_keys' < k")}, "/root"),
+    "action writes /root": ({".github/actions/fx/action.yml": ACTION % ("", "ssh host 'sudo tee /root/.ssh/authorized_keys' < k")}, "/root"),
+    "script beside an action writes /root": ({".github/actions/fx/lib.sh": "ssh host 'sudo tee /root/.ssh/authorized_keys' < k\n"}, "/root"),
+    "pvesh through ssh in an action": ({".github/actions/fx/action.yml": ACTION % ("", "ssh host pvesh set /cluster/firewall/options --enable 0")},
+                                       "action.yml: pvesh or pveum not as the command word"),
+    "PROXMOX_VE_PASSWORD in an action": ({".github/actions/fx/action.yml": ACTION % ("      env:\n        PROXMOX_VE_PASSWORD: x\n", "true")},
+                                         "PROXMOX_VE_*"),
+    "action not parsed": ({".github/actions/fx/action.yml": "runs: [\n"}, "not parsed as YAML"),
     # Root account, ssh, firewall modules
     "root password": (role("  ansible.builtin.user:\n    name: root\n    password: x\n"), "the user module on root"),
     "legacy user module": (role("  ansible.legacy.user:\n    name: root\n    password: x\n"), "the user module on root"),
@@ -1033,6 +1041,7 @@ ALLOWED = {
     "provider token in the environment": {".github/workflows/fx.yml": FLOW % ("    env:\n      PROXMOX_VE_API_TOKEN: x\n", "true")},
     "root-owned files elsewhere": sh("install -o root -g root -m 0700 -d /var/lib/homelab/terraform"),
     "~ on a runner": {".github/workflows/fx.yml": FLOW % ("", "install -d -m 0700 ~/.ssh")},
+    "~ on a runner in an action": {".github/actions/fx/action.yml": ACTION % ("", "install -d -m 0700 ~/.ssh")},
     "ssh restarted": role("  ansible.builtin.systemd_service:\n    name: ssh\n    state: restarted\n"),
     "a role's own script": {**role("  ansible.builtin.script: x.sh\n"), "roles/fx/files/x.sh": "#!/bin/sh\ntrue\n"},
     "curl elsewhere": sh("curl -fsS --max-time 10 https://hc.example.com/ping/x"),
@@ -1071,6 +1080,14 @@ class RootAccessStatic(unittest.TestCase):
 
     def test_module_is_checked(self):
         self.assertTrue(list((ROOT / "terraform").glob("*.tf")), "no Terraform module to check")
+
+    def test_the_actions_the_workflows_use_are_checked(self):
+        """A step moved from a workflow into an action stays under this check: every `uses:` of a path here is in SCOPE."""
+        used = set(re.findall(r"uses: \./home/(\S+)", "".join(p.read_text() for p in sorted((ROOT / ".github/workflows").glob("*.yml")))))
+        self.assertTrue(used, "no workflow uses an action of this repository")
+        for path in sorted(used):
+            with self.subTest(action=path):
+                self.assertTrue(path.startswith(".github/actions/") and (ROOT / path / "action.yml").is_file())
 
     def test_each_forbidden_shape_fails(self):
         for name, (files, expect) in FORBIDDEN.items():

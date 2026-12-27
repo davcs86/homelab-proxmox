@@ -1,19 +1,26 @@
 ---
 name: release
 
-# Tags this repository: a manual run from main with a version above every tag, once CI Gate is green on main's head
-# (the platform's release-guard.sh, at ci_platform_sha); it tags that commit and publishes a release with generated notes.
+# Tags this repository: a manual run from main, once CI Gate is green on main's head, with the version typed or the newest
+# tag raised by `bump` (the platform's release-guard.sh, at ci_platform_sha); it tags that commit and publishes a release
+# whose notes start with the pull requests' "## Operator actions" sections (the platform's release-notes.sh).
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version to release, without the v (for example 0.1.0)
+        description: The version to release, without the v (for example 0.1.0); empty raises the newest tag by `bump`
         type: string
-        required: true
+        default: ""
+      bump:
+        description: The part of the newest tag's version to raise when no version is typed
+        type: choice
+        options: [patch, minor]
+        default: patch
 
 permissions:
   contents: write
   checks: read
+  pull-requests: read
 
 concurrency:
   group: release
@@ -26,6 +33,8 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 40  # above the guard's wait for CI Gate (25 minutes)
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -42,20 +51,22 @@ jobs:
           ref: ${{ steps.pin.outputs.sha }}
           path: platform
           persist-credentials: false
-      - name: The commit this release may tag (the platform's release-guard.sh); a CI Gate still running is waited for
+      - name: The commit and version this release may tag (the platform's release-guard.sh); a CI Gate still running is waited for
         id: guard
         env:
           VERSION: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
           GH_TOKEN: ${{ github.token }}
         run: platform/scripts/release-guard.sh >> "$GITHUB_OUTPUT"
       - name: Tag and publish
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.guard.outputs.version }}
           SHA: ${{ steps.guard.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          platform/scripts/release-notes.sh > "$RUNNER_TEMP/notes.md"
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
-            -f name="v$VERSION" -F generate_release_notes=true >/dev/null
+            -f name="v$VERSION" -F body=@"$RUNNER_TEMP/notes.md" >/dev/null
 
   # Asks the instance to pin the release: its bump-proxmox workflow, on main, with the tag. The instance and the token are
   # the release environment's secrets, which only main may use; with no instance named the job says so and passes.
@@ -71,7 +82,7 @@ jobs:
     steps:
       - name: Dispatch the instance's bump-proxmox workflow with the new tag
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
           INSTANCE_REPOSITORY: ${{ secrets.INSTANCE_REPOSITORY }}
           GH_TOKEN: ${{ secrets.INSTANCE_DISPATCH_TOKEN }}
         run: |
