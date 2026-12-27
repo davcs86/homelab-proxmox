@@ -12,4 +12,5 @@ jobs:
   check-instance:
     permissions:
       contents: read
+    # yamllint disable-line rule:line-length
     uses: github-owner/homelab-platform/.github/workflows/platform-check-instance.yml@8e06f65d094dbad15636d0a89df8c48adca6f7bbc35fd9fc22e65fd333cb4cca  # v0.11.0
