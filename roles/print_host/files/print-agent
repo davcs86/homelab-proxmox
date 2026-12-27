@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
-"""Lists, adds and removes this print server's printers for the queue page (docs/runbooks/print-host.md).
+"""Lists, adds and removes this print server's printers for the queue page, and prints a test page on them
+(docs/runbooks/print-host.md).
 
-GET /v1/printers, POST /v1/printers {name, address}, DELETE /v1/printers/<name>; a bearer token on every call.
+GET /v1/printers, POST /v1/printers {name, address}, DELETE /v1/printers/<name>, POST /v1/test-pages; a bearer token on
+every call.
 """
 import hmac, http.client, http.server, ipaddress, json, os, pwd, re, socket, struct, subprocess, sys, threading, time
 
@@ -11,6 +13,7 @@ STATES = {3: "idle", 4: "printing", 5: "stopped"}
 JOB_STATES = {3: "waiting", 4: "held", 5: "printing", 6: "stopped", 7: "canceled", 8: "failed", 9: "done"}
 MAX_BODY, MAX_IPP = 1024, 1 << 20
 FINISHED = 20
+TEST_PAGE = "Test page"
 
 
 class Refused(Exception):
@@ -87,13 +90,13 @@ def post(conn, path, body, headers=None):
 
 
 class Cups:
-    def __init__(self, sock="/run/cups/cups.sock", lpadmin="/usr/sbin/lpadmin"):
-        self.sock, self.lpadmin = sock, lpadmin
+    def __init__(self, sock="/run/cups/cups.sock", lpadmin="/usr/sbin/lpadmin", testprint="/usr/share/cups/data/testprint"):
+        self.sock, self.lpadmin, self.testprint = sock, lpadmin, testprint
         self.user = pwd.getpwuid(os.getuid()).pw_name
 
-    def ask(self, op, attrs, group):
+    def ask(self, op, attrs, group, document=b""):
         # PeerCred on every request: without it CUPS answers, but hides titles and user names even from an administrator.
-        status, groups = post(UnixHTTP(self.sock, 10), "/", ipp_request(op, attrs), {"Authorization": f"PeerCred {self.user}"})
+        status, groups = post(UnixHTTP(self.sock, 10), "/", ipp_request(op, attrs) + document, {"Authorization": f"PeerCred {self.user}"})
         if status == 0x0406:
             return []
         if status >= 0x0100:
@@ -129,6 +132,14 @@ class Cups:
         return [{"id": first(j, "job-id"), "title": first(j, "job-name"), "user": first(j, "job-originating-user-name"),
                  "state": JOB_STATES.get(first(j, "job-state"), "unknown"), "created": first(j, "time-at-creation"),
                  "finished": first(j, "time-at-completed"), "pages": first(j, "job-impressions-completed")} for j in self.ask(0x000A, attrs, 0x02)]
+
+    def print_test(self, name):
+        with open(self.testprint, "rb") as f:
+            document = f.read()
+        attrs = [(0x45, "printer-uri", [f"ipp://localhost/printers/{name}"]), (0x42, "requesting-user-name", [self.user]),
+                 (0x42, "job-name", [TEST_PAGE])]
+        if not self.ask(0x0002, attrs, 0x02, document):
+            raise ValueError("CUPS made no job")
 
     def names(self):
         return {p["printer-name"][0] for p in self.ask(0x4002, [(0x44, "requested-attributes", ["printer-name"])], 0x04)
@@ -211,6 +222,20 @@ class Agent:
             raise Refused(502, "cups_failed")
         print(f"removed {name}", flush=True)
 
+    def test_pages(self):
+        """Prints CUPS's own test page on every queue; the names of those that did not take it."""
+        failed = []
+        for name in sorted(self.cups.names()):
+            try:
+                # Not a second one behind one that still waits: a printer that is off would print them all at once.
+                if not any((j["title"], j["user"]) == (TEST_PAGE, self.cups.user) for j in self.cups.jobs(name, "not-completed")):
+                    self.cups.print_test(name)
+                    print(f"test page on {name}", flush=True)
+            except (OSError, ValueError, http.client.HTTPException, struct.error) as error:
+                print(f"test page on {name}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+                failed.append(name)
+        return failed
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version, timeout, server_version, sys_version = "HTTP/1.1", 15, "print-agent", ""
@@ -249,6 +274,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise Refused(400, "bad_request")
                 agent.change(agent.add, body["name"], body["address"])
                 return self.answer(201, {})
+            if (self.command, self.path) == ("POST", "/v1/test-pages"):
+                return self.answer(200, {"failed": agent.change(agent.test_pages)})
             if self.command == "DELETE" and self.path.startswith("/v1/printers/"):
                 agent.change(agent.remove, self.path.removeprefix("/v1/printers/"))
                 return self.answer(200, {})

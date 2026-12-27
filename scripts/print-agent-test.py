@@ -46,6 +46,7 @@ class Ipp(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.seen.append((struct.unpack(">H", body[2:4])[0], self.headers.get("Authorization")))
+        self.server.bodies.append(body)
         status, data = self.server.reply(struct.unpack(">H", body[2:4])[0], body)
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
@@ -61,7 +62,7 @@ class UnixServer(socketserver.ThreadingUnixStreamServer):
 
 
 def serve(server, reply=None):
-    server.seen, server.reply = [], reply
+    server.seen, server.bodies, server.reply = [], [], reply
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -79,7 +80,8 @@ class PrintAgent(unittest.TestCase):
             self.device_status, ipp(0, [(4, self.device_attrs)])))
         self.calls = self.tmp / "calls"
         self.lpadmin(0)
-        cups = self.m.Cups(str(self.tmp / "cups.sock"), str(self.tmp / "lpadmin"))
+        (self.tmp / "testprint").write_bytes(b"#PDF-BANNER\n")
+        cups = self.m.Cups(str(self.tmp / "cups.sock"), str(self.tmp / "lpadmin"), str(self.tmp / "testprint"))
         self.agent = self.m.Agent(cups, "127.0.0.0/24", port=self.device.server_port, tries=2, timeout=2)
         self.http = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.m.Handler))
         self.http.agent, self.http.token = self.agent, TOKEN.encode()
@@ -115,7 +117,8 @@ class PrintAgent(unittest.TestCase):
 
     def test_every_call_needs_the_token(self):
         for token in (None, "", "wrong", TOKEN[:-1], TOKEN + "t", "\xe9" * 40):
-            for method, path in (("GET", "/v1/printers"), ("POST", "/v1/printers"), ("DELETE", "/v1/printers/office"), ("GET", "/")):
+            for method, path in (("GET", "/v1/printers"), ("POST", "/v1/printers"), ("DELETE", "/v1/printers/office"),
+                                 ("POST", "/v1/test-pages"), ("GET", "/")):
                 with self.subTest(token=token, method=method, path=path):
                     self.assertEqual(self.call(method, path, token=token), (401, {"error": "unauthorized"}))
         self.assertEqual((self.cups.seen, self.ran()), ([], []))
@@ -179,6 +182,41 @@ class PrintAgent(unittest.TestCase):
         self.assertEqual(self.call("DELETE", "/v1/printers/office")[0], 200)
         self.assertEqual(self.ran(), ["-x office"])
 
+    def printed(self):
+        """The queues a Print-Job went to, by the address in it."""
+        jobs = [body for (op, _), body in zip(self.cups.seen, self.cups.bodies) if op == 0x0002]
+        self.assertTrue(all(b"Test page" in body and body.endswith(b"\x03#PDF-BANNER\n") for body in jobs), jobs)
+        return [self.m.ipp_response(body)[1][0][1]["printer-uri"][0].rpartition("/")[2] for body in jobs]
+
+    def test_a_test_page_goes_to_every_queue(self):
+        self.queues["den"] = {"printer-name": ["den"], "printer-state": [5]}
+        self.assertEqual(self.call("POST", "/v1/test-pages"), (200, {"failed": []}))
+        self.assertEqual(self.printed(), ["den", "office"])
+        self.assertEqual(self.ran(), [])
+
+    def test_no_queue_is_no_test_page(self):
+        self.queues = {}
+        self.assertEqual(self.call("POST", "/v1/test-pages"), (200, {"failed": []}))
+        self.assertEqual(self.printed(), [])
+
+    def test_a_queue_whose_test_page_still_waits_gets_no_second_one(self):
+        own = {"job-id": [8], "job-name": ["Test page"], "job-originating-user-name": [self.agent.cups.user], "job-state": [3]}
+        self.jobs.append(own)
+        self.assertEqual(self.call("POST", "/v1/test-pages"), (200, {"failed": []}))
+        self.assertEqual(self.printed(), [])
+        self.jobs[-1] = {**own, "job-originating-user-name": ["alice"]}
+        self.assertEqual(self.call("POST", "/v1/test-pages"), (200, {"failed": []}))
+        self.assertEqual(self.printed(), ["office"])
+
+    def test_a_queue_that_takes_no_test_page_is_named_and_stops_no_other(self):
+        self.queues = {name: {"printer-name": [name]} for name in ("a", "b", "c", "d")}
+        # b accepts no jobs, c was removed meanwhile.
+        refusals = {b"/printers/b": 0x0506, b"/printers/c": 0x0406}
+        self.cups.reply = lambda op, body: (200, ipp(next((s for uri, s in refusals.items() if uri in body), 0), [(2, {"job-id": [9]})])) \
+            if op == 0x0002 else self.cups_reply(op, body)
+        self.assertEqual(self.call("POST", "/v1/test-pages"), (200, {"failed": ["b", "c"]}))
+        self.assertEqual(self.printed(), ["a", "b", "c", "d"])
+
     def test_malformed_bodies(self):
         for raw in ("", "{", "[]", '{"name": "a"}', '{"name": "a", "address": "127.0.0.1", "uri": "x"}', "x" * 2000):
             with self.subTest(raw=raw[:20]):
@@ -187,13 +225,15 @@ class PrintAgent(unittest.TestCase):
     def test_one_change_at_a_time(self):
         with self.agent.changing:
             self.assertEqual(self.add(), (409, "busy"))
+            self.assertEqual(self.call("POST", "/v1/test-pages"), (409, {"error": "busy"}))
             self.assertEqual(self.call("GET", "/v1/printers")[0], 200)
 
     def test_an_unreachable_or_broken_cups_is_said_plainly(self):
         self.cups.reply = lambda op, body: (200, b"\x02\x00\x00\x00\x00\x00\x00\x01\x04\x44\xff\xff")
         self.assertEqual(self.call("GET", "/v1/printers"), (502, {"error": "cups_unreachable"}))
         os.unlink(self.tmp / "cups.sock")
-        self.assertEqual(self.call("GET", "/v1/printers"), (502, {"error": "cups_unreachable"}))
+        for method, path in (("GET", "/v1/printers"), ("POST", "/v1/test-pages")):
+            self.assertEqual(self.call(method, path), (502, {"error": "cups_unreachable"}))
 
 
 if __name__ == "__main__":
