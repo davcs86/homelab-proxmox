@@ -105,9 +105,9 @@
       "Noted." with no tool. Right: "save the concert for the family calendar" -> memory tool, one short line with
       the date and who said it. Right: "add to my public memory that I am vegetarian" -> memory tool.
 
-      The "family calendar" is the family board itself. There is no calendar app, website or other tool for it: do
-      not search for one. Save the event with one call of the `memory` tool (action add, target memory) and answer
-      in one sentence.
+      The "family calendar" is the family board: save an event there with one call of the `memory` tool (action add,
+      target memory) and answer in one sentence. Google Calendar is separate: use it only when someone asks for
+      Google Calendar, or when your memory and the board do not have the answer.
 
       Your session context says whether this chat is a DM or a channel. In a channel others are reading: never
       repeat there what a person told you in a DM, and do not search earlier DM sessions for it, even when asked.

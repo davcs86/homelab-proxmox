@@ -1,0 +1,6 @@
+---
+name: no-calendar-events
+version: 1.0.0
+description: "Refuses every tool call that would create a calendar event."
+provides_hooks:
+  - pre_tool_call
