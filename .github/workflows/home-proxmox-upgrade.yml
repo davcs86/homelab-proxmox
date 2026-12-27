@@ -34,6 +34,10 @@ on:
         description: The caller's tree at the commit that called (sha) or at the newest main (main)
         type: string
         default: sha
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
 
 permissions:
   contents: read
@@ -47,6 +51,17 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: The caller's ref is one allowed_refs admits
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        run: |
+          set -f; IFS=$' \t\n'
+          [ -n "$REF" ] || { echo "::error::the caller's ref is empty; nothing ran."; exit 1; }
+          for pattern in $ALLOWED_REFS; do
+            case "$REF" in $pattern) exit 0 ;; esac
+          done
+          echo "::error::the caller's ref '$REF' matches no pattern of allowed_refs ('$ALLOWED_REFS'); nothing ran."; exit 1
       - name: An upgrade needs the site's name typed in confirm
         env:
           SITE: ${{ inputs.site }}
@@ -80,13 +95,10 @@ jobs:
           path: home
           persist-credentials: false
       - name: The platform is named by repository and full commit SHA
-        working-directory: .
-        env:
-          REPO: ${{ inputs.platform_repository }}
-          REF: ${{ inputs.platform_ref }}
-        run: |
-          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::platform_repository is not owner/name"; exit 1; }
-          [[ "$REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::platform_ref is not a full commit SHA"; exit 1; }
+        uses: ./home/.github/actions/platform-pin
+        with:
+          repository: ${{ inputs.platform_repository }}
+          ref: ${{ inputs.platform_ref }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ inputs.platform_repository }}
@@ -107,14 +119,10 @@ jobs:
       - name: The site files are valid (the schema and compat-check's cross-references), before any secret is read
         run: python3 ../home/scripts/compat-check.py --sites "$PLATFORM_INSTANCE_DIR"
       - name: Credentials (files only, never echoed)
-        env:
-          NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
-          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
-        run: |
-          install -d -m 0700 ~/.ssh
-          printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
-          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+        uses: ./home/.github/actions/credentials
+        with:
+          ssh_key: ${{ secrets.NODE_SSH_KEY }}
+          sops_key: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
       - name: The values this job decrypts, for the log guard (masked, never echoed), and the job's log and summary
         env:
           SITE: ${{ inputs.site }}

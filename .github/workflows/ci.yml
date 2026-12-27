@@ -169,6 +169,9 @@ jobs:
           python-version: "3.13"
       - run: pip install --require-hashes -r platform/requirements-dev.txt
       - run: pip install -r home/requirements.txt
+      - name: The example's files shared with the platform's example equal them at ci_platform_sha
+        if: ${{ !inputs.platform_sha }}
+        run: python3 home/scripts/example-shared-test.py
       - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
         run: python3 home/scripts/home-callers-test.py
       - name: App-deploy template (pins, secret handling, source and report steps)
