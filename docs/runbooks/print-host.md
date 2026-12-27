@@ -70,9 +70,9 @@ again with the new one; devices keep working, since they use the name.
 
 ## The agent
 
-`/usr/local/sbin/print-agent` lets a page list, add and remove printers over HTTP with a bearer token. It is installed once
-`print_host_agent_token` (32 characters or more) and `print_host_agent_subnet` (the site's `lan.subnet`) are set for the
-group `prints`:
+`/usr/local/sbin/print-agent` lets a page list, add and remove printers, and print a test page on all of them, over HTTP
+with a bearer token. It is installed once `print_host_agent_token` (32 characters or more) and `print_host_agent_subnet`
+(the site's `lan.subnet`) are set for the group `prints`:
 
 ```yaml
 prints:
@@ -86,13 +86,15 @@ prints:
 | `GET /v1/printers` | every printer: state, warnings, toner, its waiting jobs and last 20 finished ones |
 | `POST /v1/printers` `{"name": "office", "address": "192.0.2.76"}` | asks the device what it is, then makes the queue as above |
 | `DELETE /v1/printers/office` | removes the queue and its waiting jobs |
+| `POST /v1/test-pages` | prints CUPS's own test page (`/usr/share/cups/data/testprint`) on every queue; `failed` names those that did not take it |
 
 - A name is 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`; an address is an IPv4 host address of that subnet.
 - It takes only a device that says AirPrint, Mopria or IPP Everywhere at `ipp://<address>/ipp/print`. Every other one gets
   the same answer, so the agent is no port scanner.
-- It is user `print-agent`, not root, in CUPS's administrator group. Whoever holds the token can read document titles and
-  add or remove printers; they cannot print, read a document or log in.
-- It logs each change: `journalctl -u print-agent`.
+- A queue whose last test page still waits gets no second one, so a printer that was off prints one, not one per press.
+- It is user `print-agent`, not root, in CUPS's administrator group. Whoever holds the token can read document titles, add
+  or remove printers and print that test page; they cannot print anything else, read a document or log in.
+- It logs each change and test page: `journalctl -u print-agent`.
 
 ## Add it to a device
 
