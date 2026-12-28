@@ -1,13 +1,13 @@
-# Local LLM guest (`tag:llm`) and a VM another repository deploys to (`tag:agent`)
+# Local LLM guest (`tag:llm`) and a VM whose service has its own repository (`tag:agent`)
 
 Two guests of a Proxmox site, both **contained** (below): an unprivileged Debian 13 LXC that serves models with Ollama on the host's
-integrated GPU (`playbooks/llm.yml`, role `llm_host`), and a Debian 13 VM whose service, an agent, its own repository deploys
+integrated GPU (`playbooks/llm.yml`, role `llm_host`), and a Debian 13 VM whose service, an agent, has its own repository
 (`playbooks/service-vm.yml`). Paths are the instance's (the config repository's) unless they say otherwise; every value below is invented.
 
 | Guest | Listens | Reached by |
 |---|---|---|
 | LLM guest | Ollama on its tailnet address, port 11434; nothing on the LAN | the agent's tag (a policy grant), `tag:ci` on 22 |
-| Service VM | what its service publishes: nothing, for the agent | the site's CI tag and its repository's CI tag on 22 |
+| Service VM | what its service publishes: nothing, for the agent | the site's CI tag on 22 |
 
 ## A contained guest
 
@@ -96,16 +96,16 @@ pinned by SHA-256 (`pins.yml`), Mesa's Vulkan driver at a held version, binds Ol
 fails if the digest it holds is not the pinned one (upstream moved the tag: the owner signs off a new digest). A new Ollama or model is
 a pin change and a release, never an in-place upgrade.
 
-## A VM whose service another repository deploys
+## A VM whose service has its own repository
 
 Group `service_vms` (and `guests`) of the inventory, converged by `playbooks/service-vm.yml`: users, sshd, Tailscale, Docker, the
-Beszel agent, the egress table, swap and the probe. The service's own repository deploys the rest over SSH as `deploy`.
+Beszel agent, the egress table, swap and the probe. The service's own play does the rest: it can live in a
+repository of its own, which `home-play.yml` runs at `code_repository` and `code_ref`.
 
 The VM needs `options.agent: true` (the host reads its verdict through the guest agent), `secrets: node`, `backup: daily` with one job
 that covers it, and the contained keys above. Order: **add-guest**, which also runs **service-vm**, then the
 service's own deploy.
 
-- `deploy_keys` on the guest in `nodes/<site>.yml` (only with `secrets: node`): the public keys `deploy` accepts beside the node's.
 - `contained_guest_swap_mib` in the inventory: compressed swap in the VM's own RAM.
 - `contained_guest_probe_fragments: [<name>]`: the probe also runs the checks of `/etc/homelab/probe.d/<name>.json`, which the
   service's deploy writes. Until that file exists the probe says `probe-config`.

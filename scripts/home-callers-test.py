@@ -31,13 +31,15 @@ PLAYS = {"db": {"playbook": "db", "address_variable": "db_tailnet_address", "hos
          "llm": {"playbook": "llm"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"},
          "service-vm": {"playbook": "service-vm"}}
 PLAY_INPUTS = {"playbook": ("string", True, None), "address_variable": ("string", False, "ansible_host"),
-               "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30)}
+               "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30),
+               "code_repository": ("string", False, ""), "code_ref": ("string", False, "")}
 
 
 def play_env(play):
     """What home-play.yml's jobs read of the inputs a play's caller passes it."""
     given = {k: default for k, (_, _, default) in PLAY_INPUTS.items()} | play
-    return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"]}
+    return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"],
+            "CODE_REPOSITORY": given["code_repository"], "CODE_REF": given["code_ref"]}
 
 
 def guest_runs():
@@ -350,10 +352,10 @@ class Trees(unittest.TestCase):
                 checkouts = [j["steps"][i] for i in (0, 1, 3)]
                 self.assertEqual([s["uses"] for s in checkouts], [CHECKOUT] * 3)
                 self.assertEqual([s["with"] for s in checkouts], TREES)
-                self.assertEqual([s.get("uses") for s in j["steps"]].count(CHECKOUT), 3)
+                self.assertEqual([s.get("uses") for s in j["steps"]].count(CHECKOUT), 4 if name == PLAY_WF else 3)
                 self.assertEqual(j["defaults"], {"run": {"working-directory": "platform", "shell": "bash"}})
                 self.assertEqual(j["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
-                self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles")
+                self.assertEqual(j["env"]["ANSIBLE_ROLES_PATH"], "roles:../home/roles" + (":../code/roles" if name == PLAY_WF else ""))
                 self.assertEqual(j["environment"], "proxmox-${{ inputs.site }}" if name == PROXMOX else "${{ inputs.environment }}")
                 if name in HOME:  # a proxmox-<site> run queues with the site's jobs; a production run with its host's
                     host = "inputs.host || inputs.host_group" if name == PLAY_WF else "inputs.host"  # a group's play may have no host
@@ -401,8 +403,9 @@ class Trees(unittest.TestCase):
                 self.assertIn(f"-e \"{address}=", play_step(name)["run"])
         # The play, its address variable and its group reach home-play.yml's scripts through the job's environment only.
         for j in workflow(PLAY_WF)["jobs"].values():
-            self.assertEqual({k: j["env"][k] for k in ("PLAY", "ADDRESS", "GROUP")}, {
-                "PLAY": "${{ inputs.playbook }}", "ADDRESS": "${{ inputs.address_variable }}", "GROUP": "${{ inputs.host_group }}"})
+            self.assertEqual({k: j["env"][k] for k in play_env(PLAYS["db"])}, {
+                "PLAY": "${{ inputs.playbook }}", "ADDRESS": "${{ inputs.address_variable }}", "GROUP": "${{ inputs.host_group }}",
+                "CODE_REPOSITORY": "${{ inputs.code_repository }}", "CODE_REF": "${{ inputs.code_ref }}"})
             for s in j["steps"]:
                 self.assertNotIn("${{", s.get("run", ""))
         self.assertEqual(play_step(PLAY_WF)["env"], {"MODE": "${{ inputs.mode }}", "PEER_IP": "${{ steps.ts.outputs.peer_ip }}"})
@@ -1292,6 +1295,44 @@ class HomeJobs(unittest.TestCase):
                 self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                 self.assertEqual("nothing ran" in r.stdout, rc != 0)
 
+    def test_a_play_of_another_repository_is_the_callers_owners_at_a_full_commit(self):
+        """The repository gets no key and no environment of its own: the run is the caller's, and it is checked out after the
+        inputs are checked."""
+        s = step(PLAY_WF, HOME_INPUTS)
+        good = {"PLAY": "sample", "CODE_REPOSITORY": "o/guest", "CODE_REF": "a" * 64}
+        cases = [({}, 0), ({"CODE_REF": "a" * 40}, 0), ({"PLAY": "guest"}, 0)] \
+            + [({"PLAY": x}, 1) for x in ("", "../playbooks/db", "a/b", "sample.yml", "sample\nx", "-x")] \
+            + [({"CODE_REPOSITORY": x}, 1) for x in ("", "other/guest", "o", "o/", "o/a/b", "o/guest\nx", "o/guest x", "O/guest")] \
+            + [({"CODE_REF": x}, 1) for x in ("", "main", "a" * 39, "a" * 41, "A" * 40, "refs/heads/main", "a" * 64 + "\nx")]
+        for given, rc in cases:
+            with self.subTest(given=given), tempfile.TemporaryDirectory() as d:
+                r = subprocess.run(argv(PLAY_WF, s), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                    {"ENVIRONMENT": "production", "SITE": "", "HOST": "vm-1", "PLATFORM_INSTANCE_DIR": d, "ADDRESS": "ansible_host",
+                     "GROUP": "", "GITHUB_REPOSITORY_OWNER": "o", **good, **given}))
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertEqual("nothing ran" in r.stdout, rc != 0)
+        steps = job(PLAY_WF)["steps"]
+        (at,) = [i for i, x in enumerate(steps) if (x.get("with") or {}).get("path") == "code"]
+        self.assertEqual((steps[at]["uses"], steps[at]["if"], steps[at]["with"]), (CHECKOUT, "inputs.code_repository != ''", {
+            "repository": "${{ inputs.code_repository }}", "ref": "${{ inputs.code_ref }}", "path": "code", "persist-credentials": False}))
+        self.assertGreater(at, [x.get("name") for x in steps].index(HOME_INPUTS))
+        self.assertLess(at, next(i for i, x in enumerate(steps) if "secrets." in yaml.safe_dump(x)))
+
+    def test_a_play_of_another_repository_runs_from_its_tree_and_update_from_this_one(self):
+        for mode, want in (("check", "../code/playbooks/sample.yml"), ("converge", "../code/playbooks/sample.yml"),
+                           ("update", "../home/playbooks/guest-update.yml")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                fake = Path(d, "bin/ansible-playbook")
+                fake.parent.mkdir()
+                fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
+                fake.chmod(0o755)
+                r = subprocess.run(argv(PLAY_WF, play_step(PLAY_WF)), cwd=d, capture_output=True, text=True, check=False, env=child_env(
+                    {"PEER_IP": "100.64.0.9", "MODE": mode, "HOST": "vm-1", "ENVIRONMENT": "production", "RUNNER_TEMP": d,
+                     **play_env({"playbook": "sample", "code_repository": "o/guest", "code_ref": "a" * 40}),
+                     "ARGS_FILE": str(Path(d, "args")), "PATH": f"{fake.parent}:{caller_path()}"}))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(Path(d, "args").read_text().splitlines()[0], want)
+
     def test_the_header_comment_is_two_lines_at_most(self):
         for name in (*HOME, FACTS_WF):
             with self.subTest(name=name):
@@ -1549,7 +1590,7 @@ class FirstJob(unittest.TestCase):
                 self.assertEqual((checkout["uses"], checkout["with"]), (CHECKOUT, TREES[0]))
                 same = next(s for s in jobs[main]["steps"] if s.get("name") == title)
                 self.assertEqual(check, same, "the main job checks again what it checked out itself")
-                for k in ("ENVIRONMENT", "SITE", "HOST", "PLAY", "ADDRESS", "GROUP"):
+                for k in ("ENVIRONMENT", "SITE", "HOST", "PLAY", "ADDRESS", "GROUP", "CODE_REPOSITORY", "CODE_REF"):
                     self.assertEqual(first["env"].get(k), jobs[main]["env"].get(k))
 
     def test_a_mistyped_site_or_environment_ends_the_run_in_it(self):

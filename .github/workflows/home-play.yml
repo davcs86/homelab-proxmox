@@ -39,9 +39,17 @@ on:
         type: string
         default: ""
       playbook:
-        description: The play, playbooks/<playbook>.yml here (app, db, guest, llm, memory, print or service-vm)
+        description: The play, playbooks/<playbook>.yml here (app, db, guest, llm, memory, print or service-vm) or in code_repository
         type: string
         required: true
+      code_repository:
+        description: The repository (owner/name, of the caller's owner) that holds the play and its roles; empty for a play here
+        type: string
+        default: ""
+      code_ref:
+        description: The commit of code_repository to run (full SHA)
+        type: string
+        default: ""
       address_variable:
         description: The variable the play reads the host's tailnet address from (ansible_host, app_tailnet_address or db_tailnet_address)
         type: string
@@ -78,6 +86,8 @@ jobs:
       PLAY: ${{ inputs.playbook }}
       ADDRESS: ${{ inputs.address_variable }}
       GROUP: ${{ inputs.host_group }}
+      CODE_REPOSITORY: ${{ inputs.code_repository }}
+      CODE_REF: ${{ inputs.code_ref }}
     steps:
       - name: The caller's ref is one allowed_refs admits
         env:
@@ -104,7 +114,14 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          if [ -z "$CODE_REPOSITORY$CODE_REF" ]; then
+            case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          else
+            [[ "$PLAY" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::playbook is not a plain name; nothing ran."; exit 1; }
+            [[ "$CODE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [ "${CODE_REPOSITORY%%/*}" = "$GITHUB_REPOSITORY_OWNER" ] \
+              || { echo "::error::code_repository is not a repository (owner/name) of the caller's owner; nothing ran."; exit 1; }
+            [[ "$CODE_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::code_ref is not a full commit SHA; nothing ran."; exit 1; }
+          fi
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;
@@ -128,7 +145,7 @@ jobs:
         shell: bash
     env:
       ANSIBLE_FORCE_COLOR: "1"
-      ANSIBLE_ROLES_PATH: roles:../home/roles
+      ANSIBLE_ROLES_PATH: roles:../home/roles:../code/roles
       PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
       ENVIRONMENT: ${{ inputs.environment }}
       SITE: ${{ inputs.site }}
@@ -136,6 +153,8 @@ jobs:
       PLAY: ${{ inputs.playbook }}
       ADDRESS: ${{ inputs.address_variable }}
       GROUP: ${{ inputs.host_group }}
+      CODE_REPOSITORY: ${{ inputs.code_repository }}
+      CODE_REF: ${{ inputs.code_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -168,7 +187,14 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          if [ -z "$CODE_REPOSITORY$CODE_REF" ]; then
+            case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          else
+            [[ "$PLAY" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::playbook is not a plain name; nothing ran."; exit 1; }
+            [[ "$CODE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [ "${CODE_REPOSITORY%%/*}" = "$GITHUB_REPOSITORY_OWNER" ] \
+              || { echo "::error::code_repository is not a repository (owner/name) of the caller's owner; nothing ran."; exit 1; }
+            [[ "$CODE_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::code_ref is not a full commit SHA; nothing ran."; exit 1; }
+          fi
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;
@@ -181,6 +207,14 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           case "$MODE" in check|converge|update) ;; *) echo "::error::mode is not check, converge or update; nothing ran."; exit 1 ;; esac
+      - name: The repository that holds the play, when it is not this one
+        if: inputs.code_repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.code_repository }}
+          ref: ${{ inputs.code_ref }}
+          path: code
+          persist-credentials: false
       - uses: ./platform/.github/actions/setup
         with:
           tailscale: "true"
@@ -215,6 +249,7 @@ jobs:
           PEER_IP: ${{ steps.ts.outputs.peer_ip }}
         run: |
           play="../home/playbooks/$PLAY.yml" limit=()
+          [ -z "$CODE_REPOSITORY" ] || play="../code/playbooks/$PLAY.yml"
           [ -z "$HOST" ] || limit=(--limit "$HOST")
           [ "$MODE" != update ] || { play=../home/playbooks/guest-update.yml; [ -n "$HOST" ] || limit=(--limit "$GROUP"); }
           check=(); [ "$MODE" = check ] && check=(--check)
@@ -225,9 +260,8 @@ jobs:
             python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "$SITE" "$HOST" > "$RUNNER_TEMP/node-vars.json" <<'PY'
           import json, sys, yaml
           site = yaml.safe_load(open(sys.argv[1]))
-          guest = next(g for g in site["guests"] if g["name"] == sys.argv[3])
           json.dump({"secrets_load_files": [f"nodes/{sys.argv[2]}/guests/{sys.argv[3]}.sops.yaml"],
-                     "deploy_authorized_key": "\n".join([site["ssh_public_key"], *guest.get("deploy_keys", [])])}, sys.stdout)
+                     "deploy_authorized_key": site["ssh_public_key"]}, sys.stdout)
           PY
             node=(-e "@$RUNNER_TEMP/node-vars.json")
           fi

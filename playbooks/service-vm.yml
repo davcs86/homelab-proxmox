@@ -1,5 +1,5 @@
 ---
-# Contained VMs (group service_vms, Debian 13) whose service another repository deploys: everything of the VM but the
+# Contained VMs (group service_vms, Debian 13) whose service has a play of its own: everything of the VM but the
 # service, from CI over the tailnet (the service-vm workflow), after first contact. docs/runbooks/llm-and-agent.md.
 - name: The inventory is the instance's
   ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
@@ -23,7 +23,6 @@
         that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
         fail_msg: the Docker pins for service VMs are Debian 13 (trixie) builds
   tasks:
-    # deploy's keys: the node's, and the site file's deploy_keys of the guest (home-play.yml passes them).
     - name: Users, sshd and pinned Tailscale
       ansible.builtin.import_role:
         name: guest
@@ -44,7 +43,7 @@
         tasks_from: swap.yml
       when: contained_guest_swap_mib | default(0) | int > 0
 
-    # contained_guest_probe_fragments (inventory): the files of /etc/homelab/probe.d the service's own deploy writes.
+    # contained_guest_probe_fragments (inventory): the files of /etc/homelab/probe.d the service's own play writes.
     - name: Egress table, LAN checks and the probe
       ansible.builtin.import_role:
         name: contained_guest

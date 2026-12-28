@@ -436,15 +436,6 @@ class Contained(unittest.TestCase):
         self.fails(lambda d: guest(d, "scratch").update(backup="weekly"))
         self.fails(lambda d: guest(d, "scratch").update(lan_address="192.0.2.999"))
 
-    def test_only_a_secrets_node_guest_takes_deploy_keys(self):
-        key = " AAAAC3Nz"
-        doc = contained()
-        guest(doc, "scratch").update(secrets="node", deploy_keys=["ssh-ed25519" + key])
-        self.assertEqual([e.message for e in errors(doc)], [])
-        self.fails(lambda d: guest(d, "scratch").update(deploy_keys=["ssh-ed25519" + key]), "secrets")
-        for bad in ([], ["ssh-rsa" + key], [f"ssh-ed25519{key}\nssh-ed25519{key}"]):
-            self.fails(lambda d, bad=bad: guest(d, "scratch").update(secrets="node", deploy_keys=bad))
-
     def test_a_contained_guest_has_exactly_one_nic(self):
         self.fails(lambda d: guest(d, "scratch")["network"].append({"name": "eth1", "bridge": "vmbr0", "mac": "BC:24:11:00:00:8D"}))
         self.fails(lambda d: guest(d, "scratch").pop("network"), "network")
