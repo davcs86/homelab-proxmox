@@ -52,8 +52,8 @@ jobs:
     secrets: inherit
 ```
 
-`home-play.yml` runs one guest play, `playbooks/<playbook>.yml`: `agent`, `app`, `db`, `guest` (any guest of group
-`guests`: users, sshd, pinned Tailscale), `llm`, `memory` or `print`. Each but `db` takes `host`, and only `playbook`
+`home-play.yml` runs one guest play, `playbooks/<playbook>.yml`: `app`, `db`, `guest` (any guest of group
+`guests`: users, sshd, pinned Tailscale), `llm`, `memory`, `print` or `service-vm`. Each but `db` takes `host`, and only `playbook`
 besides: `app` adds `address_variable: app_tailnet_address`; `address_variable` is otherwise `ansible_host`, `host_group`
 empty (`host` is required) and `timeout_minutes` 30. Its first job, with no environment and no secret, checks these
 inputs. `db` is called with `address_variable: db_tailnet_address`, `host_group: database` and `timeout_minutes: 45`.
@@ -61,6 +61,9 @@ A guest whose site file says `secrets: node` is configured with `environment: pr
 node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `home-guest-facts.yml` (no secret) for what
 it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
+A guest's service can live in a repository of its own, of the same owner: `code_repository` (`owner/name`, public) and
+`code_ref` (a full commit SHA) make the run take `playbooks/<playbook>.yml` and its roles from there. That repository holds
+no key, no environment and no setting: every deploy stays the caller's.
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 

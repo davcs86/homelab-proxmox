@@ -327,7 +327,7 @@ def fixture_instance(tmp):
     shutil.copytree(EXAMPLE, inst)
     site_file = inst / "nodes/example.yml"
     site = yaml.safe_load(site_file.read_text())
-    site["guests"] += [{"name": "vault", "kind": "lxc", "vmid": 130, "secrets": "node", "deploy_keys": [HOST_KEY]},
+    site["guests"] += [{"name": "vault", "kind": "lxc", "vmid": 130, "secrets": "node"},
                        {"name": "old", "kind": "lxc", "vmid": 131, "retired": True},
                        {"name": "legacy", "kind": "lxc", "vmid": 132, "unmanaged_reason": "kept by hand"},
                        {"name": "stray", "kind": "lxc", "vmid": 133}]
@@ -662,7 +662,7 @@ class NodeEnvironment(unittest.TestCase):
                     else:
                         self.assertEqual(json.loads(Path(node_vars[0]).read_text()),
                                          {"secrets_load_files": [f"nodes/example/guests/{host}.sops.yaml"],
-                                          "deploy_authorized_key": f"{site_key}\n{HOST_KEY}"})
+                                          "deploy_authorized_key": site_key})
                     self.assertEqual(args[args.index("--limit") + 1], host)
             # The environment must match the guest's secrets, before any secret is read.
             steps = yaml.safe_load((WF / PLAY_WF).read_text())["jobs"]["run"]["steps"]
