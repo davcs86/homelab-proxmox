@@ -94,6 +94,12 @@ PIN_STEP = "The platform is named by repository and full commit SHA"
 ACTIONS = ROOT / ".github/actions"  # this repository's composite actions, used from home/ once it is checked out
 PIN_ACTION, CREDENTIALS_ACTION = "./home/.github/actions/platform-pin", "./home/.github/actions/credentials"
 # Step 2 of every job that checks the platform out: after this repository's checkout (the action's), before the platform's.
+SITE_HOSTS_ACTION, TAILNET_ACTION, IMPORTS_ACTION = (f"./home/.github/actions/{a}" for a in ("site-hosts", "tailnet-join", "imports-hold-root-only"))
+STEP_ACTIONS = {  # the steps the Terraform jobs share, each one action: what a job passes it
+    SITE_HOSTS_ACTION: {"site": "${{ inputs.site }}"},
+    TAILNET_ACTION: {"site": "${{ inputs.site }}", "hosts": "${{ steps.site.outputs.hosts }}"},
+    IMPORTS_ACTION: {"site": "${{ inputs.site }}", "tf_host": "${{ steps.site.outputs.tf_host }}"},
+}
 PIN = {"name": PIN_STEP, "uses": PIN_ACTION, "with": {"repository": "${{ inputs.platform_repository }}", "ref": "${{ inputs.platform_ref }}"}}
 CREDENTIALS_STEP = "Credentials (files only, never echoed)"
 NODE_KEYS = {"ssh_key": "${{ secrets.NODE_SSH_KEY }}", "sops_key": "${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}"}
@@ -180,7 +186,14 @@ def walk(tasks):
 
 
 def workflow(name):
-    return yaml.safe_load((WF / name).read_text())
+    """The workflow, each step that uses one of STEP_ACTIONS carrying that action's run text too: what is asserted of a
+    job's commands holds for the ones an action runs for it."""
+    doc = yaml.safe_load((WF / name).read_text())
+    for j in doc["jobs"].values():
+        for s in j.get("steps", []):
+            if s.get("uses") in STEP_ACTIONS:
+                s["run"] = action(s["uses"])[1]["run"]
+    return doc
 
 
 def job(name):
@@ -244,8 +257,9 @@ class Shell(unittest.TestCase):
 
     def test_every_action_step_runs_with_bash_and_pipefail_and_reads_its_inputs_through_env(self):
         files = sorted(ACTIONS.rglob("*"))
-        self.assertEqual([f.relative_to(ACTIONS).as_posix() for f in files if f.is_file()], ["credentials/action.yml", "platform-pin/action.yml"])
-        for use in (PIN_ACTION, CREDENTIALS_ACTION):
+        self.assertEqual([f.relative_to(ACTIONS).as_posix() for f in files if f.is_file()], ["credentials/action.yml", "imports-hold-root-only/action.yml", "platform-pin/action.yml", "site-hosts/action.yml",
+                          "tailnet-join/action.yml"])
+        for use in (PIN_ACTION, CREDENTIALS_ACTION, *STEP_ACTIONS):
             doc, s = action(use)
             with self.subTest(action=use):
                 self.assertEqual(doc["runs"]["using"], "composite")
@@ -254,6 +268,8 @@ class Shell(unittest.TestCase):
                 self.assertNotIn("${{", s["run"])
                 self.assertEqual(sorted(s["env"].values()), sorted(f"${{{{ inputs.{k} }}}}" for k in doc["inputs"]))
                 self.assertNotIn("secrets.", yaml.safe_dump(doc))  # a composite action has no secrets context: the job passes each
+                # A job's default working directory does not reach an action's step: one that reads ../home or scripts/ names it.
+                self.assertEqual(s.get("working-directory"), "platform" if use in STEP_ACTIONS else None)
 
     def test_no_shell_is_bash_without_pipefail(self):
         s = {"run": "false | true"}
@@ -872,7 +888,13 @@ class PlanApply(unittest.TestCase):
                 self.assertEqual([steps[i]["with"] for i in (0, 1, 3)], TREES)
                 self.assertEqual([s.get("uses") for s in steps].count(CHECKOUT), 3)
                 self.assertEqual(steps[2], PIN)
-                self.assertEqual([s["uses"] for s in steps if str(s.get("uses", "")).startswith("./")], [PIN_ACTION, SETUP, CREDENTIALS_ACTION])
+                shared = [SITE_HOSTS_ACTION, TAILNET_ACTION] + [IMPORTS_ACTION] * (j == "plan")
+                self.assertEqual([s["uses"] for s in steps if str(s.get("uses", "")).startswith("./")], [PIN_ACTION, SETUP, CREDENTIALS_ACTION, *shared])
+                for s in steps:
+                    if s.get("uses") in STEP_ACTIONS:
+                        self.assertEqual(s["with"], STEP_ACTIONS[s["uses"]])
+                        self.assertEqual(s.get("id"), "site" if s["uses"] == SITE_HOSTS_ACTION else None)
+                        self.assertEqual(set(s), {"name", "uses", "with", "run"} | ({"id"} if "id" in s else set()))
                 text = yaml.safe_dump(steps)
                 self.assertNotIn("DEPLOY_SSH_KEY", text)
                 self.assertNotIn("GITHUB_TOKEN", text)
@@ -956,6 +978,22 @@ class PlanApply(unittest.TestCase):
                 for i in runs(steps, "while read -r g"):
                     self.assertIn(PLAIN_GUEST, steps[i]["run"])
 
+    def test_the_shared_steps_are_the_actions_and_no_job_holds_a_copy(self):
+        doc, s = action(SITE_HOSTS_ACTION)
+        self.assertEqual(doc["outputs"], {k: {"description": doc["outputs"][k]["description"], "value": f"${{{{ steps.site.outputs.{k} }}}}"}
+                                          for k in ("hosts", "tf_host")})
+        self.assertEqual(s["id"], "site")
+        for name in (PLAN_WF, APPLY_WF):
+            text = (WF / name).read_text()
+            for needle in ("tailscale ip -4", "runner-tailnet.sh up", 'site["state_host"]', "sed -n 's/^import //p'"):
+                self.assertNotIn(needle, text, name)
+        for name, j, steps in terraform_jobs():
+            with self.subTest(name=name, job=j):
+                site, join = runs(steps, 'site["state_host"]'), runs(steps, "runner-tailnet.sh up")
+                self.assertEqual((len(site), len(join)), (1, 1))
+                self.assertLess(site[0], join[0])
+                self.assertLess(join[0], min(runs(steps, TF_RUN)))
+
     def test_plan_gates_and_names_restarts(self):
         for name, j, steps in terraform_jobs():
             if j != "plan":
@@ -1028,7 +1066,7 @@ class SshLib(unittest.TestCase):
                     self.assertLess(lines.index(self.LIB), calls[0], s["name"])
                 else:
                     self.assertNotIn(self.LIB, lines, s.get("name"))
-        self.assertEqual(called, 7)
+        self.assertEqual(called, 6)
 
     def run_lib(self, script, env=None):
         d = Path(tempfile.mkdtemp())

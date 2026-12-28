@@ -1,0 +1,29 @@
+---
+name: tailnet-join
+description: Joins the tailnet as the site's ephemeral CI node and writes each host's address to addresses.json
+inputs:
+  site:
+    description: The site's name
+    required: true
+  hosts:
+    description: The site's hosts, one word each
+    required: true
+# A job's default working directory does not reach a composite action: the step names the platform checkout itself.
+runs:
+  using: composite
+  steps:
+    - name: Join the tailnet as an ephemeral tag:ci-<site> node, and the hosts' addresses
+      shell: bash
+      working-directory: platform
+      env:
+        SITE: ${{ inputs.site }}
+        HOSTS: ${{ inputs.hosts }}
+      run: |
+        scripts/runner-tailnet.sh up key "secrets/nodes/$SITE/ci-authkey.sops.yaml" tailscale_authkey "${HOSTS%% *}"
+        addresses='{}'
+        for h in $HOSTS; do
+          ip="$(sudo tailscale ip -4 "$h")"
+          [ -n "$ip" ] || { echo "::error::$h is not visible on the tailnet"; exit 1; }
+          addresses="$(jq -c --arg h "$h" --arg ip "$ip" '. + {($h): $ip}' <<< "$addresses")"
+        done
+        printf '%s\n' "$addresses" > "$RUNNER_TEMP/addresses.json"
