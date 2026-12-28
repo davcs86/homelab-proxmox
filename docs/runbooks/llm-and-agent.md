@@ -216,6 +216,16 @@ sudo docker exec hermes hermes mcp test staging; echo $?  # 0
 The identity provider's client for it is a public `mcp` client whose `redirect_uris` is exactly `http://127.0.0.1:<redirect_port>/callback`.
 The token is kept in Hermes's home on the VM (`/opt/data/mcp-tokens/`, in the daily backup) and refreshed by Hermes.
 
+## A VM whose service another repository deploys
+
+Group `service_vms` (and `guests`) of the inventory, converged by `playbooks/service-vm.yml`: users, sshd, Tailscale, Docker, the
+Beszel agent, the egress table, swap and the probe. The service's own repository deploys the rest over SSH as `deploy`.
+
+- `deploy_keys` on the guest in `nodes/<site>.yml` (only with `secrets: node`): the public keys `deploy` accepts beside the node's.
+- `contained_guest_swap_mib` in the inventory: compressed swap in the VM's own RAM.
+- `contained_guest_probe_fragments: [<name>]`: the probe also runs the checks of `/etc/homelab/probe.d/<name>.json`, which the
+  service's deploy writes. Without that file the probe says `probe-config`, so deploy the service first.
+
 ## Hermes's own settings file
 
 Hermes and its agent write `/opt/data/config.yaml` (the keys the role pins are in `/etc/hermes-managed/config.yaml`, which they cannot write).
@@ -242,6 +252,7 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `honcho-db`, `honcho-api`, `honcho-deriver` | on a memory guest: a container of the project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
 | `honcho-queue` | on a memory guest: a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
 | `memory-dump-stale` | on a memory guest: no dump of the database in 26 hours | `systemctl status memory-dump.service` |
+| `probe-config` | `/etc/homelab/probe.json`, or a file of `probe.d` it names, is missing or no JSON mapping | run **service-vm**, or the service's own deploy |
 | `lan-drift` | the LAN interface holds an address other than `lan_address` | the router's reservation |
 | `egress-table` | table `inet homelab` is not loaded | `systemctl status homelab-egress` |
 | `job-cloud-pin` | a scheduled job names a provider, model or endpoint other than the local one | `/opt/data/cron/jobs.json` |

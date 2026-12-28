@@ -1,0 +1,52 @@
+---
+# Contained VMs (group service_vms, Debian 13) whose service another repository deploys: everything of the VM but the
+# service, from CI over the tailnet (the service-vm workflow), after first contact. docs/runbooks/llm-and-agent.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: ../../platform/playbooks/instance-check.yml
+
+- name: Configure the service VMs
+  hosts: service_vms
+  become: "{{ ansible_user | default('root') != 'root' }}"
+  gather_facts: false
+  pre_tasks:
+    - name: Python for Ansible (a fresh image may not ship it)
+      ansible.builtin.raw: >-
+        python3 -c 'import apt' 2>/dev/null || (apt-get update && apt-get install -y python3 python3-apt)
+      register: _python
+      changed_when: "'Setting up python3' in _python.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Require Debian 13
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+        fail_msg: the Docker pins for service VMs are Debian 13 (trixie) builds
+  tasks:
+    # deploy's keys: the node's, and the site file's deploy_keys of the guest (home-play.yml passes them).
+    - name: Users, sshd and pinned Tailscale
+      ansible.builtin.import_role:
+        name: guest
+
+    - name: Pinned Docker
+      ansible.builtin.import_role:
+        name: docker
+
+    - name: Beszel agent (pull, on the tailnet address; the docker group exists now)
+      ansible.builtin.import_role:
+        name: beszel_agent
+      vars:
+        beszel_agent_listen_address: "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"
+
+    - name: Swap in the VM's own RAM
+      ansible.builtin.include_role:
+        name: contained_guest
+        tasks_from: swap.yml
+      when: contained_guest_swap_mib | default(0) | int > 0
+
+    # contained_guest_probe_fragments (inventory): the files of /etc/homelab/probe.d the service's own deploy writes.
+    - name: Egress table, LAN checks and the probe
+      ansible.builtin.import_role:
+        name: contained_guest
+      vars:
+        contained_guest_probe: "{{ {'fragments': contained_guest_probe_fragments} if contained_guest_probe_fragments | default([]) else {} }}"
