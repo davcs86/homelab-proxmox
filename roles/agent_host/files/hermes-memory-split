@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Give each person two Honcho peers in the plugin: a private one for DMs, a public one elsewhere.
 
-Every gateway chat is also given the public peer of each person honcho.json names.
+Every gateway chat is also given the public peer of each person honcho.json names. The channel messages Hermes puts
+before a mention are read by the model but not saved.
 
 Usage: hermes-memory-split <plugin dir> <suffix>. Prints "patched" when it changed a file. It fails,
 changing nothing, when the plugin's code is not the code this was written for (pins.yml's ref).
@@ -24,6 +25,24 @@ def homelab_public_suffix(key: Any) -> str:
     return _HOMELAB_PUBLIC_SUFFIX
 
 '''
+
+# Hermes's own layout (gateway/run_inbound.py, the Discord adapter). Up to the LAST marker: a marker typed in the channel
+# must not end the cut early.
+OWN_WORDS = r'''
+_HOMELAB_HISTORY = re.compile(
+    r"\[(?:Messages prefixed with \[unverified\] are|Context around the replied-to message\]|Recent channel messages\])"
+    r".*\n\n\[New message\](?:\n|\Z)", re.S)
+
+
+def homelab_own_words(text: str) -> str:
+    """A turn's message without the channel history Hermes put before it."""
+    return _HOMELAB_HISTORY.sub("", text, count=1)
+
+'''
+
+SAVED = '        clean_user_content = sanitize_context(user_content or "").strip()\n'
+SAVED_OWN = ('        from .session_peers import homelab_own_words  ' + MARK + "\n"
+             '        clean_user_content = sanitize_context(homelab_own_words(user_content or "")).strip()\n')
 
 PEERS_WRAP = '''    def _resolve_user_peer_id(self, key: str) -> str:
         """The person's private peer in a DM, their public one in any other gateway chat."""
@@ -70,17 +89,17 @@ def swap(text: str, old: str, new: str) -> str:
 
 def main() -> None:
     plugin, suffix = pathlib.Path(sys.argv[1]), sys.argv[2]
-    peers, context = plugin / "session_peers.py", plugin / "session_context.py"
+    peers, context, provider = plugin / "session_peers.py", plugin / "session_context.py", plugin / "__init__.py"
     # The first run keeps the plugin's own files; every run patches from those, so a changed patch replaces the old one.
-    for path in (peers, context):
+    for path in (peers, context, provider):
         kept = path.with_name(path.name + ".orig")
         if not kept.exists():
             if MARK in path.read_text():
                 sys.exit(f"hermes-memory-split: {path.name} is patched and has no .orig; reinstall the plugin")
             kept.write_text(path.read_text())
-    was = peers.read_text(), context.read_text()
-    p, c = (peers.with_name(peers.name + ".orig").read_text(), context.with_name(context.name + ".orig").read_text())
-    p = swap(p, "\nclass HonchoPeerUnresolvedError(RuntimeError):", PEERS_HEAD % suffix + "\nclass HonchoPeerUnresolvedError(RuntimeError):")
+    was = [path.read_text() for path in (peers, context, provider)]
+    p, c, i = (path.with_name(path.name + ".orig").read_text() for path in (peers, context, provider))
+    p = swap(p, "\nclass HonchoPeerUnresolvedError(RuntimeError):", PEERS_HEAD % suffix + OWN_WORDS + "\nclass HonchoPeerUnresolvedError(RuntimeError):")
     p = swap(p, "    def _resolve_user_peer_id(self, key: str) -> str:\n",
              PEERS_WRAP + "    def _homelab_private_peer_id(self, key: str) -> str:\n")
     p = swap(p, "    def _peer_id_for_runtime_id(self, runtime_id: str, key: str | None = None) -> str:\n        \"\"\"Honcho",
@@ -91,12 +110,14 @@ def main() -> None:
     c = swap(c, '            (_user, logging.WARNING, "Failed to fetch user context from Honcho: %s"),\n',
              '            (_user, logging.WARNING, "Failed to fetch user context from Honcho: %s"),\n'
              '            (_homelab_public, logging.DEBUG, "Failed to fetch public peer context: %s"),  ' + MARK + "\n")
-    for path, text in ((peers, p), (context, c)):
+    i = swap(i, SAVED, SAVED_OWN)
+    new = [p, c, i]
+    for path, text in zip((peers, context, provider), new):
         compile(text, str(path), "exec")
-    if (p, c) == was:
+    if new == was:
         return
-    peers.write_text(p)
-    context.write_text(c)
+    for path, text in zip((peers, context, provider), new):
+        path.write_text(text)
     print("patched")
 
 
