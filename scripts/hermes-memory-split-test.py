@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """roles/agent_host/files/hermes-memory-split against Honcho's Hermes plugin at pins.yml's ref: the patch applies, a second
-run changes nothing, and no chat but a person's own DM is ever given that person's private memory.
+run changes nothing, no chat but a person's own DM is ever given that person's private memory, and channel history is
+not saved.
 
-The plugin's two files come from HONCHO_PLUGIN_DIR when set, else from GitHub at the pinned ref."""
+The plugin's files come from HONCHO_PLUGIN_DIR when set, else from GitHub at the pinned ref."""
+import ast
 import importlib
 import os
 import re
@@ -14,13 +16,16 @@ import types
 import unittest
 import urllib.request
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "roles/agent_host/files/hermes-memory-split"
 PINS = (ROOT / "playbooks/group_vars/all/pins.yml").read_text()
 REF = re.search(r'^honcho_plugin_ref: "([0-9a-f]{40})"$', PINS, re.M).group(1)
 RAW = f"https://raw.githubusercontent.com/plastic-labs/honcho/{REF}/hermes-plugin-honcho/"
-FILES = ("session_peers.py", "session_context.py")
+HERMES = re.search(r'^hermes_version: "([0-9.]+)"$', PINS, re.M).group(1)
+HERMES_RAW = f"https://raw.githubusercontent.com/NousResearch/hermes-agent/v{HERMES}/"
+FILES = ("session_peers.py", "session_context.py", "__init__.py")
 ALICE, BOB, STRANGER = "111", "222", "999"
 DM, CHANNEL, THREAD = "agent-main-discord-dm-5", "agent-main-discord-group-7-{user}", "agent-main-discord-thread-8"
 MEMORY = {"alice": "PRIVATE-ALICE", "alice-public": "PUBLIC-ALICE", "bob": "PRIVATE-BOB",
@@ -55,6 +60,7 @@ class Split(unittest.TestCase):
         cls.first = patch(cls.plugin)
         cls.patched = {name: (cls.plugin / name).read_text() for name in FILES}
         cls.second = patch(cls.plugin)
+        # The real one imports Hermes; its sync_turn is run on its own below.
         (cls.plugin / "__init__.py").write_text("")
         (cls.plugin / "session_auth.py").write_text("class HonchoAuthError(Exception):\n    pass\n")
         sys.path.insert(0, str(cls.tmp))
@@ -100,7 +106,8 @@ class Split(unittest.TestCase):
         self.assertEqual(self.first, "patched")
         self.assertEqual(self.second, "")
         for name in FILES:
-            self.assertEqual((self.plugin / name).read_text(), self.patched[name])
+            if name != "__init__.py":
+                self.assertEqual((self.plugin / name).read_text(), self.patched[name])
             self.assertEqual((self.plugin / (name + ".orig")).read_text(), self.upstream[name])
             self.assertNotEqual(self.patched[name], self.upstream[name])
 
@@ -111,8 +118,8 @@ class Split(unittest.TestCase):
             (other / name).write_text(self.upstream[name].replace("def _resolve_user_peer_id", "def _renamed"))
         run = subprocess.run([sys.executable, str(SCRIPT), str(other), "-public"], capture_output=True, text=True, check=False)
         self.assertNotEqual(run.returncode, 0)
-        self.assertNotIn("homelab", (other / FILES[0]).read_text())
-        self.assertNotIn("homelab", (other / FILES[1]).read_text())
+        for name in FILES:
+            self.assertNotIn("homelab", (other / name).read_text())
 
     def test_which_chats_are_private(self):
         suffix = self.peers.homelab_public_suffix
@@ -159,6 +166,55 @@ class Split(unittest.TestCase):
         self.assertEqual(text, "PRIVATE-ALICE")
         self.assertEqual(manager.asked.count("alice"), 1)
         self.assertNotIn("bob-public", manager.asked)
+
+    def saved(self, text):
+        """What the patched plugin's own sync_turn saves of a turn's message."""
+        tree = ast.parse(self.patched["__init__.py"])
+        turn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "sync_turn")
+        scope = {"__package__": "hlplug", "Optional": Optional, "Dict": Dict, "Any": Any, "sanitize_context": lambda t: t,
+                 "_is_internal_gateway_turn": lambda t: False}
+        exec(compile(ast.Module([turn], []), "sync_turn", "exec"), scope)  # noqa: S102 - the pinned plugin's code
+        kept = []
+        session = types.SimpleNamespace(add_message=lambda role, chunk, **kw: kept.append((role, chunk)))
+        manager = types.SimpleNamespace(get_or_create=lambda key: session, save=lambda s: None,
+                                        resolve_author_peer_id=lambda *a: None)
+        provider = types.SimpleNamespace(
+            _writes_enabled=lambda: True, _ready_or_kick_init=lambda: True, _config=None, _turn_author={}, _manager=manager,
+            _session_key=CHANNEL, _sync_thread=None, _chunk_message=lambda t, limit: [t], _spawn_write=lambda run, *a: run())
+        scope["sync_turn"](provider, text, "the answer")
+        self.assertEqual(kept[-1], ("assistant", "the answer"))
+        return [chunk for role, chunk in kept if role == "user"]
+
+    def test_channel_history_is_not_saved(self):
+        recent = "[Recent channel messages]\n[Bob] BOBS-WORDS\n[Ann] more"
+        unverified = "[Messages prefixed with [unverified] are from people whose identity hasn't been confirmed.]"
+        around = "[Context around the replied-to message]\n[Bob] BOBS-WORDS"
+        mark = "\n\n[New message]\n"
+        for text, want in (
+            (recent + mark + "my own\n\ntwo parts", ["my own\n\ntwo parts"]),
+            (unverified + "\n\n" + recent + mark + "mine", ["mine"]),
+            (around + "\n\n" + recent + mark + "mine", ["mine"]),
+            ("[A note]\n\n" + recent + mark + "mine", ["[A note]\n\nmine"]),
+            # a marker typed in the channel does not let the rest of the history through
+            (recent + mark + "BOBS-WORDS typed this" + mark + "mine", ["mine"]),
+            (recent + "\n\n[New message]", []),
+        ):
+            self.assertEqual(self.saved(text), want, text)
+
+    def test_a_message_without_history_is_saved_whole(self):
+        for text in ("remember my size", "about [Recent channel messages] in general", "a\n\n[New message]\nb"):
+            self.assertEqual(self.saved(text), [text])
+
+    def test_the_pinned_hermes_writes_history_that_way(self):
+        for path, wants in (
+            ("gateway/run_inbound.py", ['f"{event.channel_context}\\n\\n[New message]\\n{message_text}"']),
+            ("plugins/platforms/discord/adapter.py", ['"[Messages prefixed with [unverified] are ', '"[Context around the replied-to message]\\n"',
+                                                      '"[Recent channel messages]\\n"']),
+        ):
+            with urllib.request.urlopen(HERMES_RAW + path, timeout=60) as answer:
+                source = answer.read().decode()
+            for want in wants:
+                self.assertEqual(source.count(want), 1, (path, want))
 
 
 if __name__ == "__main__":

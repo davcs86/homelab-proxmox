@@ -119,6 +119,9 @@ its `memory_workspaces`. Hermes calls its API over the tailnet with that workspa
   peers: `<name>` for DMs and `<name>-public` for every other chat. Every chat is given the public one of every person in
   `agent_memory_people`; only a person's own DMs are given their private one. The patch fails the converge, changing nothing, when the plugin's code is not the pinned ref's: read
   the script against the new code before moving `honcho_plugin_ref`. A private Discord channel counts as a channel.
+- **Channel history.** A mention in a channel gives the model the people's messages since Hermes's last reply there (up to
+  50). The same patch keeps them out of memory: only the mentioning person's own message is saved, with the message it
+  replies to when Discord quotes one.
 - **Tool servers.** `agent_tool_servers` (name, repo, commit, port, tools_include; path and env if needed) runs each as a container of
   the Compose project `tools`, built on the guest from that commit by the repository's own Dockerfile: read-only, no capability, no
   published port, reached by Hermes alone over the network `hermes-tools`. Read the code at the commit before naming it, and hand
