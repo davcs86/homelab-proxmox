@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
-"""Lists, adds and removes this print server's printers for the queue page, and prints a test page on them
+"""Lists, adds and removes this print server's printers for the queue page, and prints a test page on one
 (docs/runbooks/print-host.md).
 
-GET /v1/printers, POST /v1/printers {name, address}, DELETE /v1/printers/<name>, POST /v1/test-pages; a bearer token on
-every call.
+GET /v1/printers, POST /v1/printers {name, address}, DELETE /v1/printers/<name>, POST /v1/printers/<name>/test-page; a
+bearer token on every call.
 """
 import hmac, http.client, http.server, ipaddress, json, os, pwd, re, socket, struct, subprocess, sys, threading, time
 
@@ -222,19 +222,18 @@ class Agent:
             raise Refused(502, "cups_failed")
         print(f"removed {name}", flush=True)
 
-    def test_pages(self):
-        """Prints CUPS's own test page on every queue; the names of those that did not take it."""
-        failed = []
-        for name in sorted(self.cups.names()):
-            try:
-                # Not a second one behind one that still waits: a printer that is off would print them all at once.
-                if not any((j["title"], j["user"]) == (TEST_PAGE, self.cups.user) for j in self.cups.jobs(name, "not-completed")):
-                    self.cups.print_test(name)
-                    print(f"test page on {name}", flush=True)
-            except (OSError, ValueError, http.client.HTTPException, struct.error) as error:
-                print(f"test page on {name}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
-                failed.append(name)
-        return failed
+    def test_page(self, name):
+        if not NAME.fullmatch(name) or name not in self.cups.names():
+            raise Refused(404, "no_such_printer")
+        # Not a second one behind one that still waits: a printer that is off would print them all at once.
+        if any((j["title"], j["user"]) == (TEST_PAGE, self.cups.user) for j in self.cups.jobs(name, "not-completed")):
+            return
+        try:
+            self.cups.print_test(name)
+        except ValueError as error:
+            print(f"test page on {name}: {error}", file=sys.stderr, flush=True)
+            raise Refused(502, "cups_failed") from None
+        print(f"test page on {name}", flush=True)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -274,8 +273,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise Refused(400, "bad_request")
                 agent.change(agent.add, body["name"], body["address"])
                 return self.answer(201, {})
-            if (self.command, self.path) == ("POST", "/v1/test-pages"):
-                return self.answer(200, {"failed": agent.change(agent.test_pages)})
+            if self.command == "POST" and (test := re.fullmatch(r"/v1/printers/([^/]*)/test-page", self.path)):
+                agent.change(agent.test_page, test[1])
+                return self.answer(200, {})
             if self.command == "DELETE" and self.path.startswith("/v1/printers/"):
                 agent.change(agent.remove, self.path.removeprefix("/v1/printers/"))
                 return self.answer(200, {})
