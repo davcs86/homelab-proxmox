@@ -25,17 +25,16 @@ isolate()  # in-process production code starts its children under the allow-list
 WF = ROOT / ".github/workflows"
 PLAY_WF, BACKUP_WF = "home-play.yml", "home-backup-host.yml"
 HOME = (PLAY_WF, BACKUP_WF)  # the workflows whose job reaches a guest
-# {a play's workflow, kept under the name its callers use: what it passes home-play.yml besides its own inputs}
-PLAYS = {"home-db-host.yml": {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45},
-         "home-app-host.yml": {"playbook": "app", "address_variable": "app_tailnet_address"}, "home-guest.yml": {"playbook": "guest"},
-         "home-llm-host.yml": {"playbook": "llm"}, "home-agent-host.yml": {"playbook": "agent"},
-         "home-print-host.yml": {"playbook": "print"}, "home-memory-host.yml": {"playbook": "memory"}}
+# {a guest play: what its caller passes home-play.yml besides the inputs every play takes} (README)
+PLAYS = {"db": {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45},
+         "app": {"playbook": "app", "address_variable": "app_tailnet_address"}, "guest": {"playbook": "guest"},
+         "llm": {"playbook": "llm"}, "agent": {"playbook": "agent"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"}}
 PLAY_INPUTS = {"playbook": ("string", True, None), "address_variable": ("string", False, "ansible_host"),
                "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30)}
 
 
 def play_env(play):
-    """What home-play.yml's jobs read of the inputs a play's workflow passes it."""
+    """What home-play.yml's jobs read of the inputs a play's caller passes it."""
     given = {k: default for k, (_, _, default) in PLAY_INPUTS.items()} | play
     return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"]}
 
@@ -311,7 +310,7 @@ class Fingerprint(unittest.TestCase):
 
 class Trees(unittest.TestCase):
     def test_there_are_three_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, *PLAYS, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
         for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -326,30 +325,17 @@ class Trees(unittest.TestCase):
                 self.assertEqual(doc["permissions"], {"contents": "read"})
                 self.assertNotIn("concurrency", doc)  # the caller's
 
-    def test_a_plays_workflow_takes_what_it_took_and_calls_home_play_with_its_play(self):
-        """A caller of a play's own workflow keeps working: the inputs it had, handed on with the play's four, the
-        secrets inherited, and nothing else in the file."""
-        def plain(inputs):
-            return {k: {x: y for x, y in v.items() if x != "description"} for k, v in inputs.items()}
-
-        own = {k: v for k, v in workflow(PLAY_WF)[True]["workflow_call"]["inputs"].items() if k not in PLAY_INPUTS}
-        self.assertEqual(list(own), ["instance_path", "environment", "site", "platform_repository", "platform_ref", "mode", "checkout", "host",
-                                     "allowed_refs"])
+    def test_every_play_is_a_playbook_here_that_home_play_admits(self):
         for name, play in PLAYS.items():
-            doc = workflow(name)
             with self.subTest(name=name):
-                self.assertEqual(set(doc), {"name", True, "permissions", "jobs"})
-                self.assertEqual(doc[True], {"workflow_call": {"inputs": doc[True]["workflow_call"]["inputs"]}})
-                want = plain(own) | ({} if "host_group" in play else {"host": {"type": "string", "required": True}})
-                self.assertEqual(plain(doc[True]["workflow_call"]["inputs"]), want)
-                self.assertEqual(doc["permissions"], {"contents": "read"})
-                self.assertEqual(doc["jobs"], {"run": {"uses": f"./.github/workflows/{PLAY_WF}", "secrets": "inherit",
-                                                       "with": {k: f"${{{{ inputs.{k} }}}}" for k in own} | play}})
+                self.assertEqual(play["playbook"], name)
                 self.assertLessEqual(set(play), set(PLAY_INPUTS))
-                self.assertTrue((ROOT / f"playbooks/{play['playbook']}.yml").is_file())
-        self.assertEqual(len({play["playbook"] for play in PLAYS.values()}), len(PLAYS))
+                self.assertTrue((ROOT / f"playbooks/{name}.yml").is_file())
+        inputs = workflow(PLAY_WF)[True]["workflow_call"]["inputs"]
+        for k, (kind, required, default) in PLAY_INPUTS.items():
+            self.assertEqual((inputs[k]["type"], inputs[k].get("required", False), inputs[k].get("default")), (kind, required, default))
         admitted = re.findall(r'case "\$PLAY" in ([a-z|]+)\) ;;', step(PLAY_WF, HOME_INPUTS)["run"])
-        self.assertEqual(admitted, ["|".join(sorted(play["playbook"] for play in PLAYS.values()))])
+        self.assertEqual(admitted, ["|".join(sorted(PLAYS))])
 
     def test_three_trees_and_the_platform_first_on_the_roles_path(self):
         for name in [*HOME, PROXMOX]:
@@ -380,9 +366,9 @@ class Trees(unittest.TestCase):
         """One group at a caller's workflow level and on the job it calls deadlocks the run. A caller's group is its file's
         name, with a host's after it: neither holds a `/`, so no caller's group is a host's group here."""
         self.assertIn("/", HOST_GROUP)
-        for name in (*HOME, *PLAYS):
+        for name in HOME:
             self.assertNotRegex(name.removesuffix(".yml"), r"[^a-z-]")
-            self.assertEqual((WF / name).read_text().count("concurrency:"), int(name in HOME))
+            self.assertEqual((WF / name).read_text().count("concurrency:"), 1)
         for name in HOME:
             with self.subTest(name=name):
                 s = step(name, BACKUP_INPUTS if name == BACKUP_WF else HOME_INPUTS)
@@ -1226,7 +1212,7 @@ class HomeJobs(unittest.TestCase):
                 self.assertEqual("nothing ran" in r.stdout, rc != 0)
 
     def test_the_header_comment_is_two_lines_at_most(self):
-        for name in (*HOME, *PLAYS, FACTS_WF):
+        for name in (*HOME, FACTS_WF):
             with self.subTest(name=name):
                 lines = (WF / name).read_text().splitlines()
                 at = lines.index(f"name: {name.removesuffix('.yml')}")
@@ -1236,7 +1222,7 @@ class HomeJobs(unittest.TestCase):
 
     def test_no_job_reaches_a_proxmox_host(self):
         # Guests only: nothing here runs on a node as root, so there is no root-access fingerprint to wrap.
-        for name in (*HOME, *PLAYS):
+        for name in HOME:
             self.assertEqual([n for n in ("pct ", "qm ", "pvesh", FINGERPRINT) if n in (WF / name).read_text()], [], name)
         for name in HOME:
             with self.subTest(name=name):
@@ -1496,7 +1482,7 @@ class FirstJob(unittest.TestCase):
                     Path(d, "inst/nodes").mkdir(parents=True)
                     Path(d, "inst/nodes/example.yml").write_text("site: example\n")
                     r = subprocess.run(argv(name, s, "inputs"), cwd=d, capture_output=True, text=True, check=False, env=child_env(
-                        {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst", **play_env(PLAYS["home-guest.yml"])}))
+                        {"ENVIRONMENT": env_, "SITE": site, "HOST": host, "PLATFORM_INSTANCE_DIR": "inst", **play_env(PLAYS["guest"])}))
                     self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                     self.assertEqual("nothing ran" in r.stdout, rc != 0)
 
@@ -1542,9 +1528,7 @@ class AllowedRefs(unittest.TestCase):
             doc = workflow(f.name)
             given = doc[True]["workflow_call"]["inputs"].get("allowed_refs")
             with self.subTest(name=f.name):
-                if f.name in PLAYS:  # it reads none itself: home-play.yml, which it calls with what it was given, does
-                    self.assertEqual(doc["jobs"]["run"]["with"]["allowed_refs"], "${{ inputs.allowed_refs }}")
-                elif f.name not in REF_GUARDED:
+                if f.name not in REF_GUARDED:
                     self.assertIsNone(given)
                     self.assertNotIn("allowed_refs", f.read_text())
                     continue
