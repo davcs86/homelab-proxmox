@@ -39,16 +39,16 @@ def throwaway_host_key():
 HOST_KEY = throwaway_host_key()
 _VARS = yaml.safe_load((EXAMPLE / "inventory/group_vars/all/main.yml").read_text())
 DEPLOY_KEY, ADMIN_KEYS = _VARS["deploy_ssh_public_key"], _VARS["admin_ssh_public_keys"]
-PLAY_WF = "home-play.yml"  # the one workflow that runs a guest play; each play's own workflow calls it
-GUEST_WORKFLOWS = {"home-guest.yml": "guest", "home-db-host.yml": "db", "home-app-host.yml": "app", "home-llm-host.yml": "llm",
-                   "home-agent-host.yml": "agent", "home-print-host.yml": "print", "home-memory-host.yml": "memory"}
+PLAY_WF = "home-play.yml"  # the one workflow that runs a guest play
+# {a guest play: what its caller passes home-play.yml besides playbook} (README)
+GUEST_PLAYS = {"guest": {}, "db": {"address_variable": "db_tailnet_address", "host_group": "database"},
+                   "app": {"address_variable": "app_tailnet_address"}, "llm": {}, "agent": {}, "print": {}, "memory": {}}
 
 
 def play_env(name):
-    """What home-play.yml's job reads of the play, address variable and group a play's workflow passes it."""
-    (job,) = yaml.safe_load((WF / name).read_text())["jobs"].values()
-    assert job["uses"] == f"./.github/workflows/{PLAY_WF}" and job["with"]["playbook"] == GUEST_WORKFLOWS[name], name
-    given = {k: v.get("default") for k, v in yaml.safe_load((WF / PLAY_WF).read_text())[True]["workflow_call"]["inputs"].items()} | job["with"]
+    """What home-play.yml's job reads of the play, address variable and group a play's caller passes it."""
+    inputs = yaml.safe_load((WF / PLAY_WF).read_text())[True]["workflow_call"]["inputs"]
+    given = {k: v.get("default") for k, v in inputs.items()} | {"playbook": name} | GUEST_PLAYS[name]
     return {"PLAY": given["playbook"], "ADDRESS": given["address_variable"], "GROUP": given["host_group"]}
 
 
@@ -599,7 +599,7 @@ class GuestFacts(unittest.TestCase):
 
 
 def step_named(name, prefix):
-    steps = yaml.safe_load((WF / (PLAY_WF if name in GUEST_WORKFLOWS else name)).read_text())["jobs"]["run"]["steps"]
+    steps = yaml.safe_load((WF / (PLAY_WF if name in GUEST_PLAYS else name)).read_text())["jobs"]["run"]["steps"]
     return next(s for s in steps if s.get("name", "").startswith(prefix) or prefix in s.get("run", ""))
 
 
@@ -613,7 +613,7 @@ class NodeEnvironment(unittest.TestCase):
 
     def test_node_secrets_uses_node_env(self):
         site_key = yaml.safe_load((EXAMPLE / "nodes/example.yml").read_text())["ssh_public_key"]
-        for name, play in GUEST_WORKFLOWS.items():
+        for name, play in ((p, p) for p in GUEST_PLAYS):
             creds = step_named(name, "Credentials")
             self.assertEqual((creds["uses"], creds["with"]["ssh_key"]), (
                 "./home/.github/actions/credentials",
@@ -680,7 +680,7 @@ class NodeEnvironment(unittest.TestCase):
                     self.assertEqual(Path(d, "output").read_text() if Path(d, "output").exists() else "", "")
 
     def test_the_environment_is_production_or_the_sites_and_checked_before_any_secret(self):
-        for name in GUEST_WORKFLOWS:
+        for name in GUEST_PLAYS:
             steps = yaml.safe_load((WF / PLAY_WF).read_text())["jobs"]["run"]["steps"]
             at = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("The inputs"))
             first_secret = next(i for i, s in enumerate(steps) if "secrets." in yaml.safe_dump(s))
@@ -690,7 +690,7 @@ class NodeEnvironment(unittest.TestCase):
                      ("proxmox-other", "other", "vault", 1), ("staging", "", "vault", 1), ("proxmox-", "", "vault", 1),
                      ("production", "", "a b", 1), ("production", "", "-x", 1))
             for environment, site, host, rc in cases:
-                if name != "home-db-host.yml" and not host and rc == 0:
+                if name != "db" and not host and rc == 0:
                     rc = 1  # one guest per run: the play reaches it by the address the runner looks up
                 with self.subTest(name=name, environment=environment, site=site, host=host), tempfile.TemporaryDirectory() as d:
                     shutil.copytree(EXAMPLE, Path(d, "inst"))
@@ -726,10 +726,10 @@ class Update(unittest.TestCase):
         self.assertEqual(rendered["pgbouncer"], pins["db_pgbouncer_package_version"])
 
     def test_update_mode_runs_the_update_play_limited(self):
-        for name, play in GUEST_WORKFLOWS.items():
+        for name, play in ((p, p) for p in GUEST_PLAYS):
             s = step_named(name, "ansible-playbook")
             for host, limit in (("vault", "vault"), ("", "database")):
-                if not host and name != "home-db-host.yml":
+                if not host and name != "db":
                     continue
                 with self.subTest(name=name, host=host), tempfile.TemporaryDirectory() as d:
                     bin_dir = Path(d, "bin")

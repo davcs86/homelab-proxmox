@@ -50,9 +50,8 @@ jobs:
 `guests`: users, sshd, pinned Tailscale), `llm`, `memory` or `print`. Each but `db` takes `host`, and only `playbook`
 besides: `app` adds `address_variable: app_tailnet_address`; `address_variable` is otherwise `ansible_host`, `host_group`
 empty (`host` is required) and `timeout_minutes` 30. Its first job, with no environment and no secret, checks these
-inputs. The workflows named for one play (`home-db-host.yml`, `home-app-host.yml`, `home-guest.yml`, `home-llm-host.yml`,
-`home-agent-host.yml`, `home-memory-host.yml`, `home-print-host.yml`) take the inputs they took and call `home-play.yml`
-with their play's: a caller of one keeps working, and moves to `home-play.yml` before a release removes them. A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
+inputs. `db` is called with `address_variable: db_tailnet_address`, `host_group: database` and `timeout_minutes: 45`.
+A guest whose site file says `secrets: node` is configured with `environment: proxmox-<site>` and `site`: the
 node's key and its `tag:ci-<site>` key, never the deploy key. add-guest calls `home-guest-facts.yml` (no secret) for what
 it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`, which runs `scripts/first-contact.sh`
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
