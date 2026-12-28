@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """roles/memory_host: the Compose project and Honcho's environment rendered with the role's defaults by Ansible's
-templar, the role's assert on the inventory's memory limits, the client side in roles/agent_host, the guest's firewall
-table, and memory-key: its claims and signature, not Honcho's acceptance, which a converge proves (tasks/verify.yml)."""
+templar, the role's assert on the inventory's memory limits, the guest's firewall table, and memory-key: its claims and signature, not Honcho's acceptance, which a converge proves (tasks/verify.yml)."""
 import base64
-import ipaddress
 import hashlib
 import hmac
 import json
@@ -88,44 +86,6 @@ class Project(unittest.TestCase):
         self.assertEqual((env["AUTH_USE_AUTH"], env["SENTRY_ENABLED"]), ("true", "false"))
         self.assertEqual(env["EMBEDDING_MODEL_CONFIG__MODEL"], "nomic-embed-text:v1.5")
         self.assertEqual(services()["memory-deriver"]["extra_hosts"], ["llm:100.64.0.9"])
-
-
-class Client(unittest.TestCase):
-    """roles/agent_host: Hermes calls the memory guest by the name its container resolves, and keeps what it once ran."""
-
-    def agent(self):
-        role, loader = ROLE.parent / "agent_host", DataLoader()
-        variables = {**load(loader, "../../playbooks/group_vars/all/pins.yml"), **load(loader, "../agent_host/defaults/main.yml"),
-                     **load(loader, "../agent_host/vars/main.yml"), "agent_memory": "honcho", "agent_memory_host": "honcho",
-                     "agent_memory_people": [{"name": "ada", "discord": "1" * 18}], "agent_llm_host": "llm",
-                     "_agent_llm_ip": "100.64.0.9", "_agent_memory_ip": "100.64.0.12"}
-        return role, Templar(loader=loader, variables=variables)
-
-    def test_the_plugin_is_pointed_at_the_memory_guest_and_the_container_can_resolve_it(self):
-        role, templar_ = self.agent()
-        plugin = templar_.template(trust_as_template("{{ agent_host_memory_plugin }}"))
-        self.assertEqual((plugin["baseUrl"], plugin["workspace"]), ("http://honcho:8000", "household"))
-        # The plugin drops an environment's key for an address in private or tailnet space (its client.py).
-        with self.assertRaises(ValueError):
-            ipaddress.ip_address(plugin["baseUrl"].split("//")[1].split(":")[0])
-        text = templar_.template(trust_as_template((role / "templates/compose.yaml.j2").read_text()), overrides={"trim_blocks": True})
-        hermes = yaml.safe_load(text)["services"]["hermes"]
-        self.assertEqual(hermes["extra_hosts"], ["llm:100.64.0.9", "honcho:100.64.0.12"])
-        self.assertNotIn("networks", hermes)
-
-    def test_the_key_is_proven_before_the_vms_own_project_is_stopped(self):
-        names = [t["name"] for t in yaml.safe_load((ROLE.parent / "agent_host/tasks/memory.yml").read_text())]
-        self.assertLess(names.index("The memory guest answers Hermes's key for its workspace"),
-                        names.index("The VM's own memory project is stopped and starts no more"))
-
-    def test_retiring_the_vms_own_project_runs_no_docker_command_and_removes_only_its_units(self):
-        tasks = yaml.safe_load((ROLE.parent / "agent_host/tasks/memory.yml").read_text())
-        # Stopping the unit takes the containers down and keeps the named volume; nothing else here runs Docker.
-        self.assertEqual([t["name"] for t in tasks if {"ansible.builtin.shell", "ansible.builtin.raw"} & set(t)
-                          or "docker" in str(t.get("ansible.builtin.command", ""))], [])
-        absent = [t for t in tasks if t.get("ansible.builtin.file", {}).get("state") == "absent"]
-        self.assertEqual([t["ansible.builtin.file"]["path"] for t in absent], ["/etc/systemd/system/{{ item }}"])
-        self.assertEqual([t["loop"] for t in absent], [["memory-dump.timer", "memory-dump.service", "memory.service"]])
 
 
 class Firewall(unittest.TestCase):

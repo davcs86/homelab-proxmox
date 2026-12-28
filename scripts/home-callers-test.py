@@ -28,7 +28,7 @@ HOME = (PLAY_WF, BACKUP_WF)  # the workflows whose job reaches a guest
 # {a guest play: what its caller passes home-play.yml besides the inputs every play takes} (README)
 PLAYS = {"db": {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45},
          "app": {"playbook": "app", "address_variable": "app_tailnet_address"}, "guest": {"playbook": "guest"},
-         "llm": {"playbook": "llm"}, "agent": {"playbook": "agent"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"},
+         "llm": {"playbook": "llm"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"},
          "service-vm": {"playbook": "service-vm"}}
 PLAY_INPUTS = {"playbook": ("string", True, None), "address_variable": ("string", False, "ansible_host"),
                "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30)}
@@ -104,10 +104,10 @@ PIN = {"name": PIN_STEP, "uses": PIN_ACTION, "with": {"repository": "${{ inputs.
 CREDENTIALS_STEP = "Credentials (files only, never echoed)"
 NODE_KEYS = {"ssh_key": "${{ secrets.NODE_SSH_KEY }}", "sops_key": "${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}"}
 GUEST_KEYS = NODE_KEYS | {"ssh_key": "${{ inputs.environment == 'production' && secrets.DEPLOY_SSH_KEY || secrets.NODE_SSH_KEY }}"}
-HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "agent_host", "print_host",
+HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "llm_host", "print_host",
               "memory_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
-              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml",
+              "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/backup.yml",
               "playbooks/print.yml", "playbooks/memory.yml", "playbooks/service-vm.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
@@ -117,7 +117,6 @@ MODULE_KEYS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.buil
 D = "roles/db_host/tasks/{}.yml".format
 P = "roles/pve_host/tasks/{}.yml".format
 L = "roles/llm_host/tasks/{}.yml".format
-A = "roles/agent_host/tasks/{}.yml".format
 R = "roles/print_host/tasks/{}.yml".format
 M = "roles/memory_host/tasks/{}.yml".format
 OLLAMA_TAGS = "/usr/local/bin/ollama list"
@@ -143,20 +142,10 @@ PROBES = {
     (L("models"), "Ollama sees the GPU through the render node"):
         ("journalctl -u ollama.service -b --no-pager -o cat --grep library=Vulkan -n 1", None),
     (L("models"), "Nothing of Ollama listens off the tailnet address"): ("ss -ltnH", None),
-    (A("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ agent_llm_host }}", None),
-    (A("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
-    (A("memory"), "The memory guest's tailnet address"): ("tailscale ip -4 {{ agent_memory_host }}", None),
-    (A("tools"), "Images of the tools project the VM holds"):
-        ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ agent_host_tools_image }}/{{ item.name }}:{{ item.commit }}", None),
     (M("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
     (M("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ memory_llm_host }}", None),
     (M("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
     (M("main"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
-    (A("verify"), "The container is healthy (the gateway runs and Discord is connected)"):
-        ("docker inspect --format {{ '{{' }}.State.Status{{ '}}' }}/{{ '{{' }}.State.Health.Status{{ '}}' }} {{ agent_host_container }}", None),
-    (A("verify"), "The container publishes no port"): ("docker port {{ agent_host_container }}", None),
-    (A("verify"), "The container's main process"): ("docker inspect --format {{ '{{' }}.State.Pid{{ '}}' }} {{ agent_host_container }}", None),
-    (A("verify"), "Nothing of Hermes listens inside the container"): ("nsenter -t {{ _agent_pid.stdout | trim }} -n ss -ltnH", None),
     (R("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
     (R("verify"), "What listens"): ("ss -ltnH", None),
     (P("preflight"), "Where the root filesystem is mounted from"): ("findmnt -n -o SOURCE,FSTYPE /", None),
@@ -1414,7 +1403,6 @@ BESZEL = {
     "playbooks/db.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ db_heartbeat_edge_ip }}"}, "db_host"),
     "playbooks/app.yml": (BESZEL_PUSH, "docker"),
     "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
-    "playbooks/agent.yml": (BESZEL_PULL, "docker"),
     "playbooks/memory.yml": (BESZEL_PULL, "docker"),
     "playbooks/service-vm.yml": (BESZEL_PULL, "docker"),
     "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),

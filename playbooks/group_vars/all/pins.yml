@@ -48,19 +48,10 @@ ollama_linux_amd64_sha256: "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d
 # container); RADV for an integrated Radeon through the render node alone.
 llm_mesa_vulkan_package_version: "25.0.7-2+deb13u1"
 
-# Agent VMs (agent_host): newest Hermes Agent at least two weeks old on 2026-12-18 (v0.23.6, 2026-12-02); v1.0.x was
-# first released on 2026-12-08. The config keys agent_host writes are this version's.
-hermes_version: "0.23.6"
-# nousresearch/hermes-agent:v0.23.6, the index digest Docker Hub's registry answers for the tag (read 2026-12-18).
-hermes_image_sha256: "0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b"
-# nousresearch/hermes-sandbox:v0.23.6-desktop, the image Hermes runs the agent's commands in; same registry, same day.
-hermes_sandbox_image_sha256: "9bcea80aae9d70848750032b6be2da19d17e18a740542e1919e8e07d41608fa2"
-# The memory guest (memory_host) and Hermes's plugin for it (agent_host). Honcho 3.6.0 (2026-11-05) is the server version of
-# the commit the Hermes plugin catalog pins for its honcho plugin (honcho_plugin_ref, in the same repository).
+# The memory guest (memory_host): Honcho 3.6.0 (2026-11-05). A consumer's plugin is of the same release (Hermes's: its own repository).
 honcho_version: "3.6.0"
 # ghcr.io/plastic-labs/honcho:v3.6.0, the index digest the registry answers for the tag (read 2026-12-19).
 honcho_image_sha256: "eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0121099"
-honcho_plugin_ref: "894b88321872e01702a1aa638ddfdde6ad60f173"
 # pgvector/pgvector:pg15 and ollama/ollama:<ollama_version>, Docker Hub's index digests (read 2026-12-20).
 honcho_pgvector_image_sha256: "a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a"
 ollama_image_sha256: "8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd"

@@ -194,15 +194,9 @@ jobs:
           python3 home/tests/pve_host/files-test.py
           python3 home/tests/pve_host/preflight-test.py
       - name: A contained guest's probe (which checks run, the order of the causes, the line the host reads)
-        run: python3 home/scripts/contained-probe-test.py && python3 home/scripts/hermes-config-guard-test.py
+        run: python3 home/scripts/contained-probe-test.py
       - name: The print agent (who may call it, what it adds and removes) against a stand-in CUPS and printer
         run: python3 home/scripts/print-agent-test.py
-      - name: Hermes's memory split (the patch applies to the pinned plugin; no chat but a person's own DM gets their private memory)
-        run: python3 home/scripts/hermes-memory-split-test.py
-      - name: Hermes's calendar block (what creates an event is refused, reading is not)
-        run: python3 home/scripts/hermes-no-calendar-events-test.py
-      - name: Hermes's container memory limits (unchanged without the inventory's setting; an unknown name or a bad value fails)
-        run: python3 home/scripts/agent-container-memory-test.py
       - name: The memory guest (only the API published, on the tailnet address; every model call local; a key names one workspace)
         run: python3 home/scripts/memory-host-test.py
       - name: Root access unchanged, statically (Terraform module, roles, playbooks, templates, workflows)

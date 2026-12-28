@@ -42,7 +42,7 @@ DEPLOY_KEY, ADMIN_KEYS = _VARS["deploy_ssh_public_key"], _VARS["admin_ssh_public
 PLAY_WF = "home-play.yml"  # the one workflow that runs a guest play
 # {a guest play: what its caller passes home-play.yml besides playbook} (README)
 GUEST_PLAYS = {"guest": {}, "db": {"address_variable": "db_tailnet_address", "host_group": "database"},
-                   "app": {"address_variable": "app_tailnet_address"}, "llm": {}, "agent": {}, "print": {}, "memory": {}, "service-vm": {}}
+                   "app": {"address_variable": "app_tailnet_address"}, "llm": {}, "print": {}, "memory": {}, "service-vm": {}}
 
 
 def play_env(name):
