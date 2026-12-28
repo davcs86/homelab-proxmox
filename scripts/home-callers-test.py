@@ -1007,6 +1007,59 @@ class PlanApply(unittest.TestCase):
         self.assertEqual(guard["env"]["FIRST_CONTACT"], "${{ inputs.first_contact }}")
 
 
+class SshLib(unittest.TestCase):
+    """One copy of ssh_to and plain, scripts/ssh-lib.sh: a step that calls either sources it first and defines neither."""
+
+    LIB = ". ../home/scripts/ssh-lib.sh"
+
+    def test_no_workflow_or_action_defines_them_and_every_step_that_calls_one_sources_the_file_first(self):
+        called = 0
+        files = {f: [s for j in yaml.safe_load(f.read_text())["jobs"].values() for s in j.get("steps", [])] for f in sorted(WF.glob("*.yml"))}
+        files.update({f: yaml.safe_load(f.read_text())["runs"]["steps"] for f in sorted(ACTIONS.glob("*/action.yml"))})
+        for f, steps in files.items():
+            self.assertIsNone(re.search(r"\b(ssh_to|plain)\(\)", f.read_text()), f.name)
+            for s in steps:
+                lines = [line.strip() for line in s.get("run", "").splitlines()]
+                calls = [i for i, line in enumerate(lines) if re.search(r"(^|\| |\$\()(ssh_to|plain) ", line)]
+                if calls:
+                    called += 1
+                    self.assertIn(self.LIB, lines, s["name"])
+                    self.assertLess(lines.index(self.LIB), calls[0], s["name"])
+                else:
+                    self.assertNotIn(self.LIB, lines, s.get("name"))
+        self.assertEqual(called, 7)
+
+    def run_lib(self, script, env=None):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for sub in ("bin", "platform", "home", "tmp"):
+            (d / sub).mkdir()
+        (d / "home/scripts").symlink_to(ROOT / "scripts")
+        (d / "bin/ssh").write_text(FAKE_SSH)
+        (d / "bin/ssh").chmod(0o755)
+        (d / "tmp/addresses.json").write_text('{"pve": "100.64.0.1"}')
+        (d / "tmp/other.json").write_text('{"pve": "100.64.0.9"}')
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f"{self.LIB}\n{script}"], cwd=d / "platform",
+                           env=child_env({"PATH": f"{d / 'bin'}:{caller_path()}", "D": str(d), "RUNNER_TEMP": str(d / "tmp"),
+                                          "PLATFORM_INSTANCE_DIR": "../inst", **(env or {})}),
+                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+        return r, (d / "ssh.args").read_text().splitlines() if (d / "ssh.args").exists() else []
+
+    def test_ssh_to_pins_the_hosts_key_and_reads_its_address_from_the_jobs_file_or_the_one_named(self):
+        for env, address in (({}, "100.64.0.1"), ({"SSH_ADDRESSES": "../tmp/other.json"}, "100.64.0.9")):
+            with self.subTest(env=env):
+                r, calls = self.run_lib('ssh_to pve "sudo true" x', env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(calls, ["-o HostKeyAlias=pve -o StrictHostKeyChecking=yes -o UserKnownHostsFile=../inst/inventory/known_hosts "
+                                         f"homelab@{address} sudo true x"])
+
+    def test_plain_stops_the_step_on_a_kind_vmid_or_node_that_is_not_plain(self):
+        for words, rc in (("lxc 101 pve-a", 0), ("vm 9 n1", 0), ("qemu 101 pve", 1), ("lxc 10x pve", 1), ("lxc 101 'pve;id'", 1), ("lxc 101 ''", 1)):
+            with self.subTest(words=words):
+                r, _ = self.run_lib(f"plain {words}; echo after")
+                self.assertEqual((r.returncode, "after" in r.stdout, "not plain" in r.stdout), (rc, rc == 0, rc != 0), r.stdout + r.stderr)
+
+
 AFTER_APPLY = "always() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure' || steps.apply.outcome == 'cancelled')"
 ROOT_ONLY_STEP = "Root-only settings on each managed guest (or the target), on its node; added only, never restarted"
 HOST_KEYS_STEP = "Host keys of adopted guests not yet pinned, read inside each guest (for the summary)"
@@ -1627,7 +1680,7 @@ class HostGuards(unittest.TestCase):
                 self.assertEqual(values["run"], next(s for s in workflow(PLAN_WF)["jobs"]["plan"]["steps"]
                                                      if "sops decrypt" in s.get("run", ""))["run"] + f": > {SUMMARY_MD}\n")
                 # Every step that runs a play or a command on a host, but the fingerprint's save and compare as in apply.
-                reached = [i for i, s in enumerate(steps) if re.search(r"\bssh |ansible-playbook ", s.get("run", ""))
+                reached = [i for i, s in enumerate(steps) if re.search(r"\bssh(_to)? |ansible-playbook ", s.get("run", ""))
                            and not re.search(r"bash -s (save|compare) < ", s["run"])]
                 self.assertEqual(len(reached), 3 if name == PROXMOX else 2)
                 for i in reached:

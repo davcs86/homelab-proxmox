@@ -177,15 +177,7 @@ jobs:
           {
           guests="$(sed -n 's/^import //p' "$RUNNER_TEMP/gate.txt" | tr '\n' ' ')"
           [ -n "${guests// /}" ] || { echo "no guest imported"; exit 0; }
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
           # shellcheck disable=SC2086  # one name per word
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \

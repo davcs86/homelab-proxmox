@@ -223,18 +223,15 @@ jobs:
           PY
           )"
           [ -n "$guests" ] || { echo "no contained guest"; exit 0; }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.proxmox_host_addresses[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          jq '.proxmox_host_addresses' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/host-addresses.json"
+          SSH_ADDRESSES="$RUNNER_TEMP/host-addresses.json"
+          . ../home/scripts/ssh-lib.sh
           ssh_to "${HOSTS%% *}" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
           install -d -m 0700 "$RUNNER_TEMP/root-only/scripts" "$RUNNER_TEMP/root-only/schemas"
           cp ../home/scripts/root-only.sh ../home/scripts/compat-check.py ../home/scripts/guest-firewall.py "$RUNNER_TEMP/root-only/scripts/"
           cp ../home/schemas/site.schema.json "$RUNNER_TEMP/root-only/schemas/"
           python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), sys.stdout)' \
             "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" > "$RUNNER_TEMP/root-only/site.json"
-          jq '.proxmox_host_addresses' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/host-addresses.json"
           # A guest Proxmox does not hold yet has nothing to check: add-guest creates it and installs both.
           held="" absent=""
           for g in $guests; do

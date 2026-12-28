@@ -235,7 +235,7 @@ class FirstContact(unittest.TestCase):
         (ws / "home/scripts").mkdir(parents=True)
         (ws / "platform").mkdir()
         shutil.copy(self.script, ws / "home/scripts/first-contact.sh")
-        for f in ("guest-facts.py", "summary.py"):
+        for f in ("guest-facts.py", "summary.py", "ssh-lib.sh"):
             shutil.copy(ROOT / "scripts" / f, ws / "home/scripts" / f)
         bin_dir = Path(self.env["PATH"].split(":")[0])
         fakes = {
