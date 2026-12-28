@@ -8,6 +8,7 @@ value below is invented.
 |---|---|
 | CUPS on its tailnet address, port 631; nothing on the LAN | the devices the policy grants 631, `tag:ci` on 22 |
 | the agent on the same address, port 8631, once the instance gives it a token | the edge, for the queue page |
+| the Beszel agent on the same address, port 45876 | the edge, whose hub reads the guest's usage |
 
 - **Driverless network printers only:** AirPrint, Mopria or IPP Everywhere. No vendor driver, no USB.
 - **Printers are data, not configuration.** CUPS keeps them in `/etc/cups/printers.conf` and no play adds, changes or removes
@@ -42,7 +43,9 @@ prints:
       tailnet_host_tag: tag:print
 ```
 
-The guest is also in `guests`. The policy needs `tag:print` in `tagOwners` and a grant of `tcp:22` to it from the CI tag.
+The guest is also in `guests`, and in `beszel_systems` as `{name: print, mode: pull}`: without that entry the play stops at
+the Beszel agent, after CUPS. The policy needs `tag:print` in `tagOwners`, a grant of `tcp:22` to it from the CI tag and one of
+`tcp:45876` from the edge's.
 **add-guest** creates it, makes first contact and runs both its plays, **guest** and **print-host**. Later changes: run
 **print-host** with `mode: check`, then `converge`.
 

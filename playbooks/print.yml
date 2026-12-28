@@ -29,3 +29,6 @@
         fail_msg: the print server's settings are for Debian 13's CUPS (2.4)
   roles:
     - print_host
+    - role: beszel_agent
+      vars:
+        beszel_agent_listen_address: "{{ ansible_facts['tailscale0']['ipv4']['address'] | default('') }}"

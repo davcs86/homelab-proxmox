@@ -1417,6 +1417,7 @@ BESZEL = {
     "playbooks/agent.yml": (BESZEL_PULL, "docker"),
     "playbooks/memory.yml": (BESZEL_PULL, "docker"),
     "playbooks/service-vm.yml": (BESZEL_PULL, "docker"),
+    "playbooks/print.yml": (BESZEL_PULL, "print_host"),
     "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),
 }
 
