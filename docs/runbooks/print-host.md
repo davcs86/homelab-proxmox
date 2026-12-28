@@ -70,7 +70,7 @@ again with the new one; devices keep working, since they use the name.
 
 ## The agent
 
-`/usr/local/sbin/print-agent` lets a page list, add and remove printers, and print a test page on all of them, over HTTP
+`/usr/local/sbin/print-agent` lets a page list, add and remove printers, and print a test page on one, over HTTP
 with a bearer token. It is installed once `print_host_agent_token` (32 characters or more) and `print_host_agent_subnet`
 (the site's `lan.subnet`) are set for the group `prints`:
 
@@ -86,7 +86,7 @@ prints:
 | `GET /v1/printers` | every printer: state, warnings, toner, its waiting jobs and last 20 finished ones |
 | `POST /v1/printers` `{"name": "office", "address": "192.0.2.76"}` | asks the device what it is, then makes the queue as above |
 | `DELETE /v1/printers/office` | removes the queue and its waiting jobs |
-| `POST /v1/test-pages` | prints CUPS's own test page (`/usr/share/cups/data/testprint`) on every queue; `failed` names those that did not take it |
+| `POST /v1/printers/office/test-page` | prints CUPS's own test page (`/usr/share/cups/data/testprint`) on that queue |
 
 - A name is 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`; an address is an IPv4 host address of that subnet.
 - It takes only a device that says AirPrint, Mopria or IPP Everywhere at `ipp://<address>/ipp/print`. Every other one gets
