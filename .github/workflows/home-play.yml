@@ -39,7 +39,7 @@ on:
         type: string
         default: ""
       playbook:
-        description: The play, playbooks/<playbook>.yml here (agent, app, db, guest, llm, memory, print or service-vm)
+        description: The play, playbooks/<playbook>.yml here (app, db, guest, llm, memory, print or service-vm)
         type: string
         required: true
       address_variable:
@@ -104,7 +104,7 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in agent|app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;
@@ -168,7 +168,7 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in agent|app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          case "$PLAY" in app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;

@@ -78,13 +78,13 @@ The limits are ceilings and may add up to more than the VM's memory: `memory_swa
 
 1. Add its workspace to `memory_workspaces` if it is new, and run **memory-host**.
 2. On the guest, as root: `memory-key <workspace>`. It prints a key for that workspace alone.
-3. Put the key in the consumer's own secrets file. For an agent VM: `hermes_honcho_api_key`, with `agent_memory_host` and
-   `agent_memory_workspace` in its inventory (`llm-and-agent.md`), then **agent-host**.
+3. Put the key in the consumer's own secrets file, in the repository that deploys it, and run that deploy. The consumer names the
+   guest, never its address: given an IP, Honcho's Hermes plugin sends no key.
 
 ## Dumps and restore
 
 `memory-dump.timer` writes `/var/lib/homelab/memory-dumps/honcho-<time>.dump` nightly and keeps 7; the VM's own backup
-carries them. Restore, on the guest, with every consumer stopped (`systemctl stop hermes` on an agent VM). The first
+carries them. Restore, on the guest, with every consumer stopped (for Hermes, `systemctl stop hermes` on its VM). The first
 line reads the dump through and must succeed before anything is removed. Only the database runs while the dump goes
 in, and a restore that fails leaves it empty and says so:
 
@@ -104,41 +104,13 @@ systemctl start memory
 It ends every key at once, so it is done with every consumer in hand:
 
 1. A new `memory_jwt_secret` in the guest's secrets file, then **memory-host**.
-2. For each consumer: `memory-key <workspace>`, the new key in its secrets file, and its own converge (**agent-host**
-   for an agent VM, which fails if the guest refuses the key).
+2. For each consumer: `memory-key <workspace>`, the new key in its secrets file, and its own deploy.
 
 Between the two steps a consumer's calls are refused. `memory-unreachable` on an agent VM does not show that: it reads
 a route that needs no key.
 
 `memory_db_password` is read by Postgres only when the volume is first made: a new value there stops Honcho. Change it
 in the database first (`ALTER ROLE postgres PASSWORD ...` in `memory-database`), then in the secrets file.
-
-**agent-host** tries its key on the guest at every converge, so it fails while the guest is down or between the two
-steps above; Hermes itself keeps answering without its memory.
-
-## Moving Honcho off an agent VM
-
-Until this guest existed, Honcho ran on the agent VM as that VM's own project `memory`. With the guest converged:
-
-1. On the agent VM: `systemctl cat memory` shows `ExecStop=... compose ... down` with no `-v` (a `-v` would remove the
-   volume at step 4: stop here), and `docker exec memory-embed ollama list` shows the ID `pins.yml` pins for the
-   embedding model (another ID: stop, the vectors are another model's). Then `systemctl stop hermes`,
-   `systemctl start memory-dump.service`, and copy the newest dump of `/var/lib/homelab/memory-dumps` to the memory guest.
-   Two contained guests have no route for the copy: carry it through the node with `qm guest exec` (`--pass-stdin` takes
-   1 MiB a call), and compare `sha256sum` on both.
-2. On the memory guest: restore it (above).
-3. `memory-key <workspace>` on the memory guest; the key goes in the agent VM's secrets file as `hermes_honcho_api_key`,
-   and `agent_memory_host` in its inventory: the guest's name, never its address (given an IP, the plugin sends no key).
-4. **agent-host**: it tries the key on the guest first, then stops the VM's own project, removes its units and points
-   Hermes at the guest. It cannot tell a restored guest from an empty one: step 2 comes first. In `check` mode it fails at
-   `The container is healthy (…)` and only there, because step 1 stopped Hermes; `converge` starts it.
-5. When a fact told before the move is recalled, remove what the VM still holds, by hand: `docker volume rm memory_pgdata
-   memory_embed`, `docker network rm memory-api`, and the folders `/opt/memory`, `/etc/hermes-managed/memory` and
-   `/var/lib/homelab/memory-dumps`.
-
-To go back before step 5: pin the previous release of this repository and run **agent-host**; the volume is still there,
-and the agent VM needs the memory it had (Honcho took about 1 GiB there). What was said after the move stays on the
-memory guest and is not in the old volume.
 
 ## Causes on its monitor
 
