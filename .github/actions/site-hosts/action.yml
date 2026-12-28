@@ -1,0 +1,32 @@
+---
+name: site-hosts
+description: Reads the site file and names the site's hosts and the one Terraform runs on to later steps
+inputs:
+  site:
+    description: The site's name, already checked as plain with a site file
+    required: true
+outputs:
+  hosts:
+    description: The site's hosts, one word each
+    value: ${{ steps.site.outputs.hosts }}
+  tf_host:
+    description: The host Terraform runs on
+    value: ${{ steps.site.outputs.tf_host }}
+# A job's default working directory does not reach a composite action: the step names the platform checkout itself.
+runs:
+  using: composite
+  steps:
+    - name: The site's hosts, and the one Terraform runs on
+      id: site
+      shell: bash
+      working-directory: platform
+      env:
+        SITE: ${{ inputs.site }}
+      run: |
+        python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" >> "$GITHUB_OUTPUT" <<'PY'
+        import sys, yaml
+        site = yaml.safe_load(open(sys.argv[1]))
+        standalone = site["kind"] == "standalone"
+        print("hosts=" + " ".join([site["host"]] if standalone else [m["name"] for m in site["members"]]))
+        print("tf_host=" + (site["host"] if standalone else site["state_host"]))
+        PY

@@ -28,6 +28,9 @@ with `ANSIBLE_ROLES_PATH=roles:../home/roles` and pass the platform's `playbooks
 Two steps every such job repeats are composite actions here, used from `home/` once it is checked out:
 `.github/actions/platform-pin` (only `owner/name` and a full commit SHA reach the platform's checkout) and
 `.github/actions/credentials` (the job's SSH key and SOPS key, which the job passes, to files only the runner's user reads).
+The Terraform jobs of `home-proxmox-plan.yml` and `home-proxmox-apply.yml` share three more: `site-hosts` (the site's
+hosts and the one Terraform runs on), `tailnet-join` (the runner joins the tailnet and writes the hosts' addresses) and
+`imports-hold-root-only` (each guest a plan imports already holds its root-only settings).
 
 ## Calling a workflow
 
