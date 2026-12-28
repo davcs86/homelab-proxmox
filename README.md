@@ -1,5 +1,8 @@
 # homelab-proxmox
 
+**[How this is built](../../../homelab-platform/blob/main/docs/how-this-is-built.md)**: how one person runs this with AI agents,
+including the review that found this repository's first plan wrong before it touched a server.
+
 The home side of the homelab platform: the Terraform module that creates and adopts a Proxmox site's guests
 (`terraform/`) and the site-file schema (`schemas/site.schema.json`); Ansible roles and playbooks for the Proxmox hosts
 (`pve_host`), every configured guest (`guest`) and the guests a node runs (`db_host`, the database host; `app_host`,
