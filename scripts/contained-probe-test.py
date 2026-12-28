@@ -149,6 +149,18 @@ class Probe(unittest.TestCase):
         self.p.CONFIG, self.p.OUT = str(config), str(out)
         self.p.main()
         self.assertRegex(out.read_text(), r"\A[0-9]{10} ok\n\Z")
+        # A fragment it names adds its checks; one that is missing or no mapping fails the probe.
+        config.write_text(json.dumps(self.llm | {"fragments": ["hermes"]}))
+        (self.tmp / "probe.d").mkdir()
+        fragment = self.tmp / "probe.d/hermes.json"
+        for text, want in ((json.dumps({"hermes": self.agent["hermes"]}), "ok"), ("[]", "probe-config"), (None, "probe-config")):
+            fragment.write_text(text) if text else fragment.unlink()
+            self.p.main()
+            self.assertEqual(out.read_text().split()[1], want)
+        fragment.write_text(json.dumps({"hermes": self.agent["hermes"]}))
+        self.cmd["docker inspect"] = (1, "")
+        self.p.main()
+        self.assertEqual(out.read_text().split()[1], "hermes")
         for cause, _, _ in self.p.CHECKS:
             self.assertRegex(cause, r"\A[a-z0-9-]{1,40}\Z")
 

@@ -28,7 +28,8 @@ HOME = (PLAY_WF, BACKUP_WF)  # the workflows whose job reaches a guest
 # {a guest play: what its caller passes home-play.yml besides the inputs every play takes} (README)
 PLAYS = {"db": {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45},
          "app": {"playbook": "app", "address_variable": "app_tailnet_address"}, "guest": {"playbook": "guest"},
-         "llm": {"playbook": "llm"}, "agent": {"playbook": "agent"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"}}
+         "llm": {"playbook": "llm"}, "agent": {"playbook": "agent"}, "print": {"playbook": "print"}, "memory": {"playbook": "memory"},
+         "service-vm": {"playbook": "service-vm"}}
 PLAY_INPUTS = {"playbook": ("string", True, None), "address_variable": ("string", False, "ansible_host"),
                "host_group": ("string", False, ""), "timeout_minutes": ("number", False, 30)}
 
@@ -101,7 +102,7 @@ HOME_ROLES = {"db_host", "app_host", "pve_host", "guest", "contained_guest", "ll
               "memory_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/proxmox-host.yml", "playbooks/guest.yml",
               "playbooks/guest-update.yml", "playbooks/llm.yml", "playbooks/agent.yml", "playbooks/backup.yml",
-              "playbooks/print.yml", "playbooks/memory.yml"]
+              "playbooks/print.yml", "playbooks/memory.yml", "playbooks/service-vm.yml"]
 INSTANCE_CHECK = "../../platform/playbooks/instance-check.yml"
 PLATFORM_VARS = "-e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml"
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
@@ -334,7 +335,7 @@ class Trees(unittest.TestCase):
         inputs = workflow(PLAY_WF)[True]["workflow_call"]["inputs"]
         for k, (kind, required, default) in PLAY_INPUTS.items():
             self.assertEqual((inputs[k]["type"], inputs[k].get("required", False), inputs[k].get("default")), (kind, required, default))
-        admitted = re.findall(r'case "\$PLAY" in ([a-z|]+)\) ;;', step(PLAY_WF, HOME_INPUTS)["run"])
+        admitted = re.findall(r'case "\$PLAY" in ([a-z|-]+)\) ;;', step(PLAY_WF, HOME_INPUTS)["run"])
         self.assertEqual(admitted, ["|".join(sorted(PLAYS))])
 
     def test_three_trees_and_the_platform_first_on_the_roles_path(self):
@@ -1377,6 +1378,7 @@ BESZEL = {
     "playbooks/llm.yml": (BESZEL_PULL, "llm_host"),
     "playbooks/agent.yml": (BESZEL_PULL, "docker"),
     "playbooks/memory.yml": (BESZEL_PULL, "docker"),
+    "playbooks/service-vm.yml": (BESZEL_PULL, "docker"),
     "playbooks/backup.yml": ({**BESZEL_PUSH, "beszel_agent_hub_address": "{{ backup_hub_edge_ip }}"}, None),
 }
 

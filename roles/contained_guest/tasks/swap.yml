@@ -20,7 +20,7 @@
   ansible.builtin.copy:
     dest: /etc/systemd/zram-generator.conf
     content: |
-      # Managed by Ansible (roles/{{ ansible_parent_role_names | first }}).
+      # Managed by Ansible (roles/{{ ansible_parent_role_names | default([]) | first | default('contained_guest') }}).
       [zram0]
       zram-size = {{ contained_guest_swap_mib | int }}
       compression-algorithm = {{ contained_guest_swap_algorithm }}

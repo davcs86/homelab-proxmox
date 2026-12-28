@@ -39,7 +39,7 @@ on:
         type: string
         default: ""
       playbook:
-        description: The play, playbooks/<playbook>.yml here (agent, app, db, guest, llm, memory or print)
+        description: The play, playbooks/<playbook>.yml here (agent, app, db, guest, llm, memory, print or service-vm)
         type: string
         required: true
       address_variable:
@@ -104,7 +104,7 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in agent|app|db|guest|llm|memory|print) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          case "$PLAY" in agent|app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;
@@ -168,7 +168,7 @@ jobs:
               [ -n "$HOST" ] || { echo "::error::proxmox-<site> runs one secrets-node guest: host is required; nothing ran."; exit 1; } ;;
             *) echo "::error::environment is neither production nor proxmox-<site> of the site given; nothing ran."; exit 1 ;;
           esac
-          case "$PLAY" in agent|app|db|guest|llm|memory|print) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
+          case "$PLAY" in agent|app|db|guest|llm|memory|print|service-vm) ;; *) echo "::error::playbook is not a guest play here; nothing ran."; exit 1 ;; esac
           case "$ADDRESS" in
             ansible_host|app_tailnet_address|db_tailnet_address) ;;
             *) echo "::error::address_variable is not one the plays read; nothing ran."; exit 1 ;;
@@ -225,8 +225,9 @@ jobs:
             python3 - "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" "$SITE" "$HOST" > "$RUNNER_TEMP/node-vars.json" <<'PY'
           import json, sys, yaml
           site = yaml.safe_load(open(sys.argv[1]))
+          guest = next(g for g in site["guests"] if g["name"] == sys.argv[3])
           json.dump({"secrets_load_files": [f"nodes/{sys.argv[2]}/guests/{sys.argv[3]}.sops.yaml"],
-                     "deploy_authorized_key": site["ssh_public_key"]}, sys.stdout)
+                     "deploy_authorized_key": "\n".join([site["ssh_public_key"], *guest.get("deploy_keys", [])])}, sys.stdout)
           PY
             node=(-e "@$RUNNER_TEMP/node-vars.json")
           fi

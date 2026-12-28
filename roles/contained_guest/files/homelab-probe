@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """This guest's own verdict, for the Proxmox host's heartbeat (pve-heartbeat reads it): one line in
 /run/homelab/heartbeat, "<epoch> ok" or "<epoch> <cause>", the first failing cause in CHECKS' order. Which checks run is
-/etc/homelab/probe.json's keys (contained_guest and the guest's own role write it). Reads only, but for the guard of Hermes's settings file it runs; never prints a secret."""
+/etc/homelab/probe.json's keys (contained_guest and the guest's own role write it), and those of each file of probe.d it
+names under `fragments`, which another repository's deploy writes. Reads only, but for the guard of Hermes's settings file it runs; never prints a secret."""
 import glob
 import json
 import os
@@ -184,6 +185,19 @@ CHECKS = (
 )
 
 
+def with_fragments(config):
+    """config and the keys of every fragment it names; None, a failing probe, when one is missing or no mapping."""
+    if not isinstance(config, dict):
+        return None
+    out = dict(config)
+    for name in out.pop("fragments", []):
+        fragment = load(os.path.join(os.path.dirname(CONFIG), "probe.d", name + ".json"))
+        if not isinstance(fragment, dict):
+            return None
+        out.update(fragment)
+    return out
+
+
 def verdict(config):
     if not isinstance(config, dict):
         return "probe-config"
@@ -200,7 +214,7 @@ def verdict(config):
 
 
 def main():
-    line = f"{int(time.time())} {verdict(load(CONFIG))}\n"
+    line = f"{int(time.time())} {verdict(with_fragments(load(CONFIG)))}\n"
     tmp = OUT + ".tmp"
     with open(tmp, "w", encoding="ascii") as f:
         f.write(line)
