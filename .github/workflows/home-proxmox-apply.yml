@@ -348,15 +348,7 @@ jobs:
           {
           guests="$(sed -n 's/^import //p' "$RUNNER_TEMP/gate.txt" | tr '\n' ' ')"
           [ -n "${guests// /}" ] || { echo "no guest imported"; exit 0; }
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
           # shellcheck disable=SC2086  # one name per word
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
@@ -590,15 +582,7 @@ jobs:
           fi
           : > "$RUNNER_TEMP/where.txt"
           [ -n "$guests" ] || { echo "no managed guest in the state"; exit 0; }
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
           # An apply that did not end well may have created none or some of its guests: only those Proxmox holds get their settings.
           held=(); [ "$APPLIED" = success ] || held=(--held)
@@ -625,15 +609,7 @@ jobs:
       - name: Changes Proxmox holds for each guest's next restart (pct pending, qm pending)
         run: |
           {
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           install -d -m 0700 "$RUNNER_TEMP/pending"
           while read -r g kind vmid node _ <&3; do
             [[ "$g" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "where.txt names a guest that is not plain"; exit 1; }
@@ -653,15 +629,7 @@ jobs:
           guests="$(python3 ../home/scripts/summary.py missing-keys --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
             --inventory "$PLATFORM_INSTANCE_DIR/inventory" | cut -d ' ' -f 1 | tr '\n' ' ')"
           [ -n "${guests// /}" ] || { echo "every adopted guest's host key is pinned"; exit 0; }
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           ssh_to "$TF_HOST" "sudo pvesh get /cluster/resources --type vm --output-format json" < /dev/null > "$RUNNER_TEMP/resources.json"
           # shellcheck disable=SC2086  # one name per word
           python3 ../home/scripts/summary.py where --site "$PLATFORM_INSTANCE_DIR/nodes/$SITE.yml" \
@@ -685,15 +653,7 @@ jobs:
           {
           set -o pipefail
           trap 'rm -f "$RUNNER_TEMP/join.json"' EXIT
-          plain() {
-            [[ "$1" =~ ^(lxc|vm)$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-              || { echo "where.txt holds a kind, vmid or node that is not plain"; exit 1; }
-          }
-          ssh_to() {
-            local h="$1"; shift
-            ssh -o HostKeyAlias="$h" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PLATFORM_INSTANCE_DIR/inventory/known_hosts" \
-              "homelab@$(jq -r --arg h "$h" '.[$h]' "$RUNNER_TEMP/addresses.json")" "$@"
-          }
+          . ../home/scripts/ssh-lib.sh
           dir="$RUNNER_TEMP/first-contact"
           install -d -m 0700 "$dir"
           python3 ../home/scripts/guest-facts.py --first-contact "$PLATFORM_INSTANCE_DIR" "$SITE" "$TARGET" > "$dir/facts"
