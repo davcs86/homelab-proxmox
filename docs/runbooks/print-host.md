@@ -46,8 +46,8 @@ prints:
 The guest is also in `guests`, and in `beszel_systems` as `{name: print, mode: pull}`: without that entry the play stops at
 the Beszel agent, after CUPS. The policy needs `tag:print` in `tagOwners`, a grant of `tcp:22` to it from the CI tag and one of
 `tcp:45876` from the edge's.
-**add-guest** creates it, makes first contact and runs both its plays, **guest** and **print-host**. Later changes: run
-**print-host** with `mode: check`, then `converge`.
+**add-guest** creates it, makes first contact and runs both its plays, `guest` and `print`. Later changes: run
+**guest** with its name and `mode: check`, then `converge`.
 
 ## Add a printer
 

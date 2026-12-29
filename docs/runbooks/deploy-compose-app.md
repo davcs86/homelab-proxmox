@@ -28,7 +28,7 @@ database host.
 
 ### 1.1 VMs in the instance's inventory (group `apps`; the example's: `app-staging`, `app`)
 
-The **app-host** workflow converges them (`playbooks/app.yml`): the `deploy` and admin users, hardened sshd, pinned Tailscale,
+The **guest** workflow converges them (`playbooks/app.yml`): the `deploy` and admin users, hardened sshd, pinned Tailscale,
 Docker at the edge's releases (Debian 13 builds, `docker_packages_debian13`), the `app` user, `/opt/<app_project>/releases`, the gate
 script and its forced-command key, then checks: compose ≥ 2.17.0, `app` reaches Docker, the gate runs with the pinned arguments,
 and the database host answers on 5432 and 6432. Re-run it after every change to `app-deploy.sh`.
@@ -55,8 +55,8 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
      -e @playbooks/group_vars/all/versions.yml -e @playbooks/group_vars/all/instance.yml \
      -e app_stage=bootstrap -e ansible_user=<cloud-init user> -e ansible_host=<LAN IP>
    ```
-   Check **node-admin → list-devices**: the node carries its tag. Then run **db-host**, which writes the VM's `hostssl` line.
-5. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → app-host** with the host and
+   Check **node-admin → list-devices**: the node carries its tag. Then run **guest** for the database host, which writes the VM's `hostssl` line.
+5. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → guest** with the VM's name and
    mode `check` (changes nothing), then mode `converge`.
 6. **`DEPLOY_KNOWN_HOSTS`** for the app repo: the same line as step 3 with the name the app repo pins (`DEPLOY_HOST`).
 
@@ -146,8 +146,8 @@ The app repo already carries this; it differs from the template in five ways.
 - **Rollback restores images, not schema;** migrations must stay backward compatible. A rolled-back migrator that finds the
   database clean and *ahead* of its own migrations skips that schema; dirty and ahead, it refuses and the rollback fails
   closed (fix by hand, the platform's `docs/runbooks/recovery.md`). This path is tested offline only, not yet against a real rollback.
-- **Gate wait:** 300 s (`app_wait_seconds`, set by **app-host**); twelve services start in dependency order. After any change to
-  `app-deploy.sh`, run **app-host** for each VM.
+- **Gate wait:** 300 s (`app_wait_seconds`, set by **guest**); twelve services start in dependency order. After any change to
+  `app-deploy.sh`, run **guest** for each VM.
 
 Extra inputs per environment, both in GitHub (environment secret) and 1Password (item in the same vault):
 
@@ -172,7 +172,7 @@ Create `mtls-ca` with the other four items: one missing item sends every secret 
 New CA for one environment: in the xstockstrat repo,
 `d=$(mktemp -d) && CERTS_DIR=$d CA_CN=xstockstrat-homelab-<env>-ca scripts/gen-dev-certs.sh >/dev/null && python3 -c 'import base64,json,sys; d=sys.argv[1]; print(base64.b64encode(json.dumps({"ca_cert":open(d+"/_ca/ca.pem").read(),"ca_key":open(d+"/_ca/ca-key.pem").read()}).encode()).decode())' "$d"`, then `rm -rf "$d"`.
 
-Before the first deploy: the VM must be on the tailnet **before** the **db-host** run that writes its `hostssl` line. **app-host**
+Before the first deploy: the VM must be on the tailnet **before** the database host's **guest** run that writes its `hostssl` line. **guest**
 checks only that both ports answer; to prove the role can log in, run from the VM (a user-defined network resolves tailnet names the way the compose project does):
 
 ```sh

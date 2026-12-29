@@ -23,7 +23,7 @@ Per workload (`db_workloads` in `inventory/group_vars/all/main.yml`; the example
 
 ## Manual access
 
-From `laptop` (it must be on the tailnet under that name and owned by your admin user, and the **db-host** workflow must have run while
+From `laptop` (it must be on the tailnet under that name and owned by your admin user, and the **guest** workflow must have run for the database host while
 it was online, because that run writes its `hostssl` line):
 
 ```sh
@@ -35,9 +35,9 @@ PGPASSWORD="$(sops decrypt --extract '["db_role_superadmin_password"]' secrets/h
 `sslmode=verify-full` with `sslrootcert=<file holding db_tls_ca_crt>` also verifies the server (the certificate's name is `db.ts.example.com`).
 Use `superadmin` for repairs, restores and `ALTER` work; use the owner roles through the app, and `admin` for looking around. Without the
 laptop on the tailnet: `ssh ops_admin@db.ts.example.com` (your key from `admin_ssh_public_keys`), then `sudo -u postgres psql`. If a connection is refused with "no pg_hba.conf entry",
-the device was not visible during the last run: confirm it with **node-admin → list-devices** and run **db-host** again.
+the device was not visible during the last run: confirm it with **node-admin → list-devices** and run **guest** again.
 
-Add a device to `db_superadmin_tailnet_hosts` (or `db_admin_tailnet_hosts`) in `inventory/group_vars/all/main.yml`, merge, run **db-host**. Remove it the same way; the next run
+Add a device to `db_superadmin_tailnet_hosts` (or `db_admin_tailnet_hosts`) in `inventory/group_vars/all/main.yml`, merge, run **guest**. Remove it the same way; the next run
 rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them from SOPS as above.
 
 ## First build
@@ -69,7 +69,7 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
      affect only new writes.
    - **A new db from add-guest:** as soon as add-guest's apply job has created the volume,
      `zfs set recordsize=16K compression=lz4 atime=off <dataset>`. `recordsize` and `compression` apply only to what is
-     written afterwards: files the first **db-host** converge wrote before keep the old values until they are rewritten.
+     written afterwards: files the first **guest** converge wrote before keep the old values until they are rewritten.
 4. **Host key**, under the alias `db`. A db guest added with **add-guest** has it read at first contact (the apply job's
    `host_key` output) and pinned into `inventory/known_hosts_guests` by **node-admin → pin-host-key**, within that run. An
    adopted db guest with no `db` line in `known_hosts` or `known_hosts_guests` has it in **proxmox-apply**'s summary: pin it
@@ -81,12 +81,12 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
 5. **Bootstrap**, only for a db container made by hand outside the site file. Skip it for a db guest added with **add-guest**:
    its first contact (`scripts/first-contact.sh`) has created the deploy user (`deploy_user`) with the deploy key and the
    admin keys (`admin_ssh_public_keys`), and joined the tailnet as `db_tailnet_hostname` with a key minted for the inventory's
-   `tailnet_host_tag`; the admin user arrives with the first **db-host** converge, through `tailnet_host`. Skip it for an
+   `tailnet_host_tag`; the admin user arrives with the first **guest** converge, through `tailnet_host`. Skip it for an
    adopted db guest too, which is bootstrapped already. Both go straight to step 6.
    For a container made by hand (once, from an admin machine that has the SOPS key and the SSH key you gave the container for
    root; over the LAN): mint a one-hour key with `--tags tag:db` (the platform's `docs/runbooks/tailnet-devices.md`), then
    from the config repository's checkout with this repository as `home/` and the platform at its pinned commit as `platform/`
-   inside it (the layout the **db-host** workflow uses):
+   inside it (the layout the **guest** workflow uses):
    ```sh
    export DB_TAILSCALE_AUTHKEY=<the key>
    cd platform && export PLATFORM_INSTANCE_DIR=.. && . scripts/instance.sh
@@ -96,22 +96,22 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    ```
    It creates the `deploy` user and your admin user (`admin_user`, keys from `admin_ssh_public_keys`), hardens sshd, installs the pinned Tailscale and joins as `db_tailnet_hostname` with the db host's `tailnet_host_tag` in `inventory/hosts.yml` (`tag:db`). Check
    **node-admin → list-devices**: `db` carries `tag:db`.
-6. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → db-host** with mode `check`
+6. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → guest** with the database host's name and mode `check`
    (`--check`: changes nothing, lists what would change), then with mode `converge`. It installs the pinned packages, writes the
    configuration, creates roles, databases and the TimescaleDB extension, sets passwords, builds the PgBouncer user list from
    PostgreSQL's SCRAM verifiers, and ends with checks: all four listeners answer, `ssl=on`, `max_locks_per_transaction=1024`,
    UTF8, no `pg_hba` errors, the extension version equals `db_timescaledb_version`, and a pooled query succeeds as each workload role.
    A workload host that is not on the tailnet yet gets no `hostssl` line and a message; run again after it joins. Archiving is turned on
    only when the stanza exists (step 7); the same message says what to run.
-7. **Backups.** The first **db-host** run finds no stanza on the edge, leaves `archive_mode` off and says so. On the edge, once
-   (PostgreSQL must be running): `sudo -u pgbackrest pgbackrest --stanza=main stanza-create`. Run **db-host** again: it sees the stanza,
+7. **Backups.** The first **guest** run finds no stanza on the edge, leaves `archive_mode` off and says so. On the edge, once
+   (PostgreSQL must be running): `sudo -u pgbackrest pgbackrest --stanza=main stanza-create`. Run **guest** again: it sees the stanza,
    turns archiving on (one PostgreSQL restart) and ends with `pgbackrest --stanza=main check`. The edge's timers (Sundays a full, Monday to
    Saturday a differential, `pgbackrest_full_schedule` and `pgbackrest_diff_schedule`) are enabled by **deploy** and skip silently until the stanza exists. Take the first
    full by hand (`sudo -u pgbackrest pgbackrest --stanza=main --type=full backup`) and read the repository size against the 15 GB budget.
    After every successful backup the edge pushes to the Gatus endpoint `edge_pgbackrest-backup` (`/usr/local/sbin/pgbackrest-heartbeat`, token
    `gatus_heartbeat_pgbackrest_token`); Gatus alerts through ntfy when 26 h pass without one. It alerts from the first deploy until the first
    backup has run, which is expected, like the other heartbeats before their hosts exist.
-8. **Heartbeat.** **db-host** writes and enables `db-heartbeat.timer` (`roles/db_host/tasks/heartbeat.yml`, the same files
+8. **Heartbeat.** **guest** writes and enables `db-heartbeat.timer` (`roles/db_host/tasks/heartbeat.yml`, the same files
    `pve-setup.py db-heartbeat` installed before). Set in the inventory `db_heartbeat_endpoint` (the Gatus key of the `db-heartbeat`
    monitor, `<group>_<name>`), `db_heartbeat_seconds` and, while the container cannot resolve the status host through DNS,
    `db_heartbeat_edge_ip` (the edge's tailnet IPv4); the token is `gatus_heartbeat_db_token`. The checks connect to
@@ -161,7 +161,7 @@ steady state changes nothing. `pg_hba.conf` is rewritten whole from the template
 ## Upgrading a pin
 
 Edit the pin and its reason in `playbooks/group_vars/all/pins.yml` here; once a release carries it and the config repository's
-callers pin that release, run **db-host**. The packages are held, so
+callers pin that release, run **guest**. The packages are held, so
 nothing changes until you do. The PostgreSQL major, the TimescaleDB version (must match the restore source) and pgBackRest (must equal the
 edge's upstream version, the platform's `pgbackrest_package_version`) move together; a PostgreSQL major upgrade is a new cluster, not a pin bump.
 
@@ -181,5 +181,5 @@ database credentials).
 ## Break glass
 
 `pct enter <id>` on the PVE host reaches the container without the tailnet. `pg_hba.conf` accepts only the tailnet IPs listed and
-loopback, so a lost workload address is fixed by the next **db-host** run. To restore PostgreSQL from the edge repository, run `pgbackrest --stanza=main restore` on the database host after
+loopback, so a lost workload address is fixed by the next **guest** run. To restore PostgreSQL from the edge repository, run `pgbackrest --stanza=main restore` on the database host after
 stopping `postgresql@18-main`; the platform's `docs/runbooks/recovery.md` covers the edge, not this host.

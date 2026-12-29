@@ -23,7 +23,7 @@ for its **proxmox-host** caller, and so on).
   (backup-host runs only the Beszel agent), so its sshd stays as the owner set it. Root on the host still reaches any guest:
   `pct enter <vmid>` for an LXC, or the console (`qm terminal <vmid>` on a VM with `serial0`, or the web UI).
   The backup VM is also reached directly: the site's `NODE_SSH_KEY` logs in to it over SSH as `deploy`, with full sudo
-  (the backup-host workflow), and this fingerprint does not see that path.
+  (the **guest** workflow, for the backup VM), and this fingerprint does not see that path.
 - **A host runs Proxmox VE 9 (Debian 13)** on a ZFS root, with the directory storage `local` and the web UI on 8006;
   `pve_host`'s preflight refuses anything else. The host package pins in `playbooks/group_vars/all/pins.yml` are Debian 13
   builds.
@@ -271,7 +271,7 @@ nothing of the play shows while it runs. Then adopt the node's existing guests, 
 
 - **Every configured guest, the db host included, has an explicit `tailnet_host_tag`** in the inventory, and its
   inventory name is its site-file name. Breaking for an existing db: set `tailnet_host_tag: tag:db` on the db host
-  before running **db-host** at this version, or `tailnet_host`'s argument check fails the play.
+  before running **guest** for the database host at this version, or `tailnet_host`'s argument check fails the play.
 - **Each configured guest's inventory entry** reads both host-key files: its `ansible_ssh_common_args` hold
   `-o HostKeyAlias=<guest> -o StrictHostKeyChecking=yes` and `-o "UserKnownHostsFile={{ inventory_dir }}/known_hosts
   {{ inventory_dir }}/known_hosts_guests"`, since **pin-host-key** writes only `known_hosts_guests`.
