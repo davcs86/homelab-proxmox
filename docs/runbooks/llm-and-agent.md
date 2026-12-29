@@ -109,7 +109,8 @@ service's own, as **guest** does later.
 
 - `contained_guest_swap_mib` in the inventory: compressed swap in the VM's own RAM.
 - `contained_guest_probe_fragments: [<name>]`: the probe also runs the checks of `/etc/homelab/probe.d/<name>.json`, which the
-  service's deploy writes. Until that file exists the probe says `probe-config`.
+  service's deploy writes. Until that file exists the probe says `probe-config`. Each file is checked by itself, so two may hold the same
+  keys; the causes of a file with a `name` start with it (`helperbot-hermes`).
 
 ## Heartbeats and what a red one means
 

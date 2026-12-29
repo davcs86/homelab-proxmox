@@ -163,6 +163,49 @@ class Probe(unittest.TestCase):
         self.assertEqual(out.read_text().split()[1], "hermes")
         for cause, _, _ in self.p.CHECKS:
             self.assertRegex(cause, r"\A[a-z0-9-]{1,40}\Z")
+            # homelab-guest-hermes allows a second bot 20 characters.
+            self.assertRegex(f"{'a' * 20}-{cause}", r"\A[a-z0-9-]{1,40}\Z")
+
+    def two_bots(self):
+        first, second = {"hermes": self.agent["hermes"]}, {"name": "helperbot", "hermes": self.agent["hermes"] | {
+            "container": "helperbot", "config_guard": ["guard2"], "mcp_servers": []}}
+        self.cmd.update({"docker inspect helperbot": (0, "running healthy\n"), "docker inspect hermes": (0, "running healthy\n"), "guard2": (0, "ok\n")})
+        (self.tmp / "probe.d").mkdir(exist_ok=True)
+        self.p.CONFIG = str(self.tmp / "probe.json")
+        for name, content in (("hermes", first), ("helperbot", second)):
+            (self.tmp / f"probe.d/{name}.json").write_text(json.dumps(content))
+        vm = {k: self.agent[k] for k in ("lan_interface", "lan_address")} | {"fragments": ["hermes", "helperbot"]}
+        return self.p.by_file(vm)
+
+    def test_two_bots_are_each_watched(self):
+        down, broken = (0, "exited\n"), (1, "")
+        for failing, want in (({}, "ok"),
+                              ({"docker inspect hermes": down}, "hermes"), ({"docker inspect helperbot": down}, "helperbot-hermes"),
+                              ({"guard": broken}, "hermes-config"), ({"guard2": broken}, "helperbot-hermes-config"),
+                              # The order is the checks', not the files': a bot that is down comes before a sign-in the other waits for.
+                              ({"docker exec": broken}, "mcp-auth-staging"),
+                              ({"docker exec": broken, "docker inspect helperbot": down}, "helperbot-hermes"),
+                              ({"nft": broken, "docker inspect hermes": down}, "hermes"), ({"nft": broken}, "egress-table")):
+            with self.subTest(failing):
+                self.setUp()
+                files = self.two_bots()
+                self.cmd.update(failing)
+                self.assertEqual(self.p.verdict(*files), want)
+
+    def test_one_file_gives_the_verdict_of_one_mapping(self):
+        """What the probe said when it merged the files, for every pair of failures."""
+        fail = {"hermes": {"docker inspect": (1, "")}, "hermes-config": {"guard": (1, "")}, "mcp-auth-staging": {"docker exec": (1, "")},
+                "lan-drift": {"ip": (1, "")}, "egress-table": {"nft": (1, "")}, "mcp-tools-drift": {"sha256sum": (1, "")}}
+        order = [cause for cause, _, _ in self.p.CHECKS]
+        vm = {k: v for k, v in self.agent.items() if k != "hermes"}
+        for a in fail:
+            for b in fail:
+                with self.subTest((a, b)):
+                    self.setUp()
+                    self.cmd.update({**fail[a], **fail[b]})
+                    want = min(a, b, key=order.index)
+                    self.assertEqual(self.p.verdict(vm, {"hermes": self.agent["hermes"]}), want)
+                    self.assertEqual(self.p.verdict(self.agent), want)
 
 
 if __name__ == "__main__":
