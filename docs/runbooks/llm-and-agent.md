@@ -91,7 +91,7 @@ llms:
 ```
 
 The guest is also in `guests`. **add-guest** creates it, passes the render node (root does that, by `root-only.sh`), installs the
-firewall file and makes first contact; then the **guest** play, then **llm-host**. The role installs Ollama from the release archive
+firewall file and makes first contact; then the **guest** play, then the `llm` play (both by **guest**, with the guest's name). The role installs Ollama from the release archive
 pinned by SHA-256 (`pins.yml`), Mesa's Vulkan driver at a held version, binds Ollama to the tailnet address only, pulls each model and
 fails if the digest it holds is not the pinned one (upstream moved the tag: the owner signs off a new digest). A new Ollama or model is
 a pin change and a release, never an in-place upgrade.
@@ -104,8 +104,8 @@ repository of its own, which `home-play.yml` runs at `code_repository` and `code
 `guest_code` in the inventory (`repository`, `ref`, `playbook`); `home-guest.yml` then runs it after the plays here.
 
 The VM needs `options.agent: true` (the host reads its verdict through the guest agent), `secrets: node`, `backup: daily` with one job
-that covers it, and the contained keys above. Order: **add-guest**, which also runs **service-vm**, then the
-service's own deploy.
+that covers it, and the contained keys above. Order: **add-guest**, which also runs the `service-vm` play and then the
+service's own, as **guest** does later.
 
 - `contained_guest_swap_mib` in the inventory: compressed swap in the VM's own RAM.
 - `contained_guest_probe_fragments: [<name>]`: the probe also runs the checks of `/etc/homelab/probe.d/<name>.json`, which the
@@ -130,7 +130,7 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `honcho-db`, `honcho-api`, `honcho-deriver` | on a memory guest: a container of the project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
 | `honcho-queue` | on a memory guest: a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
 | `memory-dump-stale` | on a memory guest: no dump of the database in 26 hours | `systemctl status memory-dump.service` |
-| `probe-config` | `/etc/homelab/probe.json`, or a file of `probe.d` it names, is missing or no JSON mapping | run **service-vm**, or the service's own deploy |
+| `probe-config` | `/etc/homelab/probe.json`, or a file of `probe.d` it names, is missing or no JSON mapping | run **guest** with the VM's name |
 | `lan-drift` | the LAN interface holds an address other than `lan_address` | the router's reservation |
 | `egress-table` | table `inet homelab` is not loaded | `systemctl status homelab-egress` |
 | `job-cloud-pin` | a scheduled job names a provider, model or endpoint other than the local one | `/opt/data/cron/jobs.json` |
@@ -151,6 +151,6 @@ tailscale ping --c 2 <the edge's tailnet name>   # works
 
 ## Updating
 
-**llm-host** / **service-vm** with `mode: update` upgrades Debian packages with the pins held and never reboots. Ollama and Mesa move
+**guest** with `mode: update` upgrades Debian packages with the pins held and never reboots. Ollama and Mesa move
 only by a pin change in this repository's `pins.yml` (a release), a model only by its digest in the inventory, and a service VM's
 service in its own repository.

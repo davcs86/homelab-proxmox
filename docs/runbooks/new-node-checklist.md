@@ -43,8 +43,8 @@ are the example instance's.
    - `.sops.yaml`: the two `secrets/nodes/<site>/` rules, before the default rule;
    - `policy/policy.hujson`: `tag:<site>` and `tag:ci-<site>`, the three grants and their tests;
    - the two `edge_monitors` entries (the `tcp://…:8006` probe and the heartbeat) and the heartbeat's interval;
-   - **the callers:** where the config repository's `proxmox-host`, `proxmox-plan`, `proxmox-apply` and
-     `proxmox-upgrade` callers offer the site as a `choice`, the new site is added to each.
+   - **the callers:** none to change where the config repository's `proxmox-host`, `proxmox-plan`, `proxmox-apply`,
+     `proxmox-upgrade` and `guest` callers take the site as typed text; a caller that offers it as a `choice` gains it.
 4. **Owner, after the merge** (step 4): **init-secrets** with `fill_missing`; **deploy**; the tailnet join with
    `tag:<site>` and **node-admin → approve-device**; **node-admin → mint-key** for the 90-day `tag:ci-<site>` key.
 5. **A second, small PR: the probe's address.** Gatus's plain `tcp://` check resolves with the system resolver, not the
@@ -58,7 +58,7 @@ are the example instance's.
 9. **Adopt the existing guests:** **proxmox-apply** without `plan_sha256`. The plan must read `N to import, 0 to add,
    0 to change, 0 to destroy`; any other line means the site file does not describe a guest as it is: fix the file,
    never apply. Then **proxmox-apply** with the plan's SHA-256; then **proxmox-plan** prints `No changes`.
-10. **Configured guests:** **db-host**, **app-host** or **guest** with `mode: check`, then `converge`, then `converge`
+10. **Configured guests:** **guest** with each guest's name and `mode: check`, then `converge`, then `converge`
     again (`changed=0`). Guests on the shared secrets run with the 24-hour `tag:ci` key: when a run fails with
     `authkey expired`, run **node-admin → mint-ci-key** first.
 

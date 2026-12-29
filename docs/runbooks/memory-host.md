@@ -67,7 +67,7 @@ memory_jwt_secret: …
 ```
 
 The policy: the consumers' tags reach `tag:memory` on 8000, `tag:memory` reaches the LLM guest's tag on 11434, the edge
-reaches it on 45876 (Beszel), and the site's CI tag on 22. Order: **add-guest**, the **guest** play, **memory-host**, then
+reaches it on 45876 (Beszel), and the site's CI tag on 22. Order: **add-guest** (which runs the `guest` and `memory` plays), then
 **proxmox-host** `converge`: until it runs, the node neither pushes the guest's heartbeat nor makes its nightly backup.
 
 `memory_container_memory_mib` (optional) sets a container's memory limit in whole MiB: `memory-database`, `memory-embed`,
@@ -76,7 +76,7 @@ The limits are ceilings and may add up to more than the VM's memory: `memory_swa
 
 ## A consumer
 
-1. Add its workspace to `memory_workspaces` if it is new, and run **memory-host**.
+1. Add its workspace to `memory_workspaces` if it is new, and run **guest** (with the memory guest's name).
 2. On the guest, as root: `memory-key <workspace>`. It prints a key for that workspace alone.
 3. Put the key in the consumer's own secrets file, in the repository that deploys it, and run that deploy. The consumer names the
    guest, never its address: given an IP, Honcho's Hermes plugin sends no key.
@@ -103,7 +103,7 @@ systemctl start memory
 
 It ends every key at once, so it is done with every consumer in hand:
 
-1. A new `memory_jwt_secret` in the guest's secrets file, then **memory-host**.
+1. A new `memory_jwt_secret` in the guest's secrets file, then **guest** (with the memory guest's name).
 2. For each consumer: `memory-key <workspace>`, the new key in its secrets file, and its own deploy.
 
 Between the two steps a consumer's calls are refused. `memory-unreachable` on an agent VM does not show that: it reads
