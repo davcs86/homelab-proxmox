@@ -4,7 +4,9 @@ line it writes. Commands and HTTP reads are replaced; nothing here touches the m
 import importlib.machinery
 import importlib.util
 import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -54,7 +56,6 @@ class Probe(unittest.TestCase):
                 "memory": {"queue_minutes": 30, "dumps": str(self.tmp), "dump_hours": 26}}
 
     def test_each_cause_of_the_memory_and_none_without_it(self):
-        import os
         cases = {"honcho-db": lambda: self.cmd.update({"docker inspect memory-database": (0, "exited\n")}),
                  "honcho-api": lambda: self.cmd.update({"docker exec memory-api": (1, "")}),
                  "honcho-deriver": lambda: self.cmd.update({"docker inspect memory-deriver": (1, "")}),
@@ -135,8 +136,9 @@ class Probe(unittest.TestCase):
         self.assertEqual(self.p.verdict(self.agent), "hermes")
         self.assertEqual(self.p.verdict(self.llm), "ollama")
         self.assertEqual([c for c, _, _ in self.p.CHECKS], ["hermes", "hermes-config", "ollama", "ollama-cpu-spill", "ollama", "gtt-over-budget",
-                                                           "mcp-auth-staging", "lan-drift", "egress-table", "job-cloud-pin", "mcp-tools-drift",
-                                                       "memory-unreachable", "honcho-db", "honcho-api", "honcho-deriver", "honcho-queue", "memory-dump-stale"])
+                                                           "mcp-auth-staging", "lan-drift", "egress-table", "network-rule", "job-cloud-pin", "mcp-tools-drift",
+                                                       "memory-unreachable", "honcho-db", "honcho-api", "honcho-deriver", "honcho-queue", "memory-dump-stale",
+                                                       "data-sync-stale"])
 
     def test_a_check_that_breaks_or_a_missing_configuration_is_a_cause_never_a_crash(self):
         self.p.get = lambda *_a, **_k: 1 / 0
@@ -191,6 +193,24 @@ class Probe(unittest.TestCase):
                 files = self.two_bots()
                 self.cmd.update(failing)
                 self.assertEqual(self.p.verdict(*files), want)
+
+    def test_a_service_s_own_tables_and_its_sync(self):
+        stamp = self.tmp / "synced"
+        stamp.write_text("")
+        mine = {"name": "helperbot", "nft_tables": ["agent-helperbot", "other"], "data_sync": {"stamp": str(stamp), "minutes": 60}}
+        vm = {k: self.agent[k] for k in ("lan_interface", "lan_address")}
+        run, loaded = self.p.run, {"homelab", "agent-helperbot", "other"}
+        self.p.run = lambda argv, timeout=30: (0 if argv[-1] in loaded else 1, "") if argv[0] == "nft" else run(argv, timeout)
+        self.assertEqual(self.p.verdict(vm, mine), "ok")
+        for missing, want in (("agent-helperbot", "helperbot-network-rule"), ("other", "helperbot-network-rule"), ("homelab", "egress-table")):
+            loaded.remove(missing)
+            self.assertEqual(self.p.verdict(vm, mine), want)
+            loaded.add(missing)
+        for age, want in ((59 * 60, "ok"), (61 * 60, "helperbot-data-sync-stale")):
+            os.utime(stamp, (time.time() - age,) * 2)
+            self.assertEqual(self.p.verdict(vm, mine), want)
+        stamp.unlink()
+        self.assertEqual(self.p.verdict(vm, mine), "helperbot-data-sync-stale")
 
     def test_one_file_gives_the_verdict_of_one_mapping(self):
         """What the probe said when it merged the files, for every pair of failures."""
