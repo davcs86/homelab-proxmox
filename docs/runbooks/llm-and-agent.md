@@ -100,7 +100,8 @@ a pin change and a release, never an in-place upgrade.
 
 Group `service_vms` (and `guests`) of the inventory, converged by `playbooks/service-vm.yml`: users, sshd, Tailscale, Docker, the
 Beszel agent, the egress table, swap and the probe. The service's own play does the rest: it can live in a
-repository of its own, which `home-play.yml` runs at `code_repository` and `code_ref`.
+repository of its own, which `home-play.yml` runs at `code_repository` and `code_ref`. The instance names it once, as the host's
+`guest_code` in the inventory (`repository`, `ref`, `playbook`); `home-guest.yml` then runs it after the plays here.
 
 The VM needs `options.agent: true` (the host reads its verdict through the guest agent), `secrets: node`, `backup: daily` with one job
 that covers it, and the contained keys above. Order: **add-guest**, which also runs **service-vm**, then the

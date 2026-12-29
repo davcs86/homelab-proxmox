@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """guest-facts.py [--first-contact] <instance> <site> <guest>: what add-guest needs about one guest, as key=value lines
 for $GITHUB_OUTPUT: tag, recipients (the node's key and the owner's, as .sops.yaml's rule for the guest's join file lists
-them), alias (the inventory hostname), tailnet_name, environment, plays (JSON), configure. Prints nothing and fails, with
+them), alias (the inventory hostname), tailnet_name, environment, plays (JSON), runs (JSON: what home-play.yml is called with for
+each play but guest), code_repository, code_ref and code_playbook (the inventory's guest_code, or empty), configure. Prints nothing and fails, with
 the reason, for a retired or unmanaged guest, one whose inventory entry does not match its configure, a configured one
 with no tailnet_host_tag, or (--first-contact) an adopted or configure: false guest. A configure: false guest is Terraform
-only: empty tag, recipients and alias, plays [], its site-file name as tailnet_name.
+only: empty tag, recipients and alias, plays and runs [], its site-file name as tailnet_name.
 
 guest-facts.py --peer <instance> <environment> <site> <host>: name=<the tailnet name the host joined as>, for the runner to
 look it up (an empty host: the database group's); fails when the environment does not match the host's secrets."""
@@ -19,9 +20,19 @@ import yaml
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 TAG = re.compile(r"tag:[a-z0-9][a-z0-9-]*")
 SSH_ED25519 = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
-PLAYS = (("guests", "guest"), ("database", "db-host"), ("apps", "app-host"), ("llms", "llm-host"),
-         ("backups", "backup-host"), ("prints", "print-host"),
-         ("memories", "memory-host"), ("service_vms", "service-vm"))
+# Inventory group, the play's name in `plays`, and what home-play.yml is called with for it (None: another workflow runs it).
+PLAYS = (("guests", "guest", {"playbook": "guest"}),
+         ("database", "db-host", {"playbook": "db", "address_variable": "db_tailnet_address", "host_group": "database",
+                                  "timeout_minutes": 45}),
+         ("apps", "app-host", {"playbook": "app", "address_variable": "app_tailnet_address"}),
+         ("llms", "llm-host", {"playbook": "llm"}),
+         ("backups", "backup-host", None),
+         ("prints", "print-host", {"playbook": "print"}),
+         ("memories", "memory-host", {"playbook": "memory"}),
+         ("service_vms", "service-vm", {"playbook": "service-vm"}))
+RUN = {"address_variable": "ansible_host", "host_group": "", "timeout_minutes": 30}  # home-play.yml's defaults, every key for a matrix
+REPOSITORY, COMMIT, PLAY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"), re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}"), re.compile(r"[a-z][a-z0-9-]*")
+CODE = ("repository", "ref", "playbook")  # the inventory's guest_code: the play of a guest whose service has its own repository
 
 
 def refuse(why):
@@ -150,7 +161,8 @@ def main():
     environment = f"proxmox-{site_name}" if secrets == "node" else "production"
     if not configure:  # Terraform only: no play, tag, join key or first contact
         for key, value in (("tag", ""), ("recipients", ""), ("alias", ""), ("tailnet_name", name),
-                           ("environment", environment), ("plays", "[]"), ("configure", "false")):
+                           ("environment", environment), ("plays", "[]"), ("runs", "[]"), *((f"code_{k}", "") for k in CODE),
+                           ("configure", "false")):
             print(f"{key}={value}")
         return
 
@@ -161,6 +173,12 @@ def main():
     tag = plain(host["tailnet_host_tag"], "tailnet_host_tag")
     if not TAG.fullmatch(tag):
         refuse(f"{name}'s tailnet_host_tag is not plain")
+
+    code = host.get("guest_code", {})
+    if not isinstance(code, dict) or (code and (set(code) != set(CODE) or not all(isinstance(v, str) for v in code.values()))):
+        refuse(f"{name}'s guest_code is not repository, ref and playbook, each a string")
+    if code and not (REPOSITORY.fullmatch(code["repository"]) and COMMIT.fullmatch(code["ref"]) and PLAY.fullmatch(code["playbook"])):
+        refuse(f"{name}'s guest_code needs an owner/name repository, a full commit SHA as ref and a plain playbook name")
 
     rules = (load(inst / ".sops.yaml").get("creation_rules")) or []
     join = f"secrets/nodes/{site_name}/join/{name}.sops.yaml"
@@ -175,7 +193,9 @@ def main():
 
     for key, value in (("tag", tag), ("recipients", f"{node},{owner}"), ("alias", name),
                        ("tailnet_name", tailnet_name(groups, hostvars, name)), ("environment", environment),
-                       ("plays", json.dumps([p for g, p in PLAYS if g in member_of])), ("configure", "true")):
+                       ("plays", json.dumps([p for g, p, _ in PLAYS if g in member_of])),
+                       ("runs", json.dumps([RUN | run for g, p, run in PLAYS if g in member_of and run and p != "guest"])),
+                       *((f"code_{k}", code.get(k, "")) for k in CODE), ("configure", "true")):
         print(f"{key}={value}")
 
 

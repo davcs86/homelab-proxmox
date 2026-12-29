@@ -3,6 +3,7 @@
 caller pins, the platform at the commit the caller's platform callers pin), the mode check before any secret, check mode
 that changes nothing, shared roles that come from the platform, and home-check, which holds no secret and runs
 compat-check.py with the platform's tags. Needs the platform checked out beside this repository."""
+import importlib.util
 import json
 import re
 import shutil
@@ -54,12 +55,13 @@ UPGRADE = "home-proxmox-upgrade.yml"
 BUMP = "home-bump-proxmox.yml"  # its own suite: scripts/bump-proxmox-test.py
 CHECK_WF = "home-check.yml"
 FACTS_WF = "home-guest-facts.yml"
+GUEST_WF = "home-guest.yml"  # every play a guest's groups give it, each through home-play.yml
 DRIFT_WF = "platform-drift.yml"
 HOST_GROUP = "home-host/"  # a production host's concurrency group, before the host's name
 FIRST_JOBS = ("confirm", "inputs", "ref")  # no environment, no secret: what the job after them needs
 # The caller's ref against allowed_refs: the first step of the first job of every workflow that reads a secret.
 REF_STEP, REF_INPUT = "The caller's ref is one allowed_refs admits", {"type": "string", "default": "refs/heads/main"}
-REF_GUARDED = {"home-play.yml": "inputs", "home-backup-host.yml": "ref", "home-bump-proxmox.yml": "ref", "home-proxmox-apply.yml": "ref",
+REF_GUARDED = {"home-play.yml": "inputs", "home-guest.yml": "ref", "home-backup-host.yml": "ref", "home-bump-proxmox.yml": "ref", "home-proxmox-apply.yml": "ref",
                "home-proxmox-host.yml": "confirm", "home-proxmox-plan.yml": "inputs", "home-proxmox-upgrade.yml": "confirm"}
 SETUP = "./platform/.github/actions/setup"  # the platform's controller setup; its `requirements` input defaults to deploy
 def checkout_pin():
@@ -318,7 +320,7 @@ class Fingerprint(unittest.TestCase):
 
 class Trees(unittest.TestCase):
     def test_there_are_three_and_they_are_called_only(self):
-        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF]))
+        self.assertEqual(sorted(p.name for p in WF.glob("home-*.yml")), sorted([*HOME, PROXMOX, PLAN_WF, APPLY_WF, UPGRADE, BUMP, CHECK_WF, FACTS_WF, GUEST_WF]))
         for name in [*HOME, PROXMOX]:
             doc = workflow(name)
             with self.subTest(name=name):
@@ -1352,6 +1354,83 @@ class HomeJobs(unittest.TestCase):
                 self.assertIn("runner-tailnet.sh down", job(name)["steps"][-1]["run"])
 
 
+class GuestPlays(unittest.TestCase):
+    """home-guest.yml: a caller names a site and a guest; guest-facts.py's one table says which plays it gets and how
+    home-play.yml is called for each. A new kind of guest is a playbook and a row there, not a caller."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("guest_facts", ROOT / "scripts/guest-facts.py")
+        self.facts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.facts)
+
+    def test_the_table_names_every_guest_play_once_with_what_home_play_takes(self):
+        runs = [run for _, _, run in self.facts.PLAYS if run]
+        self.assertEqual({run["playbook"]: run for run in runs}, PLAYS)
+        self.assertEqual(len(runs), len(PLAYS))
+        self.assertEqual([p for _, p, run in self.facts.PLAYS if run is None], ["backup-host"])  # home-backup-host.yml runs it
+        for column in (0, 1):
+            self.assertEqual(len({row[column] for row in self.facts.PLAYS}), len(self.facts.PLAYS))
+        inputs = workflow(PLAY_WF)[True]["workflow_call"]["inputs"]
+        self.assertEqual(self.facts.RUN, {k: inputs[k]["default"] for k in ("address_variable", "host_group", "timeout_minutes")})
+
+    def test_it_takes_a_site_and_a_guest_and_holds_no_secret_environment_or_step(self):
+        doc = workflow(GUEST_WF)
+        self.assertEqual(set(doc[True]), {"workflow_call"})
+        self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in doc[True]["workflow_call"]["inputs"].items()},
+                         {"instance_path": ("string", False, "."), "site": ("string", True, None), "guest": ("string", True, None),
+                          "platform_repository": ("string", True, None), "platform_ref": ("string", True, None),
+                          "mode": ("string", False, "check"), "checkout": ("string", False, "sha"),
+                          "allowed_refs": ("string", False, "refs/heads/main")})
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertNotIn("concurrency", doc)  # the caller's
+        self.assertEqual(list(doc["jobs"]), ["ref", "facts", "guest", "plays", "code", "backup"])
+        for name, j in doc["jobs"].items():
+            if name == "ref":
+                continue
+            self.assertFalse({"steps", "environment", "runs-on"} & set(j))
+        self.assertNotIn("secrets.", (WF / GUEST_WF).read_text())
+
+    def test_the_guest_play_runs_first_and_the_rest_as_the_facts_give_them(self):
+        jobs = workflow(GUEST_WF)["jobs"]
+        pin = {"instance_path": "${{ inputs.instance_path }}", "platform_repository": "${{ inputs.platform_repository }}",
+               "platform_ref": "${{ inputs.platform_ref }}"}
+        self.assertEqual(jobs["facts"], {"needs": "ref", "uses": f"./.github/workflows/{FACTS_WF}",
+                                         "with": {**pin, "site": "${{ inputs.site }}", "guest": "${{ inputs.guest }}"}})
+        one = {**pin, "environment": "${{ needs.facts.outputs.environment }}", "site": "${{ inputs.site }}", "mode": "${{ inputs.mode }}",
+               "checkout": "${{ inputs.checkout }}", "host": "${{ needs.facts.outputs.alias }}",
+               "allowed_refs": "${{ inputs.allowed_refs }}"}
+        self.assertEqual(jobs["guest"], {"needs": ["ref", "facts"], "if": "contains(fromJSON(needs.facts.outputs.plays), 'guest')",
+                                         "uses": f"./.github/workflows/{PLAY_WF}", "with": {**one, "playbook": "guest"}, "secrets": "inherit"})
+        plays = jobs["plays"]
+        self.assertEqual((plays["needs"], plays["uses"], plays["secrets"]), (["ref", "facts", "guest"], f"./.github/workflows/{PLAY_WF}", "inherit"))
+        self.assertEqual(plays["strategy"], {"fail-fast": False, "matrix": {"run": "${{ fromJSON(needs.facts.outputs.runs) }}"}})
+        self.assertEqual(plays["with"], {**one, **{k: f"${{{{ matrix.run.{k} }}}}" for k in ("playbook", *self.facts.RUN)}})
+        # update upgrades packages whatever the play (the guest job does it once); an empty matrix is an error, not a skip.
+        for needle in ("!cancelled()", "inputs.mode != 'update'", "needs.facts.outputs.runs != '[]'", "needs.facts.result == 'success'",
+                       "(needs.guest.result == 'success' || needs.guest.result == 'skipped')"):
+            self.assertIn(needle, plays["if"])
+        self.assertEqual(set(plays["with"]) - set(workflow(PLAY_WF)[True]["workflow_call"]["inputs"]), set())
+
+    def test_a_play_of_another_repository_runs_last_and_the_backup_vm_through_its_own_workflow(self):
+        jobs = workflow(GUEST_WF)["jobs"]
+        one = {"instance_path": "${{ inputs.instance_path }}", "platform_repository": "${{ inputs.platform_repository }}",
+               "platform_ref": "${{ inputs.platform_ref }}", "environment": "${{ needs.facts.outputs.environment }}",
+               "site": "${{ inputs.site }}", "mode": "${{ inputs.mode }}", "checkout": "${{ inputs.checkout }}",
+               "host": "${{ needs.facts.outputs.alias }}", "allowed_refs": "${{ inputs.allowed_refs }}"}
+        code = jobs["code"]
+        self.assertEqual((code["needs"], code["uses"], code["secrets"]), (["ref", "facts", "guest", "plays"], f"./.github/workflows/{PLAY_WF}", "inherit"))
+        self.assertEqual(code["with"], {**one, "playbook": "${{ needs.facts.outputs.code_playbook }}",
+                                        "code_repository": "${{ needs.facts.outputs.code_repository }}",
+                                        "code_ref": "${{ needs.facts.outputs.code_ref }}"})
+        for needle in ("needs.ref.result == 'success' && !cancelled()", "inputs.mode != 'update'", "needs.facts.outputs.code_repository != ''",
+                       "(needs.guest.result == 'success' || needs.guest.result == 'skipped')",
+                       "(needs.plays.result == 'success' || needs.plays.result == 'skipped')"):
+            self.assertIn(needle, code["if"])
+        self.assertEqual(jobs["backup"], {"needs": ["ref", "facts"], "if": "contains(fromJSON(needs.facts.outputs.plays), 'backup-host')",
+                                          "uses": f"./.github/workflows/{BACKUP_WF}", "with": one, "secrets": "inherit"})
+        self.assertEqual(set(one) - set(workflow(BACKUP_WF)[True]["workflow_call"]["inputs"]), set())
+
+
 class GuestFacts(unittest.TestCase):
     """home-guest-facts.yml: add-guest's facts about one guest, from the caller's newest main; no environment, no secret."""
 
@@ -1363,7 +1442,8 @@ class GuestFacts(unittest.TestCase):
         self.assertEqual({k: (v["type"], v.get("required", False), v.get("default")) for k, v in call["inputs"].items()},
                          {"instance_path": ("string", False, "."), "site": ("string", True, None), "guest": ("string", True, None),
                           "platform_repository": ("string", True, None), "platform_ref": ("string", True, None)})
-        keys = ["tag", "recipients", "alias", "tailnet_name", "environment", "plays", "configure"]
+        keys = ["tag", "recipients", "alias", "tailnet_name", "environment", "plays", "runs", "code_repository", "code_ref", "code_playbook",
+                "configure"]
         self.assertEqual({k: v["value"] for k, v in call["outputs"].items()}, {k: f"${{{{ jobs.facts.outputs.{k} }}}}" for k in keys})
         self.assertEqual(job(FACTS_WF)["outputs"], {k: f"${{{{ steps.facts.outputs.{k} }}}}" for k in keys})
         self.assertEqual(doc["permissions"], {"contents": "read"})
@@ -1645,7 +1725,7 @@ class AllowedRefs(unittest.TestCase):
                               env=child_env({"REF": ref, "ALLOWED_REFS": allowed}))
 
     def test_every_workflow_that_reads_a_secret_takes_allowed_refs_and_no_other_does(self):
-        reads = [f.name for f in sorted(WF.glob("home-*.yml")) if "secrets." in f.read_text()]
+        reads = [f.name for f in sorted(WF.glob("home-*.yml")) if re.search(r"secrets\.|secrets: inherit", f.read_text())]
         self.assertEqual(reads, sorted(REF_GUARDED))
         for f in sorted(WF.glob("home-*.yml")):
             doc = workflow(f.name)
@@ -1670,7 +1750,9 @@ class AllowedRefs(unittest.TestCase):
                     self.assertEqual(head, {"runs-on": "ubuntu-24.04", "timeout-minutes": 5, "permissions": {}, "defaults": head["defaults"],
                                             "steps": [self.guard(name)]})
                 self.assertEqual(self.guard(name), self.guard(PLAY_WF), "one check, the same in every workflow")
-                self.assertEqual(yaml.safe_dump(jobs).count("inputs.allowed_refs"), 1)
+                # Read once; a workflow that calls another here hands the same list on in `with`.
+                own = {k: {x: y for x, y in j.items() if x != "with"} for k, j in jobs.items()}
+                self.assertEqual(yaml.safe_dump(own).count("inputs.allowed_refs"), 1)
                 for k, j in jobs.items():
                     if k == first:
                         continue
