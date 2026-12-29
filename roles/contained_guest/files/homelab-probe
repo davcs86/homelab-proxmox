@@ -185,36 +185,32 @@ CHECKS = (
 )
 
 
-def with_fragments(config):
-    """config and the keys of every fragment it names; None, a failing probe, when one is missing or no mapping."""
-    if not isinstance(config, dict):
-        return None
-    out = dict(config)
-    for name in out.pop("fragments", []):
-        fragment = load(os.path.join(os.path.dirname(CONFIG), "probe.d", name + ".json"))
-        if not isinstance(fragment, dict):
-            return None
-        out.update(fragment)
-    return out
+def by_file(config):
+    """config and every fragment it names, each checked by itself: two bots' fragments hold the same keys. None for one that
+    does not load. homelab-guest-hermes's deploy looks for this function's name before it adds a second bot."""
+    names = config.get("fragments", []) if isinstance(config, dict) else []
+    return [config, *(load(os.path.join(os.path.dirname(CONFIG), "probe.d", name + ".json")) for name in names)]
 
 
-def verdict(config):
-    if not isinstance(config, dict):
+def verdict(*configs):
+    """The first failing cause in CHECKS' order, whichever file it is in; a file's `name` stands before its causes."""
+    if not all(isinstance(config, dict) for config in configs):
         return "probe-config"
     for cause, key, check in CHECKS:
-        if key not in config:
-            continue
-        try:
-            good = check(config)
-        except Exception:  # noqa: BLE001 (a check that breaks is a failing check, named by its cause)
-            good = False
-        if not good:
-            return cause
+        for config in configs:
+            if key not in config:
+                continue
+            try:
+                good = check(config)
+            except Exception:  # noqa: BLE001 (a check that breaks is a failing check, named by its cause)
+                good = False
+            if not good:
+                return f"{config['name']}-{cause}" if "name" in config else cause
     return "ok"
 
 
 def main():
-    line = f"{int(time.time())} {verdict(with_fragments(load(CONFIG)))}\n"
+    line = f"{int(time.time())} {verdict(*by_file(load(CONFIG)))}\n"
     tmp = OUT + ".tmp"
     with open(tmp, "w", encoding="ascii") as f:
         f.write(line)
