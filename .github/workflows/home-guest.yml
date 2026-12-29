@@ -1,0 +1,160 @@
+---
+name: home-guest
+
+# Every play a guest's inventory groups give it (home-guest-facts.yml), each as home-play.yml runs it: the guest play, then
+# the rest. A caller names the site and the guest only; a guest gets a play by joining its group. update runs once.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      site:
+        description: The guest's site (nodes/<site>.yml)
+        type: string
+        required: true
+      guest:
+        description: A configured guest of the site (its name in the site file and the inventory)
+        type: string
+        required: true
+      platform_repository:
+        description: The platform repository the caller's platform workflows call (owner/name)
+        type: string
+        required: true
+      platform_ref:
+        description: The platform commit the caller's platform workflows pin (full SHA)
+        type: string
+        required: true
+      mode:
+        description: check, converge or update
+        type: string
+        default: check
+      checkout:
+        description: The caller's tree at the commit that called (sha) or at the newest main (main)
+        type: string
+        default: sha
+      allowed_refs:
+        description: Shell glob patterns, space-separated; the caller's ref (github.ref) must match one, or nothing runs
+        type: string
+        default: refs/heads/main
+
+permissions:
+  contents: read
+
+jobs:
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The caller's ref is one allowed_refs admits
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        run: |
+          set -f; IFS=$' \t\n'
+          [ -n "$REF" ] || { echo "::error::the caller's ref is empty; nothing ran."; exit 1; }
+          for pattern in $ALLOWED_REFS; do
+            case "$REF" in $pattern) exit 0 ;; esac
+          done
+          echo "::error::the caller's ref '$REF' matches no pattern of allowed_refs ('$ALLOWED_REFS'); nothing ran."; exit 1
+
+  facts:
+    needs: ref
+    uses: ./.github/workflows/home-guest-facts.yml
+    with:
+      instance_path: ${{ inputs.instance_path }}
+      site: ${{ inputs.site }}
+      guest: ${{ inputs.guest }}
+      platform_repository: ${{ inputs.platform_repository }}
+      platform_ref: ${{ inputs.platform_ref }}
+
+  guest:
+    needs: [ref, facts]
+    if: contains(fromJSON(needs.facts.outputs.plays), 'guest')
+    uses: ./.github/workflows/home-play.yml
+    with:
+      instance_path: ${{ inputs.instance_path }}
+      playbook: guest
+      environment: ${{ needs.facts.outputs.environment }}
+      site: ${{ inputs.site }}
+      platform_repository: ${{ inputs.platform_repository }}
+      platform_ref: ${{ inputs.platform_ref }}
+      mode: ${{ inputs.mode }}
+      checkout: ${{ inputs.checkout }}
+      host: ${{ needs.facts.outputs.alias }}
+      allowed_refs: ${{ inputs.allowed_refs }}
+    secrets: inherit
+
+  # update upgrades the guest's packages whatever the play: the guest job, which every configured guest has, does it once.
+  plays:
+    needs: [ref, facts, guest]
+    if: >-
+      ${{ needs.ref.result == 'success' && !cancelled() && inputs.mode != 'update' && needs.facts.result == 'success'
+      && needs.facts.outputs.runs != '[]'
+      && (needs.guest.result == 'success' || needs.guest.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.facts.outputs.runs) }}
+    uses: ./.github/workflows/home-play.yml
+    with:
+      instance_path: ${{ inputs.instance_path }}
+      playbook: ${{ matrix.run.playbook }}
+      address_variable: ${{ matrix.run.address_variable }}
+      host_group: ${{ matrix.run.host_group }}
+      timeout_minutes: ${{ matrix.run.timeout_minutes }}
+      environment: ${{ needs.facts.outputs.environment }}
+      site: ${{ inputs.site }}
+      platform_repository: ${{ inputs.platform_repository }}
+      platform_ref: ${{ inputs.platform_ref }}
+      mode: ${{ inputs.mode }}
+      checkout: ${{ inputs.checkout }}
+      host: ${{ needs.facts.outputs.alias }}
+      allowed_refs: ${{ inputs.allowed_refs }}
+    secrets: inherit
+
+  # The play of a guest whose service has a repository of its own (the inventory's guest_code), after the plays here.
+  code:
+    needs: [ref, facts, guest, plays]
+    if: >-
+      ${{ needs.ref.result == 'success' && !cancelled() && inputs.mode != 'update' && needs.facts.result == 'success'
+      && needs.facts.outputs.code_repository != ''
+      && (needs.guest.result == 'success' || needs.guest.result == 'skipped')
+      && (needs.plays.result == 'success' || needs.plays.result == 'skipped') }}
+    uses: ./.github/workflows/home-play.yml
+    with:
+      playbook: ${{ needs.facts.outputs.code_playbook }}
+      code_repository: ${{ needs.facts.outputs.code_repository }}
+      code_ref: ${{ needs.facts.outputs.code_ref }}
+      instance_path: ${{ inputs.instance_path }}
+      environment: ${{ needs.facts.outputs.environment }}
+      site: ${{ inputs.site }}
+      platform_repository: ${{ inputs.platform_repository }}
+      platform_ref: ${{ inputs.platform_ref }}
+      mode: ${{ inputs.mode }}
+      checkout: ${{ inputs.checkout }}
+      host: ${{ needs.facts.outputs.alias }}
+      allowed_refs: ${{ inputs.allowed_refs }}
+    secrets: inherit
+
+  # The backup VM (group backups) has a workflow of its own, which also runs its update.
+  backup:
+    needs: [ref, facts]
+    if: contains(fromJSON(needs.facts.outputs.plays), 'backup-host')
+    uses: ./.github/workflows/home-backup-host.yml
+    with:
+      instance_path: ${{ inputs.instance_path }}
+      environment: ${{ needs.facts.outputs.environment }}
+      site: ${{ inputs.site }}
+      platform_repository: ${{ inputs.platform_repository }}
+      platform_ref: ${{ inputs.platform_ref }}
+      mode: ${{ inputs.mode }}
+      checkout: ${{ inputs.checkout }}
+      host: ${{ needs.facts.outputs.alias }}
+      allowed_refs: ${{ inputs.allowed_refs }}
+    secrets: inherit

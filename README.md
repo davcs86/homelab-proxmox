@@ -52,6 +52,13 @@ jobs:
     secrets: inherit
 ```
 
+`home-guest.yml` is the caller's way to a guest: given `site`, `guest` and `mode`, it reads which plays the guest's
+inventory groups give it (`scripts/guest-facts.py`'s `PLAYS`, the one table of group, play and what `home-play.yml` is
+called with) and runs the `guest` play, then the rest. A new guest is a site-file entry and an inventory host; a new
+kind of guest is a playbook and a row of that table. A guest of group `backups` is run through `home-backup-host.yml`.
+A guest whose service has a repository of its own names it in the inventory, as the host's `guest_code` (`repository`,
+`ref`: a full commit SHA, `playbook`); that play runs last, as `home-play.yml` runs a `code_repository`.
+
 `home-play.yml` runs one guest play, `playbooks/<playbook>.yml`: `app`, `db`, `guest` (any guest of group
 `guests`: users, sshd, pinned Tailscale), `llm`, `memory`, `print` or `service-vm`. Each but `db` takes `host`, and only `playbook`
 besides: `app` adds `address_variable: app_tailnet_address`; `address_variable` is otherwise `ansible_host`, `host_group`

@@ -45,6 +45,18 @@ on:
       plays:
         description: JSON list of the plays it gets (guest, db-host, app-host, llm-host, backup-host, print-host, memory-host, service-vm)
         value: ${{ jobs.facts.outputs.plays }}
+      runs:
+        description: JSON list of what home-play.yml is called with for each of its plays but guest (playbook, address_variable, host_group, timeout_minutes)
+        value: ${{ jobs.facts.outputs.runs }}
+      code_repository:
+        description: The repository that holds its service's play (the inventory's guest_code), or empty
+        value: ${{ jobs.facts.outputs.code_repository }}
+      code_ref:
+        description: The commit of that repository to run
+        value: ${{ jobs.facts.outputs.code_ref }}
+      code_playbook:
+        description: The play there, playbooks/<name>.yml
+        value: ${{ jobs.facts.outputs.code_playbook }}
       configure:
         description: The site file's configure (true or false)
         value: ${{ jobs.facts.outputs.configure }}
@@ -69,6 +81,10 @@ jobs:
       tailnet_name: ${{ steps.facts.outputs.tailnet_name }}
       environment: ${{ steps.facts.outputs.environment }}
       plays: ${{ steps.facts.outputs.plays }}
+      runs: ${{ steps.facts.outputs.runs }}
+      code_repository: ${{ steps.facts.outputs.code_repository }}
+      code_ref: ${{ steps.facts.outputs.code_ref }}
+      code_playbook: ${{ steps.facts.outputs.code_playbook }}
       configure: ${{ steps.facts.outputs.configure }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

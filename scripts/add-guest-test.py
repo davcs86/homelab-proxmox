@@ -361,30 +361,63 @@ def peer(inst, environment, site, host):
     return r
 
 
+NO_CODE = {"code_repository": "", "code_ref": "", "code_playbook": ""}  # a guest whose plays are all here
+
+
 class GuestFacts(unittest.TestCase):
+    def test_guest_facts_names_the_play_of_a_guest_whose_service_has_its_own_repository(self):
+        """The inventory's guest_code (repository, ref, playbook) is output as it stands, or the guest is refused."""
+        good = {"repository": "o/homelab-guest-x", "ref": "a" * 64, "playbook": "x"}
+
+        def given(code):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d)
+            inst, _ = fixture_instance(d)
+            f = inst / "inventory/hosts.yml"
+            hosts = yaml.safe_load(f.read_text())
+            group = next(g for g in hosts["all"]["children"].values() if "app" in (g.get("hosts") or {}))
+            group["hosts"]["app"] = {**(group["hosts"]["app"] or {}), "guest_code": code}
+            f.write_text(yaml.safe_dump(hosts, sort_keys=False))
+            return facts(inst, "app")
+
+        r, out = given(good)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({k: out[f"code_{k}"] for k in good}, good)
+        self.assertEqual(out["plays"], '["guest", "app-host"]')
+        for bad in ({**good, "ref": "main"}, {**good, "ref": "a" * 39}, {**good, "repository": "homelab-guest-x"},
+                    {**good, "repository": "o/x y"}, {**good, "playbook": "../x"}, {**good, "playbook": "X"},
+                    {k: v for k, v in good.items() if k != "ref"}, {**good, "extra": "1"}, {**good, "ref": 1}, "o/x", [good]):
+            with self.subTest(bad=bad):
+                r, out = given(bad)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual((r.stdout, "guest_code" in r.stderr), ("", True))
     def test_guest_facts_outputs(self):
         with tempfile.TemporaryDirectory() as d:
             inst, recipients = fixture_instance(d)
             want = {
                 "db": {"tag": "tag:db", "alias": "db", "tailnet_name": "pg", "environment": "production",
-                       "plays": '["guest", "db-host"]', "configure": "true"},
+                       "plays": '["guest", "db-host"]', "configure": "true",
+                       "runs": json.dumps([{"address_variable": "db_tailnet_address", "host_group": "database", "timeout_minutes": 45,
+                                            "playbook": "db"}])},
                 "app": {"tag": "tag:app", "alias": "app", "tailnet_name": "app", "environment": "production",
-                        "plays": '["guest", "app-host"]', "configure": "true"},
+                        "plays": '["guest", "app-host"]', "configure": "true",
+                        "runs": json.dumps([{"address_variable": "app_tailnet_address", "host_group": "", "timeout_minutes": 30,
+                                             "playbook": "app"}])},
                 "vault": {"tag": "tag:vault", "alias": "vault", "tailnet_name": "vault", "environment": "proxmox-example",
-                          "plays": '["guest"]', "configure": "true"},
+                          "plays": '["guest"]', "runs": "[]", "configure": "true"},
             }
             for guest, expected in want.items():
                 with self.subTest(guest=guest):
                     r, out = facts(inst, guest)
                     self.assertEqual(r.returncode, 0, r.stderr)
-                    self.assertEqual(out, {**expected, "recipients": recipients})
-                    self.assertEqual(len(r.stdout.splitlines()), 7)
+                    self.assertEqual(out, {**expected, **NO_CODE, "recipients": recipients})
+                    self.assertEqual(len(r.stdout.splitlines()), 11)
             # configure: false is Terraform only: no tag, join key or play, and the site-file name.
             r, out = facts(inst, "backup")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(out, {"tag": "", "recipients": "", "alias": "", "tailnet_name": "backup", "environment": "production",
-                                   "plays": "[]", "configure": "false"})
-            self.assertEqual(len(r.stdout.splitlines()), 7)
+                                   "plays": "[]", "runs": "[]", **NO_CODE, "configure": "false"})
+            self.assertEqual(len(r.stdout.splitlines()), 11)
 
     def test_guest_facts_backup_host_secrets_node(self):
         """An adopted secrets: node guest in group backups (only there) runs backup-host alone, from proxmox-<site>."""
@@ -400,7 +433,7 @@ class GuestFacts(unittest.TestCase):
             r, out = facts(inst, "vault2")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(out, {"tag": "tag:backup", "recipients": recipients, "alias": "vault2", "tailnet_name": "vault2",
-                                   "environment": "proxmox-example", "plays": '["backup-host"]', "configure": "true"})
+                                   "environment": "proxmox-example", "plays": '["backup-host"]', "runs": "[]", **NO_CODE, "configure": "true"})
             r, _ = facts(inst, "vault2", "example", "--first-contact")
             self.assertNotEqual(r.returncode, 0)
             self.assertEqual(r.stdout, "")
