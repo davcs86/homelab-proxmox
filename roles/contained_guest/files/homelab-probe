@@ -98,6 +98,11 @@ def table(_c):
     return run(["nft", "list", "table", "inet", "homelab"])[0] == 0
 
 
+def tables(c):
+    """The tables a service of this guest loaded beside the guest's own are there."""
+    return all(run(["nft", "list", "table", "inet", name])[0] == 0 for name in c["nft_tables"])
+
+
 def jobs_local(c):
     """Every stored job names no provider, model and endpoint, or the allowed ones. No jobs file: no job."""
     h = c["hermes"]
@@ -163,6 +168,11 @@ def memory_dump(c):
     return bool(dumps) and time.time() - max(os.path.getmtime(d) for d in dumps) < int(c["memory"]["dump_hours"]) * 3600
 
 
+def data_sync(c):
+    """The sync wrote its time stamp within the configuration's minutes: a timer that is off or a run that hangs leaves it old."""
+    return time.time() - os.path.getmtime(c["data_sync"]["stamp"]) < int(c["data_sync"]["minutes"]) * 60
+
+
 # cause, the configuration key that turns it on, the check. The order is the order of the causes reported.
 CHECKS = (
     ("hermes", "hermes", hermes),
@@ -174,6 +184,7 @@ CHECKS = (
     ("mcp-auth-staging", "hermes", mcp_auth),
     ("lan-drift", "lan_address", lan),
     ("egress-table", "lan_address", table),
+    ("network-rule", "nft_tables", tables),
     ("job-cloud-pin", "hermes", jobs_local),
     ("mcp-tools-drift", "hermes", config_held),
     ("memory-unreachable", "memory_api", memory_reachable),
@@ -182,6 +193,7 @@ CHECKS = (
     ("honcho-deriver", "memory", honcho_deriver),
     ("honcho-queue", "memory", honcho_queue),
     ("memory-dump-stale", "memory", memory_dump),
+    ("data-sync-stale", "data_sync", data_sync),
 )
 
 

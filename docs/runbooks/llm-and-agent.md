@@ -131,9 +131,11 @@ Each guest writes `/run/homelab/heartbeat` every two minutes (`<epoch> ok` or `<
 | `honcho-db`, `honcho-api`, `honcho-deriver` | on a memory guest: a container of the project is not running or does not answer | `systemctl status memory`; `docker logs memory-api` |
 | `honcho-queue` | on a memory guest: a message has waited more than 30 minutes for the deriver | `docker logs memory-deriver`; is the model on `llm` answering |
 | `memory-dump-stale` | on a memory guest: no dump of the database in 26 hours | `systemctl status memory-dump.service` |
+| `data-sync-stale` | the service's sync (`data_sync` in its file) has not ended well for as many minutes as the file allows | its unit's `journalctl` |
 | `probe-config` | `/etc/homelab/probe.json`, or a file of `probe.d` it names, is missing or no JSON mapping | run **guest** with the VM's name |
 | `lan-drift` | the LAN interface holds an address other than `lan_address` | the router's reservation |
 | `egress-table` | table `inet homelab` is not loaded | `systemctl status homelab-egress` |
+| `network-rule` | a table of the service's own (`nft_tables` in its file) is not loaded | the unit that loads it; run the service's own deploy |
 | `job-cloud-pin` | a scheduled job names a provider, model or endpoint other than the local one | `/opt/data/cron/jobs.json` |
 | `mcp-tools-drift` | the managed settings on the VM are not what the last run rendered | run the service's own deploy |
 
