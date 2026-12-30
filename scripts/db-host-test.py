@@ -83,13 +83,15 @@ class Extensions(unittest.TestCase):
 
 class Start(unittest.TestCase):
     def test_a_service_that_waits_for_the_tailnet_address_tries_again(self):
-        """After a power cut the address came later than the wait lasts, and the database stayed down."""
+        """After a power cut the address came later than the wait lasts, and the database stayed down. A server stopped on
+        purpose without systemctl leaves a failed unit too, and must not come back."""
         drop_in = task("postgres.yml", "name", "Start order for services that bind to the tailnet address")
         self.assertEqual(templar(db_pg_service="postgresql@18-main", pgbackrest_repo_enabled=True).template(drop_in["loop"]),
                          ["postgresql@18-main", "pgbouncer", "pgbackrest-server"])
         service = drop_in["ansible.builtin.copy"]["content"].split("[Service]\n")[1].splitlines()
-        self.assertEqual([line.split("=")[0] for line in service], ["ExecStartPre", "Restart"])
-        self.assertEqual(service[1], "Restart=on-failure")
+        self.assertTrue(service[0].startswith("ExecStartPre=/usr/local/sbin/wait-tailnet-ip "))
+        self.assertIn("Restart=on-failure", service)
+        self.assertIn("RestartPreventExitStatus=0", service)
 
 
 class Limits(unittest.TestCase):

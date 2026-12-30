@@ -189,4 +189,4 @@ database credentials).
 
 `pct enter <id>` on the PVE host reaches the container without the tailnet. `pg_hba.conf` accepts only the tailnet IPs listed and
 loopback, so a lost workload address is fixed by the next **guest** run. To restore PostgreSQL from the edge repository, run `pgbackrest --stanza=main restore` on the database host after
-stopping `postgresql@18-main`; the platform's `docs/runbooks/recovery.md` covers the edge, not this host.
+`systemctl stop postgresql@18-main`, also when it looks down: a server that failed is started again. The platform's `docs/runbooks/recovery.md` covers the edge, not this host.
