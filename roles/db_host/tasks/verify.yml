@@ -34,7 +34,7 @@
   ansible.builtin.command: "psql -X -tA -d {{ item.database | quote }} -c \"SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'\""
   become: true
   become_user: postgres
-  loop: "{{ db_workloads }}"
+  loop: "{{ db_timescaledb_workloads }}"
   loop_control:
     label: "{{ item.database }}"
   register: _ts_versions

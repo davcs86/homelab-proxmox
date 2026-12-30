@@ -1,17 +1,19 @@
 ---
 # This repository's pins, each with its reason; the platform's come from its versions.yml (-e, home-*.yml).
 
-# DB host (Debian 13 LXC): newest 18 in PGDG's trixie index on 2026-10-25, released 2026-08-13 (older than two weeks).
-db_postgresql_package_version: "18.6-1.pgdg13+2"
+# DB host (Debian 13 LXC): 18.7 (2026-11-12) is a security release, and db_pgvector_package_version's package needs it.
+db_postgresql_package_version: "18.7-1.pgdg13+5"
+# DB host: pgvector 1.0.0 from PGDG; it depends on postgresql-18 (>> 18.7).
+db_pgvector_package_version: "1.0.0-1.pgdg13+1"
 # DB host: 1.26.1 was 11 days old on 2026-10-25; max_prepared_statements needs 1.21 or newer.
 db_pgbouncer_package_version: "1.26.0-4.pgdg13+1"
 # DB host: the edge's upstream pgBackRest (pgbackrest_package_version); repo-host mode needs both sides equal.
 db_pgbackrest_package_version: "2.59.2-1.pgdg13+1"
-# DB host: 2.31.0 was five days old on 2026-10-25; 2.30.2 (2026-09-29) needs PostgreSQL 18.6 or newer, and a restore
-# needs the source's version. Apache build ("oss"): compression needs the community build.
-db_timescaledb_version: "2.30.2"
+# DB host: 2.30.3 (2026-11-18) supports PostgreSQL 18.7; its changelog: on 18.7 every scheduled job fails with an
+# earlier version. A restore needs the source's version. Apache build ("oss"): compression needs the community build.
+db_timescaledb_version: "2.30.3"
 # DB host: the Debian 13 build of db_timescaledb_version.
-db_timescaledb_package_version: "2.30.2~debian13-1806"
+db_timescaledb_package_version: "2.30.3~debian13-1807"
 
 # templates/app-deploy: released 2026-10-02, 2.41.x under two weeks; op.sig verified against 1Password's signing key.
 app_deploy_op_cli_version: "2.40.0"
@@ -55,6 +57,9 @@ honcho_image_sha256: "eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0
 # pgvector/pgvector:pg15 and ollama/ollama:<ollama_version>, Docker Hub's index digests (read 2026-12-20).
 honcho_pgvector_image_sha256: "a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a"
 ollama_image_sha256: "8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd"
+# postgres:18-alpine, Docker Hub's index digest (read 2026-12-29; its pg_dump is 18.7), the client of an external database:
+# Honcho's image has no pg_dump, and one older than the server (db_postgresql_package_version) is refused.
+honcho_pg_client_image_sha256: "8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 # The embedding model, on CPU beside Honcho: the SHA-256 of registry.ollama.ai's manifest for the tag (read 2026-12-25;
 # the tag latest named the same manifest). The database's vector columns are its dimensions: another model, a new database.
 honcho_embedding_model: "nomic-embed-text:v1.5"

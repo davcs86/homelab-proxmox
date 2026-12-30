@@ -4,6 +4,7 @@
   ansible.builtin.assert:
     that:
       - memory_llm_host is defined and memory_llm_host in groups.get('llms', [])
+      - memory_db_host is not defined or memory_db_host in groups.get('database', [])
       - memory_model is defined
       - memory_model in (hostvars[memory_llm_host].llm_models | default([]) | map(attribute='name') | list)
       - memory_host_workspaces | length > 0
@@ -12,8 +13,8 @@
       - memory_host_swap_mib | int >= 0 and memory_host_swap_mib | int <= 8192
     fail_msg: >-
       {{ inventory_hostname }} needs, in the inventory: memory_llm_host (a host of group llms), memory_model (one of its
-      llm_models) and memory_workspaces (plain names, each once); memory_swap_mib, if set, is 0 to 8192
-      (docs/runbooks/memory-host.md)
+      llm_models) and memory_workspaces (plain names, each once); memory_db_host, if set, is a host of group database;
+      memory_swap_mib, if set, is 0 to 8192 (docs/runbooks/memory-host.md)
     quiet: true
 
 - name: The guest's secrets hold what Honcho needs
@@ -60,10 +61,19 @@
   check_mode: false
   failed_when: _memory_llm.rc != 0 or _memory_llm.stdout_lines | length != 1
 
-- name: Hold the two addresses for the files below
+- name: The database host's tailnet address
+  ansible.builtin.command: tailscale ip -4 {{ memory_db_host }}
+  register: _memory_db
+  changed_when: false
+  check_mode: false
+  failed_when: _memory_db.rc != 0 or _memory_db.stdout_lines | length != 1
+  when: memory_db_host is defined
+
+- name: Hold the addresses for the files below
   ansible.builtin.set_fact:
     _memory_ip: "{{ _memory_ip_read.stdout | trim }}"
     _memory_llm_ip: "{{ _memory_llm.stdout | trim }}"
+    _memory_db_ip: "{{ _memory_db.stdout | default('') | trim }}"
 
 - name: Egress table, LAN checks and the probe
   ansible.builtin.import_role:
@@ -75,6 +85,7 @@
         queue_minutes: "{{ memory_host_queue_minutes | int }}"
         dumps: "{{ memory_host_dumps }}"
         dump_hours: 26
+        db: "{{ memory_host_db }}"
 
 - name: Folders of the project, its secrets and its dumps
   ansible.builtin.file:
@@ -114,6 +125,24 @@
     owner: root
     group: root
     mode: "0600"
+  when: memory_db_host is not defined
+  no_log: true
+  notify: Restart memory
+
+- name: The external database's address and password, for the client
+  ansible.builtin.copy:
+    content: |
+      PGHOST={{ memory_db_host }}
+      PGPORT=5432
+      PGUSER={{ memory_host_db.user }}
+      PGDATABASE={{ memory_host_db.user }}
+      PGPASSWORD={{ edge_secrets.memory_db_password }}
+      PGSSLMODE=require
+    dest: "{{ memory_host_secrets }}/client.env"
+    owner: root
+    group: root
+    mode: "0600"
+  when: memory_db_host is defined
   no_log: true
   notify: Restart memory
 
@@ -129,7 +158,10 @@
 
 - name: Images the VM holds
   ansible.builtin.command: docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}
-  loop: ["{{ memory_host_image }}", "{{ memory_host_database_image }}", "{{ memory_host_embed_image }}"]
+  loop:
+    - "{{ memory_host_image }}"
+    - "{{ memory_host_client_image if memory_db_host is defined else memory_host_database_image }}"
+    - "{{ memory_host_embed_image }}"
   register: _memory_images
   changed_when: false
   failed_when: false
@@ -168,6 +200,12 @@
     enabled: true
     state: started
     daemon_reload: true
+
+# Only now: until compose.yaml is replaced it names this file, and Compose starts no project whose env_file is missing.
+- name: The environment of the database this project no longer uses is removed
+  ansible.builtin.file:
+    path: "{{ memory_host_secrets }}/{{ 'client' if memory_db_host is not defined else 'database' }}.env"
+    state: absent
 
 - name: Embedding models the project holds
   ansible.builtin.command: docker exec memory-embed ollama list

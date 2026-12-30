@@ -16,7 +16,7 @@ Three layers hold that, each checked on every run:
 
 | Layer | What | Installed by | Checked by |
 |---|---|---|---|
-| Proxmox firewall | `/etc/pve/firewall/<vmid>.fw`: outbound to private ranges dropped except DHCP and DNS to `lan.dhcp`/`lan.dns` and Tailscale's UDP 41641 to the site's other contained guests (so two of them talk directly, not through a relay); inbound only that port from those guests | `root-only.sh` (**add-guest**), with `firewall=1` on the guest's NIC | **proxmox-host** in either mode (`root-only.sh --check`), and `pve-heartbeat` every minute (`guest-firewall`) |
+| Proxmox firewall | `/etc/pve/firewall/<vmid>.fw`: outbound to private ranges dropped except DHCP and DNS to `lan.dhcp`/`lan.dns` and Tailscale's UDP 41641 to its peers: the site's other contained guests and those its `lan_peers` names; inbound only that port from them | `root-only.sh` (**add-guest**), with `firewall=1` on the guest's NIC | **proxmox-host** in either mode (`root-only.sh --check`), and `pve-heartbeat` every minute (`guest-firewall`) |
 | Table `inet homelab` in the guest | the same rules from inside, plus no forwarding to the LAN from containers; IPv6 off on the LAN interface | role `contained_guest` | the guest's probe (`egress-table`, `lan-drift`) |
 | Address | a fixed MAC in the site file and `lan_address`, the lease the router reserves for it | the owner, on the router | the role (it refuses another address) and the probe |
 
@@ -35,6 +35,11 @@ to the host from the LAN once more after the switch, the way you always do, befo
 A contained guest states `lan_address`, `nameserver`, `backup` (`daily`: exactly one `backup_jobs` entry covers it; `none`: none does),
 one NIC with `mac`, and the site states `lan` (`host_address`, `subnet`, `gateway`, `dhcp`, `dns`). `compat-check.py` checks the address
 against the subnet and the other addresses, and the backup choice against `backup_jobs`.
+
+`lan_peers: [<guest>]` names guests that are not contained and state a `lan_address` (checked the same way). Without it, two tailnet
+machines of which one is contained and the other not talk through a relay; with it they talk directly over UDP 41641, and nothing else.
+It takes both a rewrite of the host's firewall file (**proxmox-apply** or **add-guest**) and the guest's own converge: with only
+one of them the path stays relayed, and nothing reports it.
 
 ## Memory budget
 

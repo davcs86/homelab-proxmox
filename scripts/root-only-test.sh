@@ -206,7 +206,8 @@ cat > "$work/gpu.json" <<'EOF'
  "lan": {"host_address": "192.0.2.10", "subnet": "192.0.2.0/24", "gateway": "192.0.2.1", "dhcp": "192.0.2.1", "dns": "192.0.2.1"},
  "guests": [{"name": "llm", "kind": "lxc", "vmid": 210, "root_only": ["tun", "dev:/dev/dri/renderD128:gid=992"],
              "contained": true, "lan_address": "192.0.2.50"},
-            {"name": "agent", "kind": "vm", "vmid": 211, "contained": true, "lan_address": "192.0.2.51"}]}
+            {"name": "agent", "kind": "vm", "vmid": 211, "contained": true, "lan_address": "192.0.2.51", "lan_peers": ["db"]},
+            {"name": "db", "kind": "lxc", "vmid": 212, "lan_address": "192.0.2.52"}]}
 EOF
 gpu() { bash "$work/scripts/root-only.sh" "$work/gpu.json" "$@"; }
 llm="$work/root/etc/pve/lxc/210.conf"
@@ -248,6 +249,14 @@ printf 'name: agent\nnet0: virtio=02:00:00:00:02:11,bridge=vmbr0\n' > "$agent"
 gpu agent > /dev/null
 if grep -qx 'qm set 211 --net0 virtio=02:00:00:00:02:11,bridge=vmbr0,firewall=1' "$CALLS" && grep -qx 'IN ACCEPT -source 192.0.2.50 -dest 192.0.2.51 -p udp -dport 41641' "$fw/211.fw"
 then pass "a contained VM gets the same"; else fail "a contained VM gets the same" "$(cat "$CALLS")"; fi
+# A named peer (lan_peers): one rule each way for udp/41641, before the DROP lines, and in no other guest's file.
+want='OUT ACCEPT -source 192.0.2.51 -dest 192.0.2.52 -p udp -dport 41641
+OUT DROP -dest +guest/nonpublic
+IN ACCEPT -source 192.0.2.52 -dest 192.0.2.51 -p udp -dport 41641
+IN DROP'
+if [ "$(grep -Fx -e "$want" "$fw/211.fw")" = "$want" ] && [ "$(grep -c '192\.0\.2\.52' "$fw/211.fw")" = 2 ] \
+  && ! grep -q '192\.0\.2\.52' "$fw/210.fw"
+then pass "a named LAN peer is in its namer's file only"; else fail "a named LAN peer is in its namer's file only" "$(cat "$fw/211.fw")"; fi
 # The node must filter guests and leave itself unfiltered: otherwise nothing is written and --check names why.
 rm "$fw/211.fw"; printf 'name: agent\nnet0: virtio=02:00:00:00:02:11,bridge=vmbr0\n' > "$agent"
 for broken in cluster-off host-on host-missing nftables stopped; do

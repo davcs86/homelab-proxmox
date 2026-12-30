@@ -12,14 +12,14 @@ contained_guest_site: >-
 contained_guest_site_name: "{{ contained_guest_site.site | default('<site>') }}"
 contained_guest_entry: "{{ contained_guest_site.guests | selectattr('name', 'equalto', inventory_hostname) | first | default({}) }}"
 contained_guest_lan: "{{ contained_guest_site.lan }}"
-# The other contained guests of the site that exist: the only LAN peers, for Tailscale's direct path (udp/41641).
+# The other contained guests and the named lan_peers, unless down: the only LAN peers (udp/41641), as guest-firewall.py.
 contained_guest_peers: >-
-  {{ contained_guest_site.guests | selectattr('contained', 'defined') | selectattr('contained')
-     | rejectattr('name', 'equalto', inventory_hostname) | rejectattr('state', 'defined')
-     | map(attribute='lan_address') | list
-     + contained_guest_site.guests | selectattr('contained', 'defined') | selectattr('contained')
-     | rejectattr('name', 'equalto', inventory_hostname) | selectattr('state', 'defined') | rejectattr('state', 'equalto', 'down')
-     | map(attribute='lan_address') | list }}
+  {%- set peers = [] -%}
+  {%- for g in contained_guest_site.guests if g.name != inventory_hostname and g.state | default('') != 'down'
+        and (g.contained | default(false) or g.name in contained_guest_entry.lan_peers | default([])) -%}
+  {%- set _ = peers.append(g.lan_address) -%}
+  {%- endfor -%}
+  {{ peers | sort }}
 contained_guest_lan_interface: "{{ ansible_facts.default_ipv4.interface }}"
 # The same set the host's firewall file drops (scripts/guest-firewall.py).
 contained_guest_nonpublic:

@@ -12,16 +12,26 @@
 - name: Extension and schema privileges in each database
   ansible.builtin.command: "psql -X -v ON_ERROR_STOP=1 -d {{ item.database | quote }} -f -"
   args:
-    stdin: |
-      CREATE EXTENSION IF NOT EXISTS timescaledb;
-      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    stdin: "{{ lookup('ansible.builtin.template', 'extensions.sql.j2') }}"
   become: true
   become_user: postgres
   loop: "{{ db_workloads }}"
   loop_control:
     label: "{{ item.database }}"
   register: _ext_sql
-  changed_when: "'already exists' not in _ext_sql.stderr"
+  changed_when: _ext_sql.stderr.count('already exists') < item.extensions | default(['timescaledb']) | length
+
+# TimescaleDB takes its update only as the first command of a session.
+- name: TimescaleDB at its pin in each database that has it
+  ansible.builtin.command: >-
+    psql -X -d {{ item.database | quote }} -c "ALTER EXTENSION timescaledb UPDATE TO '{{ db_timescaledb_version }}'"
+  become: true
+  become_user: postgres
+  loop: "{{ db_timescaledb_workloads }}"
+  loop_control:
+    label: "{{ item.database }}"
+  register: _ts_update
+  changed_when: "'already installed' not in _ts_update.stderr"
 
 - name: Can each role log in with its password
   ansible.builtin.command: >-

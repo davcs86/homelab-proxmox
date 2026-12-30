@@ -77,6 +77,26 @@ class Probe(unittest.TestCase):
         self.p.verdict(self.agent)
         self.assertFalse([c for c in self.calls if any(str(a).startswith("memory-") for a in c)])
 
+    def test_an_external_database_is_asked_through_its_client(self):
+        def external():
+            config = self.memory()
+            self.cmd = {k.replace("memory-database", "memory-client"): v for k, v in self.cmd.items()}
+            return dict(config, memory=dict(config["memory"], db={"container": "memory-client", "user": "honcho"}))
+        for config, container, user in ((external, "memory-client", "honcho"), (self.memory, "memory-database", "postgres")):
+            with self.subTest(container=container):
+                self.setUp()
+                self.assertEqual(self.p.verdict(config()), "ok")
+                asked = [c for c in self.calls if c[:2] == ["docker", "exec"] and c[2] != "memory-api"]
+                self.assertEqual([c[2:6] for c in asked], [[container, "pg_isready", "-U", user], [container, "psql", "-U", user]])
+        for cause, broken in (("honcho-db", {"docker inspect memory-client": (0, "exited\n")}),
+                              ("honcho-db", {"docker exec memory-client": (2, "")}),
+                              ("honcho-queue", {"docker exec memory-client": (0, "3\n")})):
+            with self.subTest(cause=cause, broken=broken):
+                self.setUp()
+                config = external()
+                self.cmd.update(broken)
+                self.assertEqual(self.p.verdict(config), cause)
+
     def test_an_agent_reports_a_memory_guest_that_does_not_answer(self):
         agent = dict(self.agent, memory_api="http://100.64.0.12:8000")
         self.http["/health"] = {"status": "ok"}

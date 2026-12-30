@@ -440,6 +440,16 @@ class Contained(unittest.TestCase):
         self.fails(lambda d: guest(d, "scratch")["network"].append({"name": "eth1", "bridge": "vmbr0", "mac": "BC:24:11:00:00:8D"}))
         self.fails(lambda d: guest(d, "scratch").pop("network"), "network")
 
+    def test_lan_peers_are_names_on_a_contained_guest(self):
+        doc = contained()
+        guest(doc, "scratch")["lan_peers"] = ["db"]
+        self.assertEqual([e.message for e in errors(doc)], [])
+        for peers in ([], ["db", "db"], "db", [1]):
+            with self.subTest(peers=peers):
+                self.fails(lambda d, peers=peers: guest(d, "scratch").update(lan_peers=peers))
+        self.fails(lambda d: guest(d, "db").update(lan_peers=["app"]), "contained")
+        self.fails(lambda d: guest(d, "db").update(contained=False, lan_peers=["app"]), "contained")
+
     def test_a_probe_needs_an_endpoint(self):
         self.fails(lambda d: guest(d, "scratch").pop("heartbeat_endpoint"), "heartbeat_endpoint")
 
@@ -671,6 +681,38 @@ class CompatCheck(unittest.TestCase):
         doc["backup_jobs"].append({"id": "scratch-daily", "schedule": "02:30", "storage": "local", "vmid": "140", "mode": "snapshot"})
         self.site(doc)
         self.assert_result(self.run_check(), 0)
+
+    def test_a_named_lan_peer_is_a_guest_that_is_not_contained_with_a_free_address(self):
+        self.callers(self.commits["v0.3.0"], "v0.3.0")
+
+        def named(peer="db", address="192.0.2.52"):
+            doc = contained()
+            guest(doc, "scratch")["lan_peers"] = [peer]
+            guest(doc, "db")["lan_address"] = address
+            return doc
+
+        self.site(named())
+        self.assert_result(self.run_check(), 0, "nodes/example.yml")
+        unaddressed = named()
+        del guest(unaddressed, "db")["lan_address"]
+        cases = [
+            (named(peer="nobody"), "lan_peers", "is not a guest of the site"),
+            (unaddressed, "lan_peers", "states no lan_address"),
+            (named(peer="scratch"), "lan_peers", "is contained"),
+            (named(address="198.51.100.5"), "lan_address", "not a host address of lan.subnet"),
+            (named(address="192.0.2.255"), "lan_address", "not a host address"),
+            (named(address="192.0.2.10"), "lan_address", "the host's address"),
+            (named(address="192.0.2.1"), "lan_address", "address"),
+            (named(address="192.0.2.50"), "lan_address", "address"),
+        ]
+        twice = named()
+        guest(twice, "scratch")["lan_peers"] = ["db", "app"]
+        guest(twice, "app")["lan_address"] = "192.0.2.52"
+        cases.append((twice, "lan_address", "'s address"))
+        for doc, key, word in cases:
+            with self.subTest(word=word, key=key):
+                self.site(doc)
+                self.assert_result(self.run_check(), 1, "nodes/example.yml: guests/", f"/{key}: ", word)
 
     def test_a_probed_vm_needs_its_agent(self):
         self.callers(self.commits["v0.3.0"], "v0.3.0")

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """roles/memory_host: the Compose project and Honcho's environment rendered with the role's defaults by Ansible's
-templar, the role's assert on the inventory's memory limits, the guest's firewall table, and memory-key: its claims and signature, not Honcho's acceptance, which a converge proves (tasks/verify.yml)."""
+templar, with its own database and with an external one, the role's asserts on the inventory's memory limits and database host,
+memory-dump, the guest's firewall table, and memory-key: its claims and signature, not Honcho's acceptance, which a converge proves (tasks/verify.yml)."""
 import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,38 +21,44 @@ from ansible.template import Templar, trust_as_template
 ROLE = Path(__file__).resolve().parent.parent / "roles/memory_host"
 TODAY = {"memory-database": "384m", "memory-embed": "768m", "memory-api": "512m", "memory-deriver": "512m"}
 SECRET = "s" * 40
+EXTERNAL = {"memory_db_host": "db", "_memory_db_ip": "100.64.0.13"}
 
 
 def load(loader, path):
     return loader.load_from_file(str(ROLE / path), trusted_as_template=True)
 
 
-def templar(setting=None):
+def templar(setting=None, **extra):
     loader = DataLoader()
     variables = {**load(loader, "../../playbooks/group_vars/all/pins.yml"), **load(loader, "defaults/main.yml"),
                  "memory_llm_host": "llm", "memory_model": "m:1", "_memory_llm_ip": "100.64.0.9", "_memory_ip": "100.64.0.12",
-                 "edge_secrets": {"memory_db_password": "d" * 40, "memory_jwt_secret": SECRET}}
+                 "edge_secrets": {"memory_db_password": "d" * 40, "memory_jwt_secret": SECRET}, **extra}
     if setting is not None:
         variables["memory_container_memory_mib"] = setting
     return Templar(loader=loader, variables=variables)
 
 
-def render(name, setting=None):
+def render(name, setting=None, **extra):
     # trim_blocks as the template module sets it.
-    return templar(setting).template(trust_as_template((ROLE / "templates" / name).read_text()), overrides={"trim_blocks": True})
+    return templar(setting, **extra).template(trust_as_template((ROLE / "templates" / name).read_text()), overrides={"trim_blocks": True})
 
 
-def services(setting=None):
-    return {s["container_name"]: s for s in yaml.safe_load(render("compose.yaml.j2", setting))["services"].values()}
+def services(setting=None, **extra):
+    return {s["container_name"]: s for s in yaml.safe_load(render("compose.yaml.j2", setting, **extra))["services"].values()}
 
 
-def refusals(setting):
-    """The conditions on the setting, of the role's assert, that do not hold."""
+def refusals(setting, key="memory_container_memory_mib", **extra):
+    """The conditions on the inventory's key, of the role's asserts, that do not hold."""
     conditions = [c for t in load(DataLoader(), "tasks/main.yml") for c in t.get("ansible.builtin.assert", {}).get("that", [])
-                  if "memory_container_memory_mib" in c]
+                  if key in c]
     if not conditions:
-        raise AssertionError("tasks/main.yml asserts nothing about memory_container_memory_mib")
-    return [c for c in conditions if not templar(setting).evaluate_conditional(c)]
+        raise AssertionError(f"tasks/main.yml asserts nothing about {key}")
+    return [c for c in conditions if not templar(setting, **extra).evaluate_conditional(c)]
+
+
+def task(name):
+    (found,) = [t for t in load(DataLoader(), "tasks/main.yml") if t["name"] == name]
+    return found
 
 
 class Project(unittest.TestCase):
@@ -88,6 +96,83 @@ class Project(unittest.TestCase):
         self.assertEqual(services()["memory-deriver"]["extra_hosts"], ["llm:100.64.0.9"])
 
 
+class ExternalDatabase(unittest.TestCase):
+    """memory_db_host: the PostgreSQL of a host of group database, in place of the project's own."""
+
+    def test_an_external_database_replaces_the_container(self):
+        project = yaml.safe_load(render("compose.yaml.j2", **EXTERNAL))
+        self.assertEqual(set(project["services"]), {"client", "embed", "init", "api", "deriver"})
+        self.assertEqual(set(project["volumes"]), {"embed"})
+        self.assertNotIn("depends_on", project["services"]["init"])
+        for name in ("client", "init", "api", "deriver"):
+            self.assertIn("db:100.64.0.13", project["services"][name]["extra_hosts"], name)
+        self.assertEqual({n: s["ports"] for n, s in project["services"].items() if "ports" in s}, {"api": ["100.64.0.12:8000:8000"]})
+        client = project["services"]["client"]
+        self.assertEqual((client["container_name"], client["command"], client["mem_limit"]), ("memory-client", ["sleep", "infinity"], "64m"))
+        self.assertEqual(client["env_file"], ["/etc/homelab/memory/client.env"])
+        # The image declares a volume there: Docker makes a new one for each new container unless something is mounted on it.
+        self.assertEqual((client["tmpfs"], client.get("volumes")), (["/var/lib/postgresql"], None))
+
+    def test_the_address_asks_for_tls(self):
+        (uri,) = [x for x in render("honcho.env.j2", **EXTERNAL).splitlines() if x.startswith("DB_CONNECTION_URI=")]
+        self.assertEqual(uri, f"DB_CONNECTION_URI=postgresql+psycopg://honcho:{'d' * 40}@db:5432/honcho?sslmode=require")
+
+    def test_the_host_is_one_of_group_database(self):
+        groups = {"database": ["db"], "llms": ["llm"]}
+        self.assertEqual(refusals(None, "memory_db_host", groups=groups), [])
+        self.assertEqual(refusals(None, "memory_db_host", groups=groups, **EXTERNAL), [])
+        for host in ("llm", "", None):
+            with self.subTest(host=host):
+                self.assertNotEqual(refusals(None, "memory_db_host", groups=groups, memory_db_host=host), [])
+
+    def test_a_limit_for_the_missing_container_fails(self):
+        self.assertNotEqual(refusals({"memory-database": 384}, **EXTERNAL), [])
+        self.assertNotEqual(refusals({"memory-client": 96}), [])
+        self.assertEqual(refusals({"memory-client": 96}, **EXTERNAL), [])
+        self.assertEqual(services({"memory-client": 96}, **EXTERNAL)["memory-client"]["mem_limit"], "96m")
+
+    def test_each_mode_writes_its_own_environment_for_root_alone_and_removes_the_other(self):
+        written = {t["ansible.builtin.copy"]["dest"].rpartition("/")[2]: t for t in load(DataLoader(), "tasks/main.yml")
+                   if t.get("ansible.builtin.copy", {}).get("dest", "").endswith(("/database.env", "/client.env"))}
+        want = {"database.env": {"POSTGRES_PASSWORD": "d" * 40, "PGDATA": "/var/lib/postgresql/data/pgdata"},
+                "client.env": {"PGHOST": "db", "PGPORT": "5432", "PGUSER": "honcho", "PGDATABASE": "honcho", "PGPASSWORD": "d" * 40,
+                               "PGSSLMODE": "require"}}
+        self.assertEqual(set(written), set(want))
+        remove = task("The environment of the database this project no longer uses is removed")["ansible.builtin.file"]
+        self.assertEqual(remove["state"], "absent")
+        for extra, mine, other in (({}, "database.env", "client.env"), (EXTERNAL, "client.env", "database.env")):
+            with self.subTest(mine=mine):
+                t = templar(**extra)
+                self.assertEqual([n for n, x in written.items() if t.evaluate_conditional(x["when"])], [mine])
+                copy = written[mine]["ansible.builtin.copy"]
+                self.assertEqual(dict(line.split("=", 1) for line in t.template(copy["content"]).splitlines()), want[mine])
+                self.assertEqual((copy["owner"], copy["mode"], written[mine]["no_log"]), ("root", "0600", True))
+                self.assertEqual(t.template(remove["path"]), f"/etc/homelab/memory/{other}")
+
+    def test_the_images_held_are_the_ones_the_project_runs(self):
+        for extra, database in (({}, "pgvector/pgvector:pg15@sha256:"), (EXTERNAL, "postgres:18-alpine@sha256:")):
+            with self.subTest(database=database):
+                held = templar(**extra).template(task("Images the VM holds")["loop"])
+                self.assertEqual(set(held), {s["image"] for s in services(**extra).values()})
+                self.assertEqual(len([i for i in held if i.startswith(database)]), 1)
+
+    def test_the_dump_and_the_probe_ask_the_database_in_use(self):
+        for extra, container, user in (({}, "memory-database", "postgres"), (EXTERNAL, "memory-client", "honcho")):
+            with self.subTest(container=container):
+                probe = task("Egress table, LAN checks and the probe")["vars"]["contained_guest_probe"]["memory"]["db"]
+                self.assertEqual(templar(**extra).template(probe), {"container": container, "user": user})
+                tmp = Path(tempfile.mkdtemp(prefix="memory-dump-"))
+                (tmp / "docker").write_text('#!/bin/sh\necho "$*"\n')
+                (tmp / "docker").chmod(0o755)
+                argv = re.search(r"^ExecStart=/usr/local/sbin/memory-dump /var/lib/homelab/memory-dumps (.+)$",
+                                 render("memory-dump.service.j2", **extra), re.M)[1].split()
+                r = subprocess.run([str(ROLE / "files/memory-dump"), str(tmp), *argv], capture_output=True, text=True, check=False,
+                                   env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"})
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                (dump,) = tmp.glob("honcho-*.dump")
+                self.assertEqual(dump.read_text(), f"exec {container} pg_dump -U {user} -Fc {user}\n")
+
+
 class Firewall(unittest.TestCase):
     """roles/contained_guest: a published port is forwarded, not input: the table drops what the LAN starts towards a container."""
 
@@ -99,6 +184,51 @@ class Firewall(unittest.TestCase):
         forward = text[text.index("chain forward {"):text.index("chain input {")].splitlines()
         rules = [x.strip() for x in forward if x.strip() and not x.strip().startswith(("chain", "type", "}"))]
         self.assertEqual(rules, ['iifname "ens18" ct state new drop', "jump egress"])
+
+    SITE = {"lan": {"dns": "192.0.2.1"}, "guests": [
+        {"name": "agent", "contained": True, "lan_address": "192.0.2.51", "lan_peers": ["web", "db", "off"]},
+        {"name": "llm", "contained": True, "lan_address": "192.0.2.60"},
+        {"name": "gone", "contained": True, "lan_address": "192.0.2.61", "state": "down"},
+        {"name": "db", "lan_address": "192.0.2.52"},
+        {"name": "web", "lan_address": "192.0.2.53", "state": "up"},
+        {"name": "off", "lan_address": "192.0.2.54", "state": "down"},
+        {"name": "other", "lan_address": "192.0.2.55"}]}
+
+    def host_firewall(self, site, name):
+        path = Path(tempfile.mkdtemp(prefix="peers-")) / "site.json"
+        path.write_text(json.dumps(site))
+        return subprocess.run([sys.executable, str(ROLE.parent.parent / "scripts/guest-firewall.py"), str(path), name],
+                              capture_output=True, text=True, check=False)
+
+    def test_the_hosts_file_and_the_guests_table_give_the_same_peers(self):
+        loader = DataLoader()
+        for name, want in (("agent", ["192.0.2.52", "192.0.2.53", "192.0.2.60"]), ("llm", ["192.0.2.51"])):
+            with self.subTest(name=name):
+                variables = {**load(loader, "../contained_guest/vars/main.yml"), "contained_guest_site": self.SITE,
+                             "inventory_hostname": name}
+                role = Templar(loader=loader, variables=variables).template(variables["contained_guest_peers"])
+                self.assertEqual(role, want)
+                r = self.host_firewall(self.SITE, name)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for rule in (r"^OUT ACCEPT -source \S+ -dest (\S+) -p udp -dport 41641$",
+                             r"^IN ACCEPT -source (\S+) -dest \S+ -p udp -dport 41641$"):
+                    self.assertEqual(re.findall(rule, r.stdout, re.M), want)
+
+    def test_a_wrong_lan_peer_gets_no_firewall_file(self):
+        def edited(guest, **change):
+            site = json.loads(json.dumps(self.SITE))
+            next(g for g in site["guests"] if g["name"] == guest).update(change)
+            return site
+
+        for label, site in (("no such guest", edited("agent", lan_peers=["nobody"])),
+                            ("contained", edited("agent", lan_peers=["llm"])),
+                            ("itself", edited("agent", lan_peers=["agent"])),
+                            ("no address", edited("db", lan_address=None)),
+                            ("not a list", edited("agent", lan_peers="db")),
+                            ("null", edited("agent", lan_peers=None))):
+            with self.subTest(label=label):
+                r = self.host_firewall(site, "agent")
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
 
 
 class Key(unittest.TestCase):

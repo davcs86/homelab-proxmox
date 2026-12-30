@@ -1,6 +1,23 @@
 # Written by homelab-proxmox (memory_host). Honcho. Only the API is published, on this guest's tailnet address.
 name: memory
 services:
+{% if memory_db_host is defined %}
+  # Runs nothing: the dump, the probe and a restore use its pg_dump, psql and pg_restore.
+  client:
+    image: {{ memory_host_client_image }}
+    container_name: memory-client
+    command: ["sleep", "infinity"]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - {{ memory_host_secrets }}/client.env
+    extra_hosts:
+      - "{{ memory_db_host }}:{{ _memory_db_ip }}"
+    # The image declares a volume there: without this, each new container would leave an empty one behind.
+    tmpfs: [/var/lib/postgresql]
+    mem_limit: {{ memory_host_container_memory_mib['memory-client'] }}m
+    networks: [backend]
+{% else %}
   database:
     image: {{ memory_host_database_image }}
     container_name: memory-database
@@ -16,6 +33,7 @@ services:
       retries: 12
     mem_limit: {{ memory_host_container_memory_mib['memory-database'] }}m
     networks: [backend]
+{% endif %}
   embed:
     image: {{ memory_host_embed_image }}
     container_name: memory-embed
@@ -35,9 +53,14 @@ services:
     container_name: memory-init
     entrypoint: ["sh", "-c", "/app/.venv/bin/python scripts/provision_db.py && /app/.venv/bin/python scripts/configure_embeddings.py --yes"]
     restart: "no"
+{% if memory_db_host is defined %}
+    extra_hosts:
+      - "{{ memory_db_host }}:{{ _memory_db_ip }}"
+{% else %}
     depends_on:
       database:
         condition: service_healthy
+{% endif %}
     env_file:
       - {{ memory_host_secrets }}/honcho.env
     networks: [backend]
@@ -53,6 +76,9 @@ services:
       - {{ memory_host_secrets }}/honcho.env
     extra_hosts:
       - "{{ memory_llm_host }}:{{ _memory_llm_ip }}"
+{% if memory_db_host is defined %}
+      - "{{ memory_db_host }}:{{ _memory_db_ip }}"
+{% endif %}
     ports:
       - "{{ _memory_ip }}:{{ memory_host_port }}:8000"
     mem_limit: {{ memory_host_container_memory_mib['memory-api'] }}m
@@ -69,10 +95,15 @@ services:
       - {{ memory_host_secrets }}/honcho.env
     extra_hosts:
       - "{{ memory_llm_host }}:{{ _memory_llm_ip }}"
+{% if memory_db_host is defined %}
+      - "{{ memory_db_host }}:{{ _memory_db_ip }}"
+{% endif %}
     mem_limit: {{ memory_host_container_memory_mib['memory-deriver'] }}m
     networks: [backend]
 networks:
   backend: {}
 volumes:
+{% if memory_db_host is not defined %}
   pgdata: {}
+{% endif %}
   embed: {}
