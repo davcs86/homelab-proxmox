@@ -6,7 +6,8 @@ including the review that found this repository's first plan wrong before it tou
 The home side of the homelab platform: the Terraform module that creates and adopts a Proxmox site's guests
 (`terraform/`) and the site-file schema (`schemas/site.schema.json`); Ansible roles and playbooks for the Proxmox hosts
 (`pve_host`), every configured guest (`guest`) and the guests a node runs (`db_host`, the database host; `app_host`,
-Compose app VMs); the reusable workflows a config repository calls (`home-*.yml`), the app deploy template
+Compose app VMs; `llm_host`, local models; `memory_host`, the memory AI agents share; `print_host`, the print server;
+`contained_guest`, a guest kept off the home network); the reusable workflows a config repository calls (`home-*.yml`), the app deploy template
 (`templates/app-deploy/`), and an example instance (`examples/instance-home/`). It holds code only: no
 instance, no secret, no owner value. The shared roles (`tailnet_host`, `secrets_load`, `docker`, …), the scripts and the
 instance checks are the platform's (`<github-owner>/homelab-platform`); nothing here copies them.
@@ -70,7 +71,7 @@ it needs about a guest, and `home-proxmox-apply.yml` with `first_contact: true`,
 into the new guest from its node (user `deploy`, the tailnet join with the key on stdin) and outputs its host key.
 A guest's service can live in a repository of its own, of the same owner: `code_repository` (`owner/name`, public) and
 `code_ref` (a full commit SHA) make the run take `playbooks/<playbook>.yml` and its roles from there. That repository holds
-no key, no environment and no setting: every deploy stays the caller's.
+no key, no environment and no setting: every deploy stays the caller's. [`homelab-guest-hermes`](../../../homelab-guest-hermes) is one.
 The platform's `check-instance` requires every home caller to pass
 `platform_repository` and `platform_ref` equal to the platform callers' pin.
 
