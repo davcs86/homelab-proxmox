@@ -38,6 +38,8 @@ against the subnet and the other addresses, and the backup choice against `backu
 
 `lan_peers: [<guest>]` names guests that are not contained and state a `lan_address` (checked the same way). Without it, two tailnet
 machines of which one is contained and the other not talk through a relay; with it they talk directly over UDP 41641, and nothing else.
+It takes both a rewrite of the host's firewall file (**proxmox-apply** or **add-guest**) and the guest's own converge: with only
+one of them the path stays relayed, and nothing reports it.
 
 ## Memory budget
 

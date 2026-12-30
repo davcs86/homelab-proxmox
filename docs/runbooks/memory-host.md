@@ -96,14 +96,17 @@ tries again every 30 seconds. The database host's side, in `db_workloads`; the r
 ```
 
 `memory_db_password` in the guest's secrets file is then that role's password, the value of `db_role_honcho_password`. The policy
-also lets `tag:memory` reach `tag:db` on 5432.
+also lets `tag:memory` reach `tag:db` on 5432. A contained guest also names the database host in `lan_peers`
+(`llm-and-agent.md` § A contained guest), or each query goes through a relay.
 
 **Moving to it**, with every consumer stopped from step 2 to the end:
 
 1. The workload and the policy above, then **guest** with the database host's name.
 2. On the memory guest: `docker stop memory-api memory-deriver`, then `systemctl start memory-dump`.
+   To stop here instead: `docker start memory-api memory-deriver` (`systemctl start memory` does nothing: the unit is still active).
 3. `memory_db_host` in the inventory (and no `memory-database` in `memory_container_memory_mib`), the role's password in the
-   guest's secrets file, then **guest** with the memory guest's name. Honcho starts on an empty database.
+   guest's secrets file (keep the old `memory_db_password`: the way back needs it), then **guest** with the memory guest's name.
+   Honcho starts on an empty database.
 4. Restore the dump of step 2 (§ Dumps and restore).
 
 **Back:** the volume `memory_pgdata` stays as it was at step 2, and no run removes it. Take `memory_db_host` out, put the old
@@ -122,7 +125,9 @@ dump. `docker volume rm memory_pgdata` ends the way back.
 `memory-dump.timer` writes `/var/lib/homelab/memory-dumps/honcho-<time>.dump` nightly and keeps 7; the VM's own backup
 carries them. Restore, on the guest, with every consumer stopped (for Hermes, `systemctl stop hermes` on its VM). The first
 line reads the dump through and must succeed before anything is removed. Only the database runs while the dump goes
-in, and a restore that fails leaves it empty and says so:
+in, and a restore that fails leaves it empty and says so.
+
+For the project's own database only (with an external one, `docker volume rm memory_pgdata` would delete the way back):
 
 ```sh
 docker exec -i memory-database pg_restore -l < <dump> > /dev/null
@@ -135,15 +140,22 @@ systemctl start memory
 
 `memory.service` then runs Honcho's migrations over the restored data and starts the API and the deriver.
 
-With an external database, also with every consumer stopped. `/run/honcho.list` must name the dump's tables
-(`grep -c 'TABLE DATA' /run/honcho.list`) before `DROP OWNED` removes Honcho's data:
+With an external database, also with every consumer stopped. First list the dump; on `STOP`, do not go on
+(`systemctl start memory`):
 
 ```sh
 systemctl stop memory
 docker compose -f /opt/memory/compose.yaml up -d client
 docker exec -i memory-client pg_restore -l < <dump> | grep -v ' EXTENSION ' > /run/honcho.list
-docker cp /run/honcho.list memory-client:/tmp/honcho.list
-docker exec memory-client psql -v ON_ERROR_STOP=1 -c 'DROP OWNED BY honcho'
+grep -q 'TABLE DATA' /run/honcho.list || echo 'STOP: the list names no table of the dump'
+```
+
+Then restore. `DROP OWNED` removes Honcho's data, only if the list names the dump's tables:
+
+```sh
+grep -q 'TABLE DATA' /run/honcho.list &&
+docker cp /run/honcho.list memory-client:/tmp/honcho.list &&
+docker exec memory-client psql -v ON_ERROR_STOP=1 -c 'DROP OWNED BY honcho' &&
 docker exec -i memory-client pg_restore -d honcho -L /tmp/honcho.list --no-owner --exit-on-error --single-transaction < <dump>
 systemctl start memory
 ```

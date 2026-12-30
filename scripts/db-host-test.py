@@ -5,7 +5,6 @@ import sys
 import unittest
 from pathlib import Path
 
-import yaml
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
 

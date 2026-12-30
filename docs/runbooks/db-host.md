@@ -166,6 +166,7 @@ Edit the pin and its reason in `playbooks/group_vars/all/pins.yml` here; once a 
 callers pin that release, run **guest**. The packages are held, so
 nothing changes until you do. That run does not refresh the package lists, so a pin newer than them stops it with "no available
 installation candidate"; first run **guest** for the database host in mode `update` (refreshes them, upgrades what is not pinned).
+If a run fails after the package step, TimescaleDB's scheduled jobs fail until a run ends green, so run it again.
 A TimescaleDB bump also updates the extension in each database that has it
 (`ALTER EXTENSION timescaledb UPDATE`, not undone in place); the old version's package stays installed and held, because a restore
 to a point before the update needs its library. The PostgreSQL major, the TimescaleDB version (must match the restore source) and pgBackRest (must equal the
