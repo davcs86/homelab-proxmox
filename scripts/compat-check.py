@@ -172,16 +172,28 @@ def covered(job, vmid):
 
 
 def contained_problems(doc):
-    """A contained guest's address is inside lan.subnet, is not the host's or another guest's, and its backup choice is
-    what backup_jobs does."""
+    """A contained guest's lan_peers name guests that are not contained and state a lan_address. Its address and a named
+    peer's are inside lan.subnet and are not the host's or another of theirs; its backup choice is what backup_jobs does."""
     import ipaddress
     problems, seen = [], {}
+    guests = {g["name"]: g for g in doc["guests"]}
+    named = set()
     for i, g in enumerate(doc["guests"]):
-        if not g.get("contained"):
+        for name in g.get("lan_peers", []):
+            named.add(name)
+            peer = guests.get(name)
+            why = ("is not a guest of the site" if peer is None else "is contained, a peer already" if peer.get("contained")
+                   else "states no lan_address" if "lan_address" not in peer else None)
+            if why:
+                problems.append((f"guests/{i}/lan_peers", f"{name!r} {why}"))
+    for i, g in enumerate(doc["guests"]):
+        contained = g.get("contained")
+        if not contained and (g["name"] not in named or "lan_address" not in g):
             continue
         lan = doc.get("lan")
         if lan is None:
-            problems.append((f"guests/{i}/contained", "a contained guest needs the site's lan"))
+            if contained:
+                problems.append((f"guests/{i}/contained", "a contained guest needs the site's lan"))
             continue
         address, net = ipaddress.ip_address(g["lan_address"]), ipaddress.ip_network(lan["subnet"], strict=False)
         if address not in net or address in (net.network_address, net.broadcast_address):
@@ -191,6 +203,8 @@ def contained_problems(doc):
         if g["lan_address"] in taken:
             problems.append((f"guests/{i}/lan_address", f"{g['lan_address']} is {taken[g['lan_address']]} address"))
         seen[g["lan_address"]] = f"{g['name']}'s"
+        if not contained:
+            continue
         jobs = [j["id"] for j in doc["backup_jobs"] if covered(j, g["vmid"])]
         if g["backup"] == "daily" and len(jobs) != 1:
             problems.append((f"guests/{i}/backup", f"daily, but {len(jobs)} backup_jobs entries cover VMID {g['vmid']}, not one"))

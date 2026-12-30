@@ -319,6 +319,13 @@
           "default": false
         },
         "lan_address": {"description": "The LAN address the router gives its NIC's mac.", "$ref": "#/$defs/ipv4"},
+        "lan_peers": {
+          "description": "Contained only: guests, not contained and each with its lan_address, this one reaches on udp/41641, so their tailnet path is direct and not through a relay.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/name"}
+        },
         "nameserver": {"description": "The resolver written into the guest at creation.", "$ref": "#/$defs/ipv4"},
         "backup": {"description": "daily: exactly one backup_jobs entry covers it; none: no entry does.", "enum": ["daily", "none"]},
         "state": {
@@ -431,6 +438,10 @@
                 "properties": {"mac": {"type": "string", "pattern": "^([0-9A-F]{2}:){5}[0-9A-F]{2}$"}}}}
             }
           }
+        },
+        {
+          "if": {"required": ["lan_peers"]},
+          "then": {"required": ["contained"], "properties": {"contained": {"const": true}}}
         },
         {
           "if": {"required": ["heartbeat_probe"], "properties": {"heartbeat_probe": {"const": true}}},

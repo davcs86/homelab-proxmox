@@ -185,6 +185,51 @@ class Firewall(unittest.TestCase):
         rules = [x.strip() for x in forward if x.strip() and not x.strip().startswith(("chain", "type", "}"))]
         self.assertEqual(rules, ['iifname "ens18" ct state new drop', "jump egress"])
 
+    SITE = {"lan": {"dns": "192.0.2.1"}, "guests": [
+        {"name": "agent", "contained": True, "lan_address": "192.0.2.51", "lan_peers": ["web", "db", "off"]},
+        {"name": "llm", "contained": True, "lan_address": "192.0.2.60"},
+        {"name": "gone", "contained": True, "lan_address": "192.0.2.61", "state": "down"},
+        {"name": "db", "lan_address": "192.0.2.52"},
+        {"name": "web", "lan_address": "192.0.2.53", "state": "up"},
+        {"name": "off", "lan_address": "192.0.2.54", "state": "down"},
+        {"name": "other", "lan_address": "192.0.2.55"}]}
+
+    def host_firewall(self, site, name):
+        path = Path(tempfile.mkdtemp(prefix="peers-")) / "site.json"
+        path.write_text(json.dumps(site))
+        return subprocess.run([sys.executable, str(ROLE.parent.parent / "scripts/guest-firewall.py"), str(path), name],
+                              capture_output=True, text=True, check=False)
+
+    def test_the_hosts_file_and_the_guests_table_give_the_same_peers(self):
+        loader = DataLoader()
+        for name, want in (("agent", ["192.0.2.52", "192.0.2.53", "192.0.2.60"]), ("llm", ["192.0.2.51"])):
+            with self.subTest(name=name):
+                variables = {**load(loader, "../contained_guest/vars/main.yml"), "contained_guest_site": self.SITE,
+                             "inventory_hostname": name}
+                role = Templar(loader=loader, variables=variables).template(variables["contained_guest_peers"])
+                self.assertEqual(role, want)
+                r = self.host_firewall(self.SITE, name)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for rule in (r"^OUT ACCEPT -source \S+ -dest (\S+) -p udp -dport 41641$",
+                             r"^IN ACCEPT -source (\S+) -dest \S+ -p udp -dport 41641$"):
+                    self.assertEqual(re.findall(rule, r.stdout, re.M), want)
+
+    def test_a_wrong_lan_peer_gets_no_firewall_file(self):
+        def edited(guest, **change):
+            site = json.loads(json.dumps(self.SITE))
+            next(g for g in site["guests"] if g["name"] == guest).update(change)
+            return site
+
+        for label, site in (("no such guest", edited("agent", lan_peers=["nobody"])),
+                            ("contained", edited("agent", lan_peers=["llm"])),
+                            ("itself", edited("agent", lan_peers=["agent"])),
+                            ("no address", edited("db", lan_address=None)),
+                            ("not a list", edited("agent", lan_peers="db")),
+                            ("null", edited("agent", lan_peers=None))):
+            with self.subTest(label=label):
+                r = self.host_firewall(site, "agent")
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+
 
 class Key(unittest.TestCase):
     def setUp(self):

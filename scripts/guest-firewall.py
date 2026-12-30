@@ -3,9 +3,10 @@
 `contained` guest, from the site file alone. root-only.sh installs it with firewall=1 on the guest's one NIC.
 
 An allowlist: the guest sends only from its own address (ipfilter-net0), reaches the resolver, every other contained
-guest of the site on udp/41641 (a direct tailnet path), and public IPv4 addresses on tcp/80, tcp/443, udp/123 and
-udp/3478. Every other packet, in or out, IPv4 or IPv6, meets a DROP rule before the policy. Exit 1, printing nothing,
-for a guest that is not contained or a site file that does not hold what the file needs."""
+guest of the site and each guest its lan_peers names on udp/41641 (a direct tailnet path, not a relay), and public IPv4
+addresses on tcp/80, tcp/443, udp/123 and udp/3478. Every other packet, in or out, IPv4 or IPv6, meets a DROP rule
+before the policy. Exit 1, printing nothing, for a guest that is not contained or a site file that does not hold what the
+file needs."""
 import ipaddress
 import json
 import sys
@@ -41,8 +42,16 @@ def render(site, name):
     if not isinstance(lan, dict):
         refuse("the site has no lan")
     own, dns = address(guest.get("lan_address"), f"{name}'s lan_address"), address(lan.get("dns"), "lan.dns")
-    peers = sorted(address(g.get("lan_address"), f"{g.get('name')}'s lan_address") for g in guests
-                   if g.get("contained") is True and g.get("name") != name and g.get("state") != "down")
+    others = [g for g in guests if g.get("contained") is True and g.get("name") != name]
+    named = guest.get("lan_peers", [])
+    if not isinstance(named, list):
+        refuse(f"{name}'s lan_peers is not a list")
+    for peer in named:
+        found = next((g for g in guests if g.get("name") == peer), None)
+        if found is None or found.get("contained") is True:
+            refuse(f"{name}'s lan_peers names {peer}, which is not a guest of the site that is not contained")
+        others.append(found)
+    peers = sorted(address(g.get("lan_address"), f"{g.get('name')}'s lan_address") for g in others if g.get("state") != "down")
     out = ["# Written by homelab-proxmox (root-only.sh) from the site file; edit the site file, never this file.",
            "[OPTIONS]", ""]
     out += [f"{k}: {v}" for k, v in OPTIONS]
