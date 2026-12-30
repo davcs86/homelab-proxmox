@@ -1,17 +1,19 @@
 ---
 # This repository's pins, each with its reason; the platform's come from its versions.yml (-e, home-*.yml).
 
-# DB host (Debian 13 LXC): newest 18 in PGDG's trixie index on 2026-10-25, released 2026-08-13 (older than two weeks).
-db_postgresql_package_version: "18.6-1.pgdg13+2"
+# DB host (Debian 13 LXC): 18.7 (2026-11-12) is a security release, and db_pgvector_package_version's package needs it.
+db_postgresql_package_version: "18.7-1.pgdg13+5"
+# DB host: pgvector 1.0.0 from PGDG; it depends on postgresql-18 (>> 18.7).
+db_pgvector_package_version: "1.0.0-1.pgdg13+1"
 # DB host: 1.26.1 was 11 days old on 2026-10-25; max_prepared_statements needs 1.21 or newer.
 db_pgbouncer_package_version: "1.26.0-4.pgdg13+1"
 # DB host: the edge's upstream pgBackRest (pgbackrest_package_version); repo-host mode needs both sides equal.
 db_pgbackrest_package_version: "2.59.2-1.pgdg13+1"
-# DB host: 2.31.0 was five days old on 2026-10-25; 2.30.2 (2026-09-29) needs PostgreSQL 18.6 or newer, and a restore
-# needs the source's version. Apache build ("oss"): compression needs the community build.
-db_timescaledb_version: "2.30.2"
+# DB host: 2.30.3 (2026-11-18) supports PostgreSQL 18.7; its changelog: on 18.7 every scheduled job fails with an
+# earlier version. A restore needs the source's version. Apache build ("oss"): compression needs the community build.
+db_timescaledb_version: "2.30.3"
 # DB host: the Debian 13 build of db_timescaledb_version.
-db_timescaledb_package_version: "2.30.2~debian13-1806"
+db_timescaledb_package_version: "2.30.3~debian13-1807"
 
 # templates/app-deploy: released 2026-10-02, 2.41.x under two weeks; op.sig verified against 1Password's signing key.
 app_deploy_op_cli_version: "2.40.0"

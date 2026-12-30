@@ -1,0 +1,4 @@
+{% for e in item.extensions | default(['timescaledb']) %}
+CREATE EXTENSION IF NOT EXISTS {{ e }};
+{% endfor %}
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

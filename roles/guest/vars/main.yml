@@ -8,6 +8,7 @@ guest_pins: >-
      | combine({} if db_postgres_major is not defined else {
          ('postgresql-' ~ db_postgres_major): db_postgresql_package_version,
          ('postgresql-client-' ~ db_postgres_major): db_postgresql_package_version,
+         ('postgresql-' ~ db_postgres_major ~ '-pgvector'): db_pgvector_package_version,
          ('timescaledb-2-oss-' ~ db_timescaledb_version ~ '-postgresql-' ~ db_postgres_major): db_timescaledb_package_version,
          ('timescaledb-2-loader-postgresql-' ~ db_postgres_major): db_timescaledb_package_version,
          'pgbouncer': db_pgbouncer_package_version,

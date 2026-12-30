@@ -16,6 +16,10 @@ db_pg_settings:
   max_wal_size: 4GB
   timezone: "'UTC'"
   log_timezone: "'UTC'"
+# The workloads whose database has TimescaleDB: no `extensions` key (the default is timescaledb) or one that names it.
+db_timescaledb_workloads: >-
+  {{ (db_workloads | rejectattr('extensions', 'defined') | list)
+     + (db_workloads | selectattr('extensions', 'defined') | selectattr('extensions', 'contains', 'timescaledb') | list) }}
 # The heartbeat's checks connect here: PostgreSQL and PgBouncer listen on loopback and this address, pgBackRest only on it.
 db_heartbeat_check_host: "{{ db_tailnet_ipv4 }}"
 # Empty: curl resolves the status host through DNS; otherwise the edge's tailnet address (a curl `resolve` line).

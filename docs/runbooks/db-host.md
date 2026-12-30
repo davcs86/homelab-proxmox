@@ -1,6 +1,6 @@
 # Database host (`tag:db`)
 
-One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), PgBouncer and pgBackRest for every workload.
+One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), pgvector, PgBouncer and pgBackRest for every workload.
 `playbooks/db.yml` (role `db_host`) configures it; the container itself is a guest of the Proxmox site
 (`proxmox-nodes.md` § Guests). Paths below are the instance's (the config repository's) unless they say otherwise.
 
@@ -13,6 +13,8 @@ One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), PgB
 
 Per workload (`db_workloads` in `inventory/group_vars/all/main.yml`; the example's): database `app-<env>`, owner role `app_<env>`, a
 `CONNECT` grant for that role and `admin` only, a `hostssl` line for that workload's tailnet IP, a PgBouncer pool named after the database.
+Its database gets the extensions of its `extensions` list (`[vector, pg_trgm]`; without the key, `[timescaledb]`); removing a name
+drops nothing.
 
 | Role | Can do | Reaches the host from | Connections | SOPS key |
 |---|---|---|---|---|
@@ -98,9 +100,9 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    **node-admin → list-devices**: `db` carries `tag:db`.
 6. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → guest** with the database host's name and mode `check`
    (`--check`: changes nothing, lists what would change), then with mode `converge`. It installs the pinned packages, writes the
-   configuration, creates roles, databases and the TimescaleDB extension, sets passwords, builds the PgBouncer user list from
+   configuration, creates roles, databases and their extensions, sets passwords, builds the PgBouncer user list from
    PostgreSQL's SCRAM verifiers, and ends with checks: all four listeners answer, `ssl=on`, `max_locks_per_transaction=1024`,
-   UTF8, no `pg_hba` errors, the extension version equals `db_timescaledb_version`, and a pooled query succeeds as each workload role.
+   UTF8, no `pg_hba` errors, TimescaleDB's version equals `db_timescaledb_version` where a database has it, and a pooled query succeeds as each workload role.
    A workload host that is not on the tailnet yet gets no `hostssl` line and a message; run again after it joins. Archiving is turned on
    only when the stanza exists (step 7); the same message says what to run.
 7. **Backups.** The first **guest** run finds no stanza on the edge, leaves `archive_mode` off and says so. On the edge, once
@@ -162,7 +164,9 @@ steady state changes nothing. `pg_hba.conf` is rewritten whole from the template
 
 Edit the pin and its reason in `playbooks/group_vars/all/pins.yml` here; once a release carries it and the config repository's
 callers pin that release, run **guest**. The packages are held, so
-nothing changes until you do. The PostgreSQL major, the TimescaleDB version (must match the restore source) and pgBackRest (must equal the
+nothing changes until you do. A TimescaleDB bump also updates the extension in each database that has it
+(`ALTER EXTENSION timescaledb UPDATE`, not undone in place); the old version's package stays installed and held, because a restore
+to a point before the update needs its library. The PostgreSQL major, the TimescaleDB version (must match the restore source) and pgBackRest (must equal the
 edge's upstream version, the platform's `pgbackrest_package_version`) move together; a PostgreSQL major upgrade is a new cluster, not a pin bump.
 
 ## Decided, and what is still open
