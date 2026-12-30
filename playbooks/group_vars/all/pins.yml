@@ -57,6 +57,9 @@ honcho_image_sha256: "eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0
 # pgvector/pgvector:pg15 and ollama/ollama:<ollama_version>, Docker Hub's index digests (read 2026-12-20).
 honcho_pgvector_image_sha256: "a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a"
 ollama_image_sha256: "8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd"
+# postgres:18-alpine, Docker Hub's index digest (read 2026-12-29; its pg_dump is 18.7), the client of an external database:
+# Honcho's image has no pg_dump, and one older than the server (db_postgresql_package_version) is refused.
+honcho_pg_client_image_sha256: "8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 # The embedding model, on CPU beside Honcho: the SHA-256 of registry.ollama.ai's manifest for the tag (read 2026-12-25;
 # the tag latest named the same manifest). The database's vector columns are its dimensions: another model, a new database.
 honcho_embedding_model: "nomic-embed-text:v1.5"

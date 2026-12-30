@@ -135,8 +135,15 @@ def _running(name):
     return rc == 0 and out.strip() == "running"
 
 
-def honcho_db(_c):
-    return _running("memory-database") and run(["docker", "exec", "memory-database", "pg_isready", "-U", "postgres"])[0] == 0
+def _memory_db(c):
+    """The container that reaches Honcho's database, and its user there."""
+    db = c["memory"].get("db", {"container": "memory-database", "user": "postgres"})
+    return db["container"], db["user"]
+
+
+def honcho_db(c):
+    container, user = _memory_db(c)
+    return _running(container) and run(["docker", "exec", container, "pg_isready", "-U", user])[0] == 0
 
 
 def memory_reachable(c):
@@ -158,7 +165,8 @@ def honcho_queue(c):
     """No message has waited for the deriver longer than the configuration allows."""
     sql = ("select count(*) from queue where not processed and created_at < now() - interval '%d minutes'"
            % int(c["memory"]["queue_minutes"]))
-    rc, out = run(["docker", "exec", "memory-database", "psql", "-U", "postgres", "-Atc", sql])
+    container, user = _memory_db(c)
+    rc, out = run(["docker", "exec", container, "psql", "-U", user, "-Atc", sql])
     return rc == 0 and out.strip() == "0"
 
 

@@ -5,4 +5,4 @@ After=memory.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/memory-dump {{ memory_host_dumps }} {{ memory_host_dumps_kept }}
+ExecStart=/usr/local/sbin/memory-dump {{ memory_host_dumps }} {{ memory_host_dumps_kept }} {{ memory_host_db.container }} {{ memory_host_db.user }}

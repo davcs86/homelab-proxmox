@@ -148,6 +148,7 @@ PROBES = {
     (L("models"), "Nothing of Ollama listens off the tailnet address"): ("ss -ltnH", None),
     (M("main"), "This guest's tailnet address"): ("tailscale ip -4", None),
     (M("main"), "The LLM guest's tailnet address"): ("tailscale ip -4 {{ memory_llm_host }}", None),
+    (M("main"), "The database host's tailnet address"): ("tailscale ip -4 {{ memory_db_host }}", None),
     (M("main"), "Images the VM holds"): ("docker image inspect --format {{ '{{' }}.Id{{ '}}' }} {{ item }}", None),
     (M("main"), "Embedding models the project holds"): ("docker exec memory-embed ollama list", None),
     (R("main"), "This guest's tailnet address"): ("tailscale ip -4", None),

@@ -1,6 +1,6 @@
 ---
-# Inventory: memory_llm_host (a host of group llms), memory_model (one of its llm_models), memory_workspaces.
-# SOPS (the guest's file): memory_db_password, memory_jwt_secret. docs/runbooks/memory-host.md.
+# Inventory: memory_llm_host (a host of group llms), memory_model (one of its llm_models), memory_workspaces; optional: memory_db_host.
+# SOPS (the guest's file): memory_db_password (with memory_db_host, that role's), memory_jwt_secret. docs/runbooks/memory-host.md.
 memory_host_dir: /opt/memory
 # memory_swap_mib (inventory): compressed swap in the VM's own RAM; 0 or absent adds none.
 memory_host_swap_mib: "{{ memory_swap_mib | default(0) }}"
@@ -17,7 +17,15 @@ memory_host_deriver_thinking: none
 memory_host_queue_minutes: 30
 memory_host_image: "ghcr.io/plastic-labs/honcho:v{{ honcho_version }}@sha256:{{ honcho_image_sha256 }}"
 memory_host_database_image: "pgvector/pgvector:pg15@sha256:{{ honcho_pgvector_image_sha256 }}"
+memory_host_client_image: "postgres:18-alpine@sha256:{{ honcho_pg_client_image_sha256 }}"
 memory_host_embed_image: "ollama/ollama:{{ ollama_version }}@sha256:{{ ollama_image_sha256 }}"
+# memory_db_host (inventory): a host of group database, whose PostgreSQL replaces the project's own. Below: the container the
+# dump and the probe ask, and the one name of Honcho's role and database there.
+memory_host_db: >-
+  {{ {'container': 'memory-client', 'user': 'honcho'} if memory_db_host is defined
+     else {'container': 'memory-database', 'user': 'postgres'} }}
 # memory_container_memory_mib (inventory): container name -> MiB, over the defaults.
-memory_host_container_memory_default_mib: {memory-database: 384, memory-embed: 768, memory-api: 512, memory-deriver: 512}
+memory_host_container_memory_default_mib: >-
+  {{ ({'memory-client': 64} if memory_db_host is defined else {'memory-database': 384})
+     | combine({'memory-embed': 768, 'memory-api': 512, 'memory-deriver': 512}) }}
 memory_host_container_memory_mib: "{{ memory_host_container_memory_default_mib | combine(memory_container_memory_mib | default({})) }}"
