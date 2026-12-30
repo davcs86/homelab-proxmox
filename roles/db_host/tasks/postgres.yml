@@ -25,6 +25,7 @@
     mode: "0755"
   loop: "{{ [db_pg_service, 'pgbouncer'] + (['pgbackrest-server'] if pgbackrest_repo_enabled | bool else []) }}"
 
+# After a power cut the address can come later than the wait lasts, and neither Debian unit tries again by itself.
 - name: Start order for services that bind to the tailnet address
   ansible.builtin.copy:
     dest: "/etc/systemd/system/{{ item }}.service.d/10-tailnet.conf"
@@ -34,6 +35,7 @@
       After=tailscaled.service
       [Service]
       ExecStartPre=/usr/local/sbin/wait-tailnet-ip {{ db_tailnet_ipv4 }}
+      Restart=on-failure
   loop: "{{ [db_pg_service, 'pgbouncer'] + (['pgbackrest-server'] if pgbackrest_repo_enabled | bool else []) }}"
   notify: Reload systemd
 

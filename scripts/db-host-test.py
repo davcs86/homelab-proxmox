@@ -81,6 +81,17 @@ class Extensions(unittest.TestCase):
         self.assertEqual(loop(task("verify.yml", "name", "TimescaleDB version in each database")), ["plain", "both"])
 
 
+class Start(unittest.TestCase):
+    def test_a_service_that_waits_for_the_tailnet_address_tries_again(self):
+        """After a power cut the address came later than the wait lasts, and the database stayed down."""
+        drop_in = task("postgres.yml", "name", "Start order for services that bind to the tailnet address")
+        self.assertEqual(templar(db_pg_service="postgresql@18-main", pgbackrest_repo_enabled=True).template(drop_in["loop"]),
+                         ["postgresql@18-main", "pgbouncer", "pgbackrest-server"])
+        service = drop_in["ansible.builtin.copy"]["content"].split("[Service]\n")[1].splitlines()
+        self.assertEqual([line.split("=")[0] for line in service], ["ExecStartPre", "Restart"])
+        self.assertEqual(service[1], "Restart=on-failure")
+
+
 class Limits(unittest.TestCase):
     def test_the_limits_must_fit(self):
         condition = task("postgres.yml", "name", "connection limit")["ansible.builtin.assert"]["that"]

@@ -96,6 +96,16 @@ class Project(unittest.TestCase):
         self.assertEqual(services()["memory-deriver"]["extra_hosts"], ["llm:100.64.0.9"])
 
 
+class Start(unittest.TestCase):
+    def test_the_project_waits_for_the_address_and_replaces_what_docker_started(self):
+        """After a power cut Docker started the API before the address was there; Compose then kept it, without a network."""
+        for extra in ({}, EXTERNAL):
+            unit = render("memory.service.j2", **extra)
+            self.assertIn("tailscale ip -4", re.search(r"^ExecStartPre=(.*)$", unit, re.M)[1])
+            self.assertRegex(unit, r"(?m)^ExecStart=/usr/bin/docker compose .* up -d .*--force-recreate$")
+            self.assertRegex(unit, r"(?m)^Restart=on-failure$")
+
+
 class ExternalDatabase(unittest.TestCase):
     """memory_db_host: the PostgreSQL of a host of group database, in place of the project's own."""
 
