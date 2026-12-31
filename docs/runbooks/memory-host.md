@@ -13,8 +13,8 @@ container, and the node's firewall file drops everything the LAN sends the guest
 
 - **One Compose project, `memory`:** Honcho's API and deriver, Postgres 15 with pgvector, and an Ollama container that only
   makes embeddings, on CPU. The deriver's model calls go to the LLM guest; nothing leaves for a cloud model. The database can
-  be the database host's instead (§ An external database). A restart of the project needs the internet: the API and the
-  deriver download a tokenizer table when their container is new.
+  be the database host's instead (§ An external database). A restart of the project needs the internet, one after a power
+  cut too: the API and the deriver download a tokenizer table when their container is new.
 - **The embedding model is a pin** (`pins.yml`, by digest): the database's vectors are that model's, and a converge fails
   on another. A new model means a new database.
 - **Workspaces share nothing.** `memory_workspaces` lists them. A person is a separate peer in each, and Honcho refuses a
